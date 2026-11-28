@@ -52,6 +52,7 @@ its context or usage:
 | `/tech-lead:quick <task>` | The main session implements and verifies the change itself, then opens a draft PR on a `feature/<slug>` branch | A small, bounded, low-risk change you want shipped as a PR |
 | `/tech-lead:panel <decision>` | Runs one decision through the two-seat panel | One choice that is expensive to reverse: datastore, data model, public API, migration, security design, or a major dependency |
 | `/tech-lead:research <subject>` | Runs multi-lane research, then fact-checks every lane against primary sources | Vetting a library, tool, model, repo, or dataset before you adopt it |
+| `/tech-lead:media <url-or-path>` | Read-only multimodal observation via Gemini (`agy` subscription): watches video + audio, compares screenshots, or reads heavy PDFs into a typed JSON report | YouTube tech talks/demos, UI bug screen recordings, audio meetings, before/after or Figma-vs-build visual diffs |
 | `/tech-lead:loop [project-path]` | Runs one iteration of a backlog executor, driven by a `.tech-lead/` spine | Working through a project backlog unattended, with brakes and human gates |
 
 The skill descriptions trigger on the task type too, so a request such as "add
@@ -76,6 +77,8 @@ slash command. For stricter always-on routing, see
   - the [Codex plugin](#optional-codex-as-the-second-panel-seat), for panel
     seat B and the loop's L3 implementation delegate;
   - argent, for quick's on-device check of React Native UI;
+  - `agy` (Google Antigravity CLI, signed in on a Google AI subscription),
+    plus `yt-dlp` and `ffmpeg`, for `/tech-lead:media`;
   - the superpowers plugin, which the routing rule template refers to.
 
 ## Installation
@@ -285,6 +288,7 @@ is installed.
 /tech-lead:quick Fix the typo in the checkout empty-state message and open a draft PR
 /tech-lead:panel Should session state live in Postgres or Redis?
 /tech-lead:research Evaluate drizzle-orm before we adopt it for the billing service
+/tech-lead:media https://www.youtube.com/watch?v=... --clip 02:00-05:00 Extract the settings JSON and claims
 /tech-lead:loop ~/code/my-app
 ```
 
@@ -560,6 +564,27 @@ The fast lane for a small change that ships as a draft PR.
   a panel.
 - **Report.** Six parts: what it is, evidence of real use, alternatives, fit
   and recommendation, refuted or unverified claims, and sources.
+
+### `/tech-lead:media`
+
+Read-only multimodal observation backed by Google Antigravity CLI (`agy`) on
+your Google AI subscription — no `GEMINI_API_KEY` required.
+
+- **Five modes:** `youtube` (public URLs via `yt-dlp` + compact `ffmpeg`
+  1 fps transcode), `video` (local screen recordings), `audio` (local audio
+  or `--audio-only` from video), `visual-diff` (before/after or
+  Figma-vs-build screenshots), and `doc` (diagram-heavy PDFs).
+- **Locked read-only:** `scripts/gemini-media.mjs` runs `agy` with
+  `permissions.allow: ["read_file(*)"]` and
+  `permissions.deny: ["write_file(*)", "command(*)"]`, enforces a typed JSON
+  schema (`--json-schema`), shifts `--clip` timestamps back to original video
+  time in code, and deletes temporary downloads in `finally`.
+- **Models:** `gemini-4-hydrogen-medium` by default, `gemini-4-neon-medium`
+  with `--deep`, or `TECH_LEAD_GEMINI_MODEL` to override.
+- **Verification stays in Claude:** the report separates `artifacts_shown`
+  (seen on screen) from `verbal_only_claims` (spoken only) and
+  `cannot_see_or_verify`. Claude checks local code for bug recordings and
+  offers `/tech-lead:research` for external claims.
 
 ## Loop mode
 
