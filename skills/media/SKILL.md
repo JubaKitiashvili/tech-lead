@@ -1,7 +1,7 @@
 ---
 name: media
 description: This skill should be used when the user invokes "/tech-lead:media", or asks to watch, listen to, or visually inspect a YouTube video, local screen recording, audio file, before/after UI screenshots, Figma-vs-build comparison, or diagram-heavy PDF using Gemini multimodal analysis ("watch this YouTube video", "analyze this screen recording", "check this UI bug video", "compare these before and after screenshots", "transcribe and analyze this meeting recording"). Read-only observation only — not for generating images/posters/videos, not for plain code review, and not for text-only web research without media.
-argument-hint: [YouTube URL or local media path(s)] [question]
+argument-hint: "[YouTube URL or local media path(s)] [question]"
 effort: medium
 metadata:
   author: Juba Kitiashvili
@@ -38,9 +38,13 @@ sources.
    ```sh
    node "${CLAUDE_PLUGIN_ROOT}/scripts/gemini-media.mjs" check
    ```
-   - If `state` is `"unavailable"` (exit `3`), stop and report which binary is
-     missing (`agy`, plus `yt-dlp` and `ffmpeg` for YouTube/video clipping).
-     Never invent or guess the contents of media you could not inspect.
+   - `state: "ok"` only says that `agy` is there. Read the other fields too:
+     `youtube_ready` must be `true` for a YouTube URL, and in `tools` a `null`
+     is a missing program. `ffmpeg` and `ffprobe` are needed for `--clip`,
+     `--audio-only`, `--fps`, `--height` and local videos over 4 MB.
+   - If something the task needs is missing, or `state` is `"unavailable"`
+     (exit `3`), stop and name the program. Never invent or guess the contents
+     of media you could not inspect.
 2. **Data-egress gate on local files.** The script uploads every local file
    it is given to Google. A public YouTube URL is already public and needs
    no gate.
@@ -59,20 +63,26 @@ sources.
 Invoke `scripts/gemini-media.mjs analyze`:
 
 ```sh
-node "${CLAUDE_PLUGIN_ROOT}/scripts/gemini-media.mjs" analyze <input...> \
-  [--mode youtube|video|audio|visual-diff|doc] \
-  [--question "<user's question>"] \
-  [--clip MM:SS-MM:SS] \
+node "${CLAUDE_PLUGIN_ROOT}/scripts/gemini-media.mjs" analyze '<input>' ['<input 2>'] \
+  [--mode 'youtube|video|audio|visual-diff|doc'] \
+  [--question '<the question>'] \
+  [--clip 'MM:SS-MM:SS'] \
   [--audio-only] \
-  [--fps 1] \
-  [--height 480] \
+  [--fps '1'] \
+  [--height '480'] \
   [--deep]
 ```
 
-Run it with `run_in_background: true` and `timeout: 900000`, then wait for it
-to finish. The steps may take up to 630 s together (download 240 s, transcode
-180 s, model 210 s), which is more than a foreground command gets. With
-`--timeout <seconds>` for a longer model step, allow that number plus 500 s.
+**Quoting.** Put every path, URL and question in single quotes; inside double
+quotes the shell runs `$(...)` and backticks. Write a single quote in the text
+as `'\''`: `--question 'What'\''s broken?'`. A value that starts with `--`
+goes in one piece: `--question='--force does what?'`.
+
+Run it with `run_in_background: true` and `timeout: 1200000`, then wait for it
+to finish. The steps may take up to 840 s together (download 240 s, a look at
+the tracks 30 s, up to two conversions of 180 s, model 210 s), which is more
+than a foreground command gets. With `--timeout <seconds>` for a longer model
+step, allow that number plus 800 s.
 
 - **What fits together:** `youtube`, `video` and `audio` take one input per
   run; run the script once per file. `--clip` and `--audio-only` work in those
@@ -85,15 +95,22 @@ to finish. The steps may take up to 630 s together (download 240 s, transcode
   claimed.
 - **Override:** `TECH_LEAD_GEMINI_MODEL` overrides both.
 - **What `agy` may do:** read the copies of the inputs in the run's own
-  private folder. Reads of the home folder and the temp folders, file writes,
-  shell commands, URLs, browser downloads and MCP tools are denied. `agy` has
-  no permission rule for its `search_web` tool, so a web search stays possible.
+  private folder. The settings deny file writes, shell commands, URLs, browser
+  downloads, MCP tools, and reads of the home folder and the temp folders. Two
+  things stay open: a `read_file` grant the user saved in `agy` for a path
+  outside those folders still counts, and `search_web` has no permission rule.
+- **Symlinks:** the script refuses a symlink as input and names the real file.
+  Ask the user before sending that file instead.
+- **`warnings` in the result:** pass them on. They name audio tracks that were
+  left out, actions `agy` refused, or a run folder that could not be deleted.
 - **`blocked-action` error:** the model tried to go outside those limits and
-  `agy` ended the run without a report. Tell the user that text inside the
-  media may have asked for it. Never rerun `agy` with fewer limits.
+  `agy` ended the run without a report. It can be a wrong turn of the model or
+  text in the media that asked for it; tell the user both. Never rerun `agy`
+  with fewer limits.
 - **What stays on disk:** the script deletes its own folder when it ends, also
-  on a timeout or a normal kill (not on `SIGKILL`). `agy` keeps the
-  conversation and a copy of the media under
+  on a timeout or a normal kill. It stays after a `SIGKILL`, or when the
+  deletion fails, which `warnings` then says. `agy` keeps the conversation and
+  a copy of the media under
   `~/.gemini/antigravity-cli/brain/<agy_conversation_id>/` and
   `~/.gemini/antigravity-cli/conversations/`. Say so when the file is
   sensitive; never delete anything there yourself.
@@ -113,6 +130,10 @@ The script returns one JSON object with `report`:
 With `--clip`, `location` is always shifted to the time in the original
 recording. In the other fields only the times the model marked as media times
 are; when a time there disagrees with `location`, trust `location`.
+
+`state: "error"` means there is no usable report, also when `agy` itself
+finished (`invalid-report`: empty, incomplete, or for another mode). Report
+the error; do not fill the gap yourself.
 
 Before reporting to the user:
 
@@ -146,11 +167,13 @@ user's go-ahead):
 
 - Uses `agy` on your Google AI subscription (no `GEMINI_API_KEY` needed);
   requires an authenticated `agy` CLI.
-- YouTube analysis requires `yt-dlp` and `ffmpeg` on `PATH` and works on
+- YouTube analysis requires `yt-dlp`, `ffmpeg` and `ffprobe` and works on
   public YouTube URLs.
 - Local videos over 4 MB, and any video with `--clip`, `--fps` or `--height`,
   are transcoded to 1 fps unless `--fps` says otherwise, which misses
   sub-second UI animation frames; pass `--fps 2` (or higher) for fast
-  animation bugs. Smaller local videos are sent unchanged.
+  animation bugs. Smaller local videos are sent unchanged, metadata included,
+  unless they hold several audio tracks: those are mixed into one, which needs
+  the conversion.
 - Read-only observation only: does not generate or edit images, audio, or
   video.

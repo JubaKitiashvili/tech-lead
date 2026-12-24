@@ -78,7 +78,7 @@ slash command. For stricter always-on routing, see
     seat B and the loop's L3 implementation delegate;
   - argent, for quick's on-device check of React Native UI;
   - `agy` (Google Antigravity CLI, signed in on a Google AI subscription),
-    plus `yt-dlp` and `ffmpeg`, for `/tech-lead:media`;
+    plus `yt-dlp` and `ffmpeg` with `ffprobe`, for `/tech-lead:media`;
   - the superpowers plugin, which the routing rule template refers to.
 
 ## Installation
@@ -580,16 +580,26 @@ your Google AI subscription — no `GEMINI_API_KEY` required.
   always asks before sending a local file. With `--audio-only` only the
   extracted sound track is sent.
 - **What `agy` may do:** `scripts/gemini-media.mjs` puts copies of the inputs
-  in a private folder made for the run and allows `agy` to read that folder
-  only. It denies reads of your home folder and the temp folders, all file
-  writes, shell commands, URLs, browser downloads and MCP tools, also where
-  your saved `agy` settings allow them. One gap: `agy` has no permission rule
-  for its `search_web` tool, so text inside a video or PDF could still make
-  it run a web search.
+  in a private folder made for the run and allows `agy` to read that folder.
+  Its settings deny all file writes, shell commands, URLs, browser downloads
+  and MCP tools, and reads of your home folder and the temp folders. What they
+  do not guarantee:
+  - `agy` merges them with the permissions you saved in it. A saved
+    `read_file` grant for a path outside the denied folders still counts.
+  - The home folder is not denied when the run's folder (`/var/tmp/...`) is
+    under it, because that would block the input too.
+  - `agy` has no permission rule for its `search_web` tool, so text inside a
+    video or PDF could still make it run a web search.
+- **What the script refuses:** a symlink as input (it names the real file), a
+  file whose extension does not fit the mode, and recordings that are really a
+  list of other files. It also stops when it cannot make its folder in
+  `/var/tmp`; it never falls back to the shared temp folder.
 - **What stays on disk:** the run's folder is deleted when the script ends,
-  also on a timeout, Ctrl+C or a normal kill; only a `SIGKILL` leaves it
-  behind (`/var/tmp/tech-lead-media-*`). `agy` keeps its own record of every
-  run, with a copy of the media, in
+  also on a timeout, Ctrl+C or a normal kill. It can stay behind
+  (`/var/tmp/tech-lead-media-*`) after a `SIGKILL` or when the deletion fails;
+  in the second case the result has a warning with the path. The script stops
+  the helpers of the tools it runs, except one that starts its own process
+  group. `agy` keeps its own record of every run, with a copy of the media, in
   `~/.gemini/antigravity-cli/brain/<conversation id>/` and
   `~/.gemini/antigravity-cli/conversations/`. The script prints the id and
   never deletes these; `agy conversations clean` is `agy`'s command for it.

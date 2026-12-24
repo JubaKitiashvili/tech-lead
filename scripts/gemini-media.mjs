@@ -4,20 +4,24 @@
 // subscription (no GEMINI_API_KEY required). Every input is uploaded to Google. `yt-dlp` and
 // `ffmpeg` prepare YouTube URLs and large, clipped or audio-only local files.
 //
-// `agy` gets copies in a private folder of this run and may read that folder only: the home folder
-// and the temp folders are denied, and any other path would need an approval that nobody can give
-// here. File writes, shell commands, URLs, browser downloads and MCP tools are denied too. Its
-// `search_web` tool has no permission rule, so a web search stays possible. The run's folder is
-// deleted when the script ends, also on a timeout, SIGTERM, SIGINT or SIGHUP (not on SIGKILL).
-// `agy` keeps its own copy of the conversation and its media under ~/.gemini/antigravity-cli.
+// `agy` gets copies in a private folder of this run. The settings allow reads there and deny file
+// writes, shell commands, URLs, browser downloads, MCP tools, and reads of the home folder and the
+// temp folders. They are merged with the grants saved in ~/.gemini, so a saved `read_file` grant
+// for a path outside the denied folders still counts, and the home folder is not denied when the
+// run's folder is under it. The `search_web` tool has no permission rule and stays possible.
+//
+// The run's folder is deleted when the script ends, also on a timeout, SIGTERM, SIGINT or SIGHUP.
+// It stays after a SIGKILL or when the deletion fails, which the result then says. Helpers of a
+// tool are stopped with it, except one that starts a process group of its own. `agy` keeps its
+// own copy of the conversation and its media under ~/.gemini/antigravity-cli.
 //
 // Usage (prints one JSON object on stdout; exit 0 ok, 1 runtime error, 2 usage, 3 unavailable):
 //   check
-//   analyze <input> [input2 ...]
+//   analyze <input> [input2 ...]    (a value that starts with -- is written --flag=value)
 //     [--mode youtube|video|audio|visual-diff|doc]
 //     [--question "<focus>"]
 //     [--clip <start>-<end>]          (video/audio/youtube; MM:SS or HH:MM:SS, e.g. 02:00-05:00)
-//     [--audio-only]                  (video/audio/youtube; send only mono 32k audio)
+//     [--audio-only]                  (video/audio/youtube; send only an extracted mono track)
 //     [--fps <number>]                (default 1 when a video is transcoded)
 //     [--height <pixels>]             (even; length of the short side, default 480 when transcoded)
 //     [--deep]                        (uses gemini-4-neon-medium instead of gemini-4-hydrogen-medium)
@@ -38,7 +42,11 @@ const DEFAULT_FPS = 1
 const DEFAULT_HEIGHT = 480
 const LOCAL_TRANSCODE_THRESHOLD_BYTES = 4 * 1024 * 1024
 const DOWNLOAD_TIMEOUT_MS = 240_000
+const PROBE_TIMEOUT_MS = 30_000
 const TRANSCODE_TIMEOUT_MS = 180_000
+// After a tool ends, how long a helper of it may keep the output open.
+const DRAIN_MS = 1000
+const MAX_DETAIL_CHARS = 500
 const MAX_OUTPUT_CHARS = 20 * 1024 * 1024
 // Modes that take exactly one recording, and so accept --clip and --audio-only.
 const RECORDING_MODES = new Set(['youtube', 'video', 'audio'])
@@ -48,6 +56,19 @@ const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
 const VIDEO_EXTS = new Set(['.mp4', '.mov', '.webm', '.mkv', '.m4v', '.avi'])
 const AUDIO_EXTS = new Set(['.mp3', '.wav', '.m4a', '.ogg', '.flac', '.aac'])
 const DOC_EXTS = new Set(['.pdf'])
+const MODE_EXTS = {
+  video: VIDEO_EXTS,
+  audio: new Set([...AUDIO_EXTS, ...VIDEO_EXTS]),
+  'visual-diff': IMAGE_EXTS,
+  doc: DOC_EXTS,
+}
+
+// ffmpeg picks the format from the content, not the name, and some formats (concat, HLS) are lists
+// of other files or URLs to open. Only containers that hold the media themselves are accepted.
+const ONLY_LOCAL_MEDIA = [
+  '-protocol_whitelist', 'file',
+  '-format_whitelist', 'mov,matroska,webm,avi,mpegts,mp3,wav,ogg,flac,aac',
+]
 
 export const MEDIA_SCHEMA = {
   type: 'object',
@@ -104,12 +125,6 @@ const pathForms = p => {
 }
 const holds = (dir, p) => p === dir || p.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep)
 
-// Where the run's folder goes: not the system temp folder, which `agy` lets the model read without
-// a rule, with whatever other programs keep there.
-const runRoot = () => {
-  try { fs.accessSync('/var/tmp', fs.constants.W_OK); return '/var/tmp' } catch { return os.tmpdir() }
-}
-
 // Settings for one `agy` run (docs/cli/permissions, docs/settings). In `agy`, deny beats ask and
 // ask beats allow, and these rules are merged with the grants the user saved in ~/.gemini, so
 // what must never run has to be denied, not just left out of the allow list.
@@ -119,17 +134,18 @@ const runRoot = () => {
 //   headless run refuses whatever it would have to ask for, the media included. 'request-review'
 //   is the strictest value that can still open the input.
 // - The home folder is denied because a saved `read_file(...)` grant would reopen a part of it, the
-//   temp folders because `agy` reads the system one without asking. A folder that holds the run's
-//   own folder is left out: the deny would block the input. Any other path has to be asked for,
-//   which ends a headless run without a report.
-export function agySettings(tmpDir, home = os.homedir()) {
-  const closed = [...new Set([home, os.tmpdir(), '/tmp'].flatMap(pathForms))].filter(d => !holds(d, tmpDir))
+//   temp folders because `agy` reads the system one without asking, and `scratch` because it holds
+//   the downloads. A folder that holds the readable one is left out: the deny would block the
+//   input. Any other path has to be asked for, which ends a headless run without a report, unless
+//   the user saved a grant for it.
+export function agySettings(readable, home = os.homedir(), scratch = null) {
+  const closed = [...new Set([home, os.tmpdir(), '/tmp', scratch].filter(Boolean).flatMap(pathForms))].filter(d => !holds(d, readable))
   return {
     agentMode: '',
     toolPermission: 'request-review',
     allowNonWorkspaceAccess: false,
     permissions: {
-      allow: [`read_file(${tmpDir})`],
+      allow: [`read_file(${readable})`],
       deny: [
         'write_file(*)',
         'command(*)',
@@ -197,10 +213,11 @@ export function shiftTimestampString(loc, offsetSec) {
 }
 
 // Free text mixes media times with clock times that are part of the content (a phone's status bar),
-// so only the times the prompt asks the model to mark as [t=MM:SS] are shifted there.
+// so only the times the prompt asks the model to mark are shifted there: [t=00:10], and also a
+// range or a list in one mark, [t=00:05–00:07] or [t=00:10, 00:20].
 export function resolveMarkedTimes(text, offsetSec) {
   if (typeof text !== 'string') return text
-  return text.replace(/\[t=([\d:]+(?:\s*-\s*[\d:]+)?)\]/g, (_all, t) => shiftTimestampString(t, offsetSec))
+  return text.replace(/\[t=([\d:.,;\s\u2010-\u2015-]*\d:\d\d[\d:.,;\s\u2010-\u2015-]*)\]/g, (_all, t) => shiftTimestampString(t, offsetSec))
 }
 
 export function shiftReportTimestamps(report, offsetSec) {
@@ -209,7 +226,8 @@ export function shiftReportTimestamps(report, offsetSec) {
   const shiftItem = item => {
     if (!item || typeof item !== 'object') return item
     const out = Object.fromEntries(Object.entries(item).map(([k, v]) => [k, text(v)]))
-    return { ...out, location: shiftTimestampString(out.location, offsetSec) }
+    // Every time in a location is a media time: drop the marks, then shift each time once.
+    return { ...out, location: shiftTimestampString(resolveMarkedTimes(item.location, 0), offsetSec) }
   }
   const each = (list, fn) => (Array.isArray(list) ? list.map(fn) : list)
   return {
@@ -282,24 +300,44 @@ export function parseAnalyzeArgs(argv) {
     timeout: 180,
     dryRun: false,
   }
-  const takeValue = (i, flag) => {
-    if (i + 1 >= argv.length) throw new Error(`${flag} requires a value`)
-    return argv[i + 1]
+  const setValue = {
+    '--mode': v => { opts.mode = v },
+    '--question': v => { opts.question = v },
+    '--clip': v => {
+      opts.clip = parseClip(v)
+      if (!opts.clip) throw new Error('--clip must be <start>-<end> (MM:SS or HH:MM:SS) with end > start')
+    },
+    '--fps': v => {
+      opts.fps = Number(v)
+      if (!Number.isFinite(opts.fps) || opts.fps <= 0 || opts.fps > 30) throw new Error('--fps must be a number in (0, 30]')
+    },
+    '--height': v => {
+      opts.height = Number(v)
+      if (!Number.isInteger(opts.height) || opts.height % 2 || opts.height < 144 || opts.height > 2160) throw new Error('--height must be an even integer between 144 and 2160')
+    },
+    '--model': v => { opts.model = v },
+    '--timeout': v => {
+      opts.timeout = Number(v)
+      if (!Number.isInteger(opts.timeout) || opts.timeout < 10 || opts.timeout > 900) throw new Error('--timeout must be an integer between 10 and 900 seconds')
+    },
+  }
+  const flags = {
+    '--audio-only': () => { opts.audioOnly = true },
+    '--deep': () => { opts.deep = true },
+    '--dry-run': () => { opts.dryRun = true },
   }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
-    if (a === '--mode') { opts.mode = takeValue(i, a); i++ }
-    else if (a === '--question') { opts.question = takeValue(i, a); i++ }
-    else if (a === '--clip') { opts.clip = parseClip(takeValue(i, a)); if (!opts.clip) throw new Error('--clip must be <start>-<end> (MM:SS or HH:MM:SS) with end > start'); i++ }
-    else if (a === '--audio-only') { opts.audioOnly = true }
-    else if (a === '--fps') { opts.fps = Number(takeValue(i, a)); if (!Number.isFinite(opts.fps) || opts.fps <= 0 || opts.fps > 30) throw new Error('--fps must be a number in (0, 30]'); i++ }
-    else if (a === '--height') { opts.height = Number(takeValue(i, a)); if (!Number.isInteger(opts.height) || opts.height % 2 || opts.height < 144 || opts.height > 2160) throw new Error('--height must be an even integer between 144 and 2160'); i++ }
-    else if (a === '--deep') { opts.deep = true }
-    else if (a === '--model') { opts.model = takeValue(i, a); i++ }
-    else if (a === '--timeout') { opts.timeout = Number(takeValue(i, a)); if (!Number.isInteger(opts.timeout) || opts.timeout < 10 || opts.timeout > 900) throw new Error('--timeout must be an integer between 10 and 900 seconds'); i++ }
-    else if (a === '--dry-run') { opts.dryRun = true }
-    else if (a.startsWith('-')) { throw new Error(`unknown option: ${a}`) }
-    else { inputs.push(a) }
+    const eq = a.indexOf('=')
+    const name = eq > 0 ? a.slice(0, eq) : a
+    if (Object.hasOwn(setValue, name)) {
+      const value = eq > 0 ? a.slice(eq + 1) : argv[++i]
+      // Taking the next flag as the value would drop that flag, --dry-run or --audio-only included.
+      if (!value?.trim() || (eq < 0 && value.startsWith('--'))) throw new Error(`${name} requires a value (write ${name}=<value> when the value starts with --)`)
+      setValue[name](value)
+    } else if (Object.hasOwn(flags, a)) flags[a]()
+    else if (a.startsWith('-')) throw new Error(`unknown option: ${a}`)
+    else inputs.push(a)
   }
   if (!inputs.length) throw new Error('at least one input URL or file path is required')
   if (opts.mode && !MODES.includes(opts.mode)) throw new Error(`--mode must be one of ${MODES.join('|')}`)
@@ -373,97 +411,338 @@ async function killGroup(pid, graceMs) {
 }
 
 // Runs one tool in its own process group. Resolves, never rejects:
-// { status, stdout, stderr, error }, with error set on a failed start, a timeout or an abort.
+// { status, stdout, stderr, error }, with error set on a failed start, a timeout, an abort or an
+// end by a signal. The group is stopped in every case, so a helper that outlives the tool ends too.
 export function runCmd(bin, args, { cwd, timeoutMs, env, signal, graceMs = 2000 } = {}) {
   return new Promise(resolve => {
-    let stdout = '', stderr = '', timer = null, settled = false, stopping = false
+    const name = path.basename(bin)
+    let stdout = '', stderr = '', timer = null, ending = false
     if (signal?.aborted) return resolve({ status: null, stdout, stderr, error: new Error('interrupted') })
     const child = spawn(bin, args, { cwd, env: env || process.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
-    const finish = (status, error) => {
-      if (settled) return
-      settled = true
+    const closed = new Promise(done => { child.on('close', done) })
+    const end = async (status, error, drainMs = 0) => {
+      if (ending) return
+      ending = true
       clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
+      if (drainMs) await Promise.race([closed, sleep(drainMs)])
+      if (child.pid) await killGroup(child.pid, graceMs)
+      // A process that left the group may still hold these pipes and keep this script alive.
+      child.stdout?.destroy()
+      child.stderr?.destroy()
       resolve({ status, stdout, stderr, error })
     }
-    const stop = async error => {
-      if (stopping || settled || !child.pid) return
-      stopping = true
-      await killGroup(child.pid, graceMs)
-      // A process that left the group may still hold these pipes and keep this script alive.
-      child.stdout.destroy()
-      child.stderr.destroy()
-      finish(null, error)
-    }
-    const onAbort = () => stop(new Error('interrupted'))
+    const onAbort = () => end(null, new Error('interrupted'))
     signal?.addEventListener('abort', onAbort, { once: true })
-    if (timeoutMs) timer = setTimeout(() => stop(new Error(`${path.basename(bin)} timed out after ${Math.round(timeoutMs / 1000)}s`)), timeoutMs)
-    const tooLong = () => { if (stdout.length + stderr.length > MAX_OUTPUT_CHARS) stop(new Error(`${path.basename(bin)} printed too much output`)) }
-    child.stdout.setEncoding('utf8').on('data', d => { stdout += d; tooLong() })
-    child.stderr.setEncoding('utf8').on('data', d => { stderr += d; tooLong() })
-    child.on('error', e => finish(null, e))
-    child.on('close', code => { if (!stopping) finish(code) })
+    if (timeoutMs) timer = setTimeout(() => end(null, new Error(`${name} timed out after ${Math.round(timeoutMs / 1000)}s`)), timeoutMs)
+    const tooLong = () => { if (stdout.length + stderr.length > MAX_OUTPUT_CHARS) end(null, new Error(`${name} printed too much output`)) }
+    child.stdout?.setEncoding('utf8').on('data', d => { stdout += d; tooLong() })
+    child.stderr?.setEncoding('utf8').on('data', d => { stderr += d; tooLong() })
+    child.on('error', e => end(null, e))
+    child.on('exit', (code, sig) => end(code, sig ? new Error(`${name} was ended by ${sig}`) : undefined, DRAIN_MS))
   })
 }
 
-// The end of the text: tools print banners first and the reason last.
-const tail = (text, max = 500) => {
-  const t = (text || '').trim()
+// Error text for the result: a fixed length, and the end of it, because tools print banners first
+// and the reason last. Proxy URLs may carry a password.
+const tail = (text, max = MAX_DETAIL_CHARS) => {
+  const t = String(text ?? '').replace(/:\/\/[^\s/@]+@/g, '://***@').trim()
   return t.length > max ? `…${t.slice(-max)}` : t
 }
 
-const fail = (error, detail, code = 1) => ({ code, out: { state: 'error', error, detail } })
-
-export function requiredTools({ mode, inputs, opts, fileSizes = [] }) {
-  const needs = ['agy']
-  if (mode === 'youtube') {
-    needs.push('yt-dlp', 'ffmpeg')
-    return needs
-  }
-  const needsFfmpeg = opts.audioOnly && isVideoPath(inputs[0])
-    || Boolean(opts.clip)
-    || mode === 'video' && (Boolean(opts.fps || opts.height) || fileSizes.some(s => s > LOCAL_TRANSCODE_THRESHOLD_BYTES))
-  if (needsFfmpeg) needs.push('ffmpeg')
-  return needs
+// An error `agy` returned may be an object with request details; only its message and code go on.
+const describeError = e => {
+  if (!e || typeof e !== 'object') return e ? String(e) : ''
+  const plain = v => (['string', 'number'].includes(typeof v) ? String(v) : '')
+  const message = plain(e.message), code = plain(e.code)
+  return message && code ? `${message} (${code})` : message || code
 }
 
-// Writes the file `agy` gets: a small video, or a mono audio track. Returns { file } or { failure }.
-async function transcode(src, { tmpDir, audio, clip, fps, height, ffmpeg, exec }) {
-  const file = path.join(tmpDir, audio ? 'prepared.m4a' : 'prepared.mp4')
-  const args = ['-hide_banner', '-v', 'error', '-nostdin', '-nostats', '-progress', 'pipe:1', '-y']
-  if (clip) args.push('-ss', clip.startStr, '-t', String(clip.durationSec))
-  args.push('-i', src)
-  if (audio) args.push('-vn')
-  // The short side gets the size, so an upright phone recording stays readable.
-  else args.push('-r', String(fps), '-vf', `scale='if(gt(iw,ih),-2,${height})':'if(gt(iw,ih),${height},-2)'`, '-c:v', 'libx264', '-preset', 'fast', '-crf', '28')
-  args.push('-ac', '1', '-b:a', '32k', '-c:a', 'aac', file)
-  const res = await exec(ffmpeg, args, TRANSCODE_TIMEOUT_MS)
-  if (res.error || res.status !== 0) return { failure: fail('transcode-failed', tail(res.error?.message || res.stderr || 'ffmpeg failed')) }
+const fail = (error, detail, code = 1) => ({ code, out: { state: 'error', error, detail: tail(detail) } })
+const unavailable = (missing, why = '') => ({
+  code: 3,
+  out: { state: 'unavailable', missing, detail: `missing required tool(s): ${missing.join(', ')}${why}` },
+})
+
+// The variables a media tool gets. They read files from strangers and their messages end up in the
+// result, so the keys and tokens in the user's environment stay out.
+const pick = (env, names) => Object.fromEntries(names.filter(n => env[n] !== undefined).map(n => [n, env[n]]))
+const PROXY_VARS = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'].flatMap(n => [n, n.toLowerCase()])
+
+export function requiredTools({ mode, opts, fileSizes = [] }) {
+  if (mode === 'youtube') return ['agy', 'yt-dlp', 'ffmpeg', 'ffprobe']
+  const needsFfmpeg = opts.audioOnly
+    || Boolean(opts.clip)
+    || mode === 'video' && (Boolean(opts.fps || opts.height) || fileSizes.some(s => s > LOCAL_TRANSCODE_THRESHOLD_BYTES))
+  return needsFfmpeg ? ['agy', 'ffmpeg', 'ffprobe'] : ['agy']
+}
+
+// What a recording holds: { audio: <number of tracks>, pictures: <bool> }, cover art not counted.
+// Returns { failure } for a file that is no recording, whatever its name says.
+async function probe(src, { ffprobe, exec }) {
+  const res = await exec(ffprobe, [
+    '-hide_banner', '-v', 'error', ...ONLY_LOCAL_MEDIA,
+    '-show_entries', 'stream=codec_type:stream_disposition=attached_pic', '-of', 'json', src,
+  ], PROBE_TIMEOUT_MS)
+  let streams = null
+  try { streams = JSON.parse(res.stdout).streams } catch { /* handled below */ }
+  if (res.error || res.status !== 0 || !Array.isArray(streams)) {
+    return { failure: fail('invalid-media', `ffprobe cannot read this as a recording: ${describeError(res.error) || res.stderr || 'no streams listed'}`) }
+  }
+  return {
+    audio: streams.filter(x => x.codec_type === 'audio').length,
+    pictures: streams.some(x => x.codec_type === 'video' && !x.disposition?.attached_pic),
+  }
+}
+
+// Writes the file `agy` gets: a small video, or a mono audio track, without the metadata of the
+// original (titles, comments, place). Returns { file, warnings } or { failure }.
+async function transcode(src, { outDir, audioOnly, tracks, clip, fps, height, ffmpeg, exec }) {
+  const file = path.join(outDir, audioOnly ? 'prepared.m4a' : 'prepared.mp4')
+  const attempt = mix => {
+    const args = ['-hide_banner', '-v', 'error', '-nostdin', '-nostats', '-progress', 'pipe:1', '-y', ...ONLY_LOCAL_MEDIA]
+    if (clip) args.push('-ss', clip.startStr, '-t', String(clip.durationSec))
+    args.push('-i', src)
+    // The short side gets the size, so an upright phone recording stays readable.
+    if (!audioOnly) args.push('-map', '0:V:0', '-r', String(fps), '-vf', `scale='if(gt(iw,ih),-2,${height})':'if(gt(iw,ih),${height},-2)'`, '-c:v', 'libx264', '-preset', 'fast', '-crf', '28')
+    if (mix) {
+      const all = Array.from({ length: tracks }, (_, i) => `[0:a:${i}]`).join('')
+      args.push('-filter_complex', `${all}amix=inputs=${tracks}:duration=longest[mix]`, '-map', '[mix]')
+    } else if (tracks) args.push('-map', '0:a:0')
+    if (tracks) args.push('-ac', '1', '-b:a', '32k', '-c:a', 'aac')
+    args.push('-map_metadata', '-1', '-map_metadata:s', '-1', '-map_chapters', '-1', file)
+    return exec(ffmpeg, args, TRANSCODE_TIMEOUT_MS)
+  }
+  const warnings = []
+  // Left alone, ffmpeg keeps one track, so a call recorded as system sound plus microphone would
+  // lose a side.
+  let res = await attempt(tracks > 1)
+  if (tracks > 1 && !res.error && res.status !== 0) {
+    warnings.push(`the recording has ${tracks} audio tracks and mixing them failed; only the first one was analyzed`)
+    res = await attempt(false)
+  }
+  if (res.error || res.status !== 0) return { failure: fail('transcode-failed', describeError(res.error) || res.stderr || 'ffmpeg failed') }
   // ffmpeg exits 0 and writes a file with no content when the clip starts after the end, so read
   // what it reports having written: the length, and for a video the frames.
   const last = key => Number([...(res.stdout || '').matchAll(new RegExp(`^${key}=\\s*(\\S+)`, 'gm'))].at(-1)?.[1])
-  if (!(last('out_time_us') > 0) || (!audio && !(last('frame') > 0))) {
+  if (!(last('out_time_us') > 0) || (!audioOnly && !(last('frame') > 0))) {
     return { failure: fail('empty-media', clip ? `nothing to analyze in ${clip.raw}: does the recording reach that time?` : 'the prepared file has no content') }
   }
-  return { file }
+  return { file, warnings }
 }
 
-// Copies the inputs next to each other in the temp folder, the only place `agy` may read. A clone
+// Downloads one YouTube video, or its sound, into workDir. Returns { file } or { failure }.
+async function download(url, { workDir, clip, audioOnly, height, tools, exec }) {
+  const args = [
+    '--ignore-config', '--no-playlist', '--playlist-items', '1', '--no-warnings',
+    '--ffmpeg-location', tools.ffmpeg,
+  ]
+  if (clip) args.push('--download-sections', `*${clip.startStr}-${clip.endStr}`)
+  if (audioOnly) {
+    args.push('-f', 'ba[ext=m4a]/ba/b', '-o', path.join(workDir, 'src.%(ext)s'))
+  } else {
+    // `res` is the short side, as in transcode().
+    args.push(
+      '-f', 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b', '-S', `res:${height}`,
+      '--merge-output-format', 'mp4',
+      '-o', path.join(workDir, 'src.mp4'),
+    )
+  }
+  const res = await exec(tools.ytDlp, [...args, '--', url], DOWNLOAD_TIMEOUT_MS)
+  if (res.error || res.status !== 0) return { failure: fail('download-failed', describeError(res.error) || res.stderr || res.stdout || 'yt-dlp failed') }
+  const files = fs.readdirSync(workDir).filter(f => f.startsWith('src.'))
+  if (!files.length) return { failure: fail('download-failed', 'yt-dlp exited 0 but wrote no media file') }
+  // Separate video and audio files mean the merge did not happen; taking one drops the other.
+  if (files.length > 1) return { failure: fail('download-failed', `yt-dlp left ${files.length} files instead of one: ${files.join(', ')}`) }
+  return { file: path.join(workDir, files[0]) }
+}
+
+// Copies the inputs next to each other into the folder `agy` may read. A clone
 // where the file system has one (APFS, Btrfs), a full copy elsewhere; never a link, which would
 // lead back to the original folder.
-async function copyInputs(files, tmpDir) {
+async function copyInputs(files, outDir) {
   const copies = []
   for (const [i, src] of files.entries()) {
     const { name, ext } = path.parse(src)
     const safe = s => s.replace(/[^\p{L}\p{N}._-]+/gu, '_')
-    const dest = path.join(tmpDir, `${i + 1}-${safe(name).slice(0, 50)}${safe(ext)}`)
+    const dest = path.join(outDir, `${i + 1}-${safe(name).slice(0, 50)}${safe(ext)}`)
     await fs.promises.copyFile(src, dest, fs.constants.COPYFILE_FICLONE)
     copies.push(dest)
   }
   return copies
 }
 
-export async function runMedia(argv, { env = process.env, home = os.homedir(), run = runCmd, signal } = {}) {
+// Checks the files the user named. Returns { files, sizes } with real paths, or { failure }.
+function checkInputs(inputs, mode) {
+  const files = [], sizes = []
+  for (const p of inputs) {
+    const abs = path.resolve(p)
+    const refuse = (error, detail) => ({ failure: fail(error, detail, 2) })
+    let real, st
+    try {
+      // A link in a project can point at any private file; the user has to name that file.
+      if (fs.lstatSync(abs).isSymbolicLink()) {
+        let target
+        try { target = fs.realpathSync(abs) } catch { target = `${fs.readlinkSync(abs)}, which does not exist` }
+        return refuse('symlink-input', `${abs} is a symlink; the real file is ${target}. Pass that path if it is the file to send`)
+      }
+      real = fs.realpathSync(abs)
+      st = fs.statSync(real)
+    } catch (e) {
+      return refuse('missing-input', `${abs}: ${e.code || e.message}`)
+    }
+    if (!st.isFile()) return refuse('invalid-input', `${abs} is not a regular file`)
+    if (!st.size) return refuse('invalid-input', `${abs} is empty`)
+    if (!MODE_EXTS[mode].has(path.extname(real).toLowerCase())) {
+      return refuse('invalid-input', `${real}: mode ${mode} takes ${[...MODE_EXTS[mode]].join(', ')}`)
+    }
+    files.push(real)
+    sizes.push(st.size)
+  }
+  return { files, sizes }
+}
+
+// Fills shareDir with what the model gets. Returns { files, fps, warnings } or { failure }.
+async function prepare({ inputs, opts, needed, tools, shareDir, workDir, exec }) {
+  if (!RECORDING_MODES.has(opts.mode)) return { files: await copyInputs(inputs, shareDir), fps: null, warnings: [] }
+  const audioOnly = opts.audioOnly || opts.mode === 'audio'
+  const height = opts.height ?? DEFAULT_HEIGHT
+  let src = inputs[0]
+  if (opts.mode === 'youtube') {
+    const got = await download(src, { workDir, clip: opts.clip, audioOnly, height, tools, exec })
+    if (got.failure) return got
+    src = got.file
+  }
+  let convert = needed.includes('ffmpeg')
+  let has = null
+  if (tools.ffprobe) {
+    has = await probe(src, { ffprobe: tools.ffprobe, exec })
+    if (has.failure) return has
+    if (audioOnly && !has.audio) return { failure: fail('invalid-media', 'the recording has no sound track') }
+    if (!audioOnly && !has.pictures) return { failure: fail('invalid-media', 'the recording has no pictures; use --audio-only for its sound') }
+    // A small file normally goes out as it is, but not with pictures in audio mode or with tracks
+    // the model may not hear.
+    if (!convert && (has.audio > 1 || audioOnly && has.pictures)) {
+      if (!tools.ffmpeg) return { failure: unavailable(['ffmpeg'], ' (the file has several audio tracks, or pictures in audio mode)') }
+      convert = true
+    }
+  }
+  if (!convert) {
+    const warnings = has ? [] : ['ffprobe is not installed, so the audio tracks and the format of this file were not checked']
+    return { files: await copyInputs([src], shareDir), fps: null, warnings }
+  }
+  const fps = audioOnly ? null : opts.fps ?? DEFAULT_FPS
+  const made = await transcode(src, {
+    outDir: shareDir, audioOnly, fps, height, exec,
+    tracks: has.audio,
+    ffmpeg: tools.ffmpeg,
+    // yt-dlp already cut a YouTube clip.
+    clip: opts.mode === 'youtube' ? null : opts.clip,
+  })
+  return made.failure ? made : { files: [made.file], fps, warnings: made.warnings }
+}
+
+// The reason a report cannot be used, or null. Checks types and required fields; an unknown `kind`
+// is no reason to throw away a report.
+function reportProblem(value, mode) {
+  const wrong = (v, schema, at) => {
+    if (schema.type === 'string') return typeof v === 'string' ? null : `${at} is not text`
+    if (schema.type === 'array') {
+      if (!Array.isArray(v)) return `${at} is not a list`
+      return v.map((x, i) => wrong(x, schema.items, `${at}[${i}]`)).find(Boolean) ?? null
+    }
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return `${at} is not an object`
+    return schema.required.map(k => wrong(v[k], schema.properties[k], `${at}.${k}`)).find(Boolean) ?? null
+  }
+  const problem = wrong(value, MEDIA_SCHEMA, 'report')
+  if (problem) return problem
+  if (!value.summary.trim()) return 'the summary is empty'
+  if (value.mode !== mode) return `the report is for mode ${tail(value.mode, 40)}, not ${mode}`
+  return null
+}
+
+// One observation in a prepared run folder: shareDir is all the model may read, workDir is for
+// downloads and the tools' own temp files.
+async function observe({ inputs, opts, needed, model, tools, shareDir, workDir, env, home, run, signal }) {
+  const interrupted = () => fail('interrupted', 'stopped by a signal')
+  const exec = (bin, args, timeoutMs) => run(bin, args, {
+    cwd: workDir,
+    timeoutMs,
+    env: { ...pick(env, ['PATH', 'HOME', 'LANG', ...(bin === tools.ytDlp ? PROXY_VARS : [])]), TMPDIR: workDir },
+    signal,
+  })
+  const ready = await prepare({ inputs, opts, needed, tools, shareDir, workDir, exec })
+  if (signal?.aborted) return interrupted()
+  if (ready.failure) return ready.failure
+  const warnings = [...ready.warnings]
+
+  const schemaPath = path.join(shareDir, 'schema.json')
+  const schema = { ...MEDIA_SCHEMA, properties: { ...MEDIA_SCHEMA.properties, mode: { type: 'string', enum: [opts.mode] } } }
+  fs.writeFileSync(schemaPath, JSON.stringify(schema, null, 2))
+  const prompt = buildPrompt({
+    mode: opts.mode,
+    files: ready.files,
+    question: opts.question,
+    audioOnly: opts.audioOnly,
+    clip: opts.clip,
+    fps: ready.fps,
+  })
+  const res = await run(tools.agy, [
+    '--model', model,
+    '--settings', JSON.stringify(agySettings(shareDir, home, workDir)),
+    '--output-format', 'json',
+    '--json-schema', schemaPath,
+    '--print-timeout', `${opts.timeout}s`,
+    '-p', prompt,
+  ], {
+    cwd: shareDir,
+    timeoutMs: (opts.timeout + 30) * 1000,
+    // `agy` needs the user's environment to sign in. The temp folder it opens without a rule is
+    // the one it may read anyway.
+    env: { ...env, TMPDIR: shareDir },
+    signal,
+  })
+  if (signal?.aborted) return interrupted()
+  if (res.error) return fail('agy-spawn-failed', describeError(res.error))
+
+  let envelope = null
+  try { envelope = JSON.parse(res.stdout) } catch { /* handled below */ }
+  const actions = Array.isArray(envelope?.denied_actions) ? envelope.denied_actions : []
+  const denied = [...new Set(actions.map(d => tail(d?.action || 'unknown', 40)))]
+  const report = envelope?.structured_output
+  // `agy` ends the turn without a report here, and its own message advises to skip permissions.
+  if (denied.length && !report) {
+    return fail('blocked-action', `the model tried an action this script does not allow (${denied.join(', ')}), and agy ended the run without a report. That can be a wrong turn of the model or text in the media that asked for it`)
+  }
+  if (!envelope || res.status !== 0 || envelope.status !== 'SUCCESS' || !report) {
+    const { out } = fail('agy-failed', describeError(envelope?.error) || res.stderr?.trim() || (envelope ? '' : res.stdout?.trim()) || `agy exited ${res.status} without a report`)
+    return { code: 1, out: { ...out, agy_status: typeof envelope?.status === 'string' ? tail(envelope.status, 40) : null } }
+  }
+  const problem = reportProblem(report, opts.mode)
+  if (problem) return fail('invalid-report', problem)
+  if (denied.length) warnings.push(`agy refused an action the model tried (${denied.join(', ')}); the report may be incomplete`)
+
+  return {
+    code: 0,
+    out: {
+      state: 'ok',
+      mode: opts.mode,
+      model,
+      clip: opts.clip ? opts.clip.raw : null,
+      audio_only: opts.audioOnly,
+      duration_seconds: envelope.duration_seconds ?? null,
+      usage: envelope.usage ?? null,
+      denied_actions: denied,
+      warnings,
+      agy_conversation_id: envelope.conversation_id ?? null,
+      report: shiftReportTimestamps(report, opts.clip?.startSec ?? 0),
+    },
+  }
+}
+
+// runRoot is where the run's folder goes: not the system temp folder, which `agy` lets the model
+// read without a rule, with whatever other programs keep there.
+export async function runMedia(argv, { env = process.env, home = os.homedir(), run = runCmd, signal, runRoot = '/var/tmp' } = {}) {
   const [command, ...rest] = argv
   if (!command || command === '-h' || command === '--help') {
     return { code: 2, out: { state: 'error', error: 'usage', detail: 'gemini-media.mjs check | analyze <input...> [--mode ...] [--question ...] [--clip MM:SS-MM:SS] [--audio-only] [--fps N] [--height N] [--deep] [--model slug] [--timeout sec] [--dry-run]' } }
@@ -473,6 +752,7 @@ export async function runMedia(argv, { env = process.env, home = os.homedir(), r
     agy: locateBinary('agy', 'TECH_LEAD_AGY_BIN', env, home),
     ytDlp: locateBinary('yt-dlp', 'TECH_LEAD_YTDLP_BIN', env, home),
     ffmpeg: locateBinary('ffmpeg', 'TECH_LEAD_FFMPEG_BIN', env, home),
+    ffprobe: locateBinary('ffprobe', 'TECH_LEAD_FFPROBE_BIN', env, home),
   }
 
   if (command === 'check') {
@@ -484,7 +764,7 @@ export async function runMedia(argv, { env = process.env, home = os.homedir(), r
         tools,
         default_model: resolveModel({ deep: false }, env),
         deep_model: resolveModel({ deep: true }, env),
-        youtube_ready: Boolean(tools.agy && tools.ytDlp && tools.ffmpeg),
+        youtube_ready: Boolean(tools.agy && tools.ytDlp && tools.ffmpeg && tools.ffprobe),
       },
     }
   }
@@ -495,48 +775,36 @@ export async function runMedia(argv, { env = process.env, home = os.homedir(), r
 
   let parsed
   try { parsed = parseAnalyzeArgs(rest) } catch (e) {
-    return { code: 2, out: { state: 'error', error: 'usage', detail: e.message } }
+    return fail('usage', e.message, 2)
   }
-  const { inputs, opts } = parsed
-  const resolvedInputs = []
-  const fileSizes = []
+  const { opts } = parsed
+  let inputs = parsed.inputs
+  let fileSizes = []
   if (opts.mode !== 'youtube') {
-    for (const p of inputs) {
-      const abs = path.resolve(p)
-      let st
-      try { st = fs.statSync(abs) } catch (e) {
-        return fail('missing-input', `${abs}: ${e.code || e.message}`, 2)
-      }
-      if (!st.isFile()) return fail('invalid-input', `${abs} is not a regular file`, 2)
-      if (!st.size) return fail('invalid-input', `${abs} is empty`, 2)
-      resolvedInputs.push(abs)
-      fileSizes.push(st.size)
-    }
-  } else {
-    resolvedInputs.push(inputs[0])
+    const checked = checkInputs(inputs, opts.mode)
+    if (checked.failure) return checked.failure
+    inputs = checked.files
+    fileSizes = checked.sizes
   }
 
   const model = resolveModel(opts, env)
-  const needed = requiredTools({ mode: opts.mode, inputs: resolvedInputs, opts, fileSizes })
-  const toolMap = { agy: tools.agy, 'yt-dlp': tools.ytDlp, ffmpeg: tools.ffmpeg }
+  const needed = requiredTools({ mode: opts.mode, opts, fileSizes })
+  const toolMap = { agy: tools.agy, 'yt-dlp': tools.ytDlp, ffmpeg: tools.ffmpeg, ffprobe: tools.ffprobe }
   const missing = needed.filter(t => !toolMap[t])
-  // null when no video is transcoded: a small file goes out as it is, at its own rate and size.
-  const makesVideo = needed.includes('ffmpeg') && !opts.audioOnly && opts.mode !== 'audio'
-  const fps = makesVideo ? opts.fps ?? DEFAULT_FPS : null
-  const height = makesVideo ? opts.height ?? DEFAULT_HEIGHT : null
-
   if (opts.dryRun) {
+    // null when no video is transcoded: a small file normally goes out at its own rate and size.
+    const makesVideo = needed.includes('ffmpeg') && !opts.audioOnly && opts.mode !== 'audio'
     return {
       code: missing.length ? 3 : 0,
       out: {
         state: missing.length ? 'unavailable' : 'dry-run',
         mode: opts.mode,
         model,
-        inputs: resolvedInputs,
+        inputs,
         clip: opts.clip ? opts.clip.raw : null,
         audio_only: opts.audioOnly,
-        fps,
-        height,
+        fps: makesVideo ? opts.fps ?? DEFAULT_FPS : null,
+        height: makesVideo ? opts.height ?? DEFAULT_HEIGHT : null,
         timeout_seconds: opts.timeout,
         required_tools: needed,
         missing_tools: missing,
@@ -544,142 +812,37 @@ export async function runMedia(argv, { env = process.env, home = os.homedir(), r
     }
   }
 
-  if (missing.length) {
-    return {
-      code: 3,
-      out: {
-        state: 'unavailable',
-        missing: missing,
-        detail: `missing required tool(s): ${missing.join(', ')}`,
-      },
-    }
-  }
+  if (missing.length) return unavailable(missing)
 
   // mkdtemp makes the folder with mode 0700. The real path, because `agy` matches rules against it
   // and /var is a symlink on macOS.
-  const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(runRoot(), 'tech-lead-media-')))
-  // TMPDIR: what the tools put in their temp folder is deleted with the rest, and the temp folder
-  // `agy` opens without a rule is this one.
-  const toolEnv = { ...env, TMPDIR: tmpDir }
-  const exec = (bin, args, timeoutMs) => run(bin, args, { cwd: tmpDir, timeoutMs, env: toolEnv, signal })
-  const interrupted = () => fail('interrupted', 'stopped by a signal; the temp folder was deleted')
-  try {
-    let source = resolvedInputs[0]
-    if (opts.mode === 'youtube') {
-      const ytArgs = [
-        '--ignore-config', '--no-playlist', '--playlist-items', '1', '--no-warnings',
-        '--ffmpeg-location', tools.ffmpeg,
-      ]
-      if (opts.clip) ytArgs.push('--download-sections', `*${opts.clip.startStr}-${opts.clip.endStr}`)
-      if (opts.audioOnly) {
-        ytArgs.push('-f', 'ba[ext=m4a]/ba/b', '-o', path.join(tmpDir, 'src.%(ext)s'))
-      } else {
-        // `res` is the short side, as in transcode().
-        ytArgs.push(
-          '-f', 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b', '-S', `res:${height}`,
-          '--merge-output-format', 'mp4',
-          '-o', path.join(tmpDir, 'src.mp4'),
-        )
-      }
-      ytArgs.push('--', source)
-      const dl = await exec(tools.ytDlp, ytArgs, DOWNLOAD_TIMEOUT_MS)
-      if (signal?.aborted) return interrupted()
-      if (dl.error || dl.status !== 0) return fail('download-failed', tail(dl.error?.message || dl.stderr || dl.stdout || 'yt-dlp failed'))
-      const downloaded = fs.readdirSync(tmpDir).filter(f => f.startsWith('src.'))
-      if (!downloaded.length) return fail('download-failed', 'yt-dlp exited 0 but wrote no media file')
-      // Separate video and audio files mean the merge did not happen; taking one drops the other.
-      if (downloaded.length > 1) return fail('download-failed', `yt-dlp left ${downloaded.length} files instead of one: ${downloaded.join(', ')}`)
-      source = path.join(tmpDir, downloaded[0])
-    }
-
-    let mediaFiles
-    if (needed.includes('ffmpeg')) {
-      const made = await transcode(source, {
-        tmpDir, fps, height, exec,
-        ffmpeg: tools.ffmpeg,
-        audio: !makesVideo,
-        // yt-dlp already cut a YouTube clip.
-        clip: opts.mode === 'youtube' ? null : opts.clip,
-      })
-      if (signal?.aborted) return interrupted()
-      if (made.failure) return made.failure
-      mediaFiles = [made.file]
-    } else {
-      mediaFiles = await copyInputs(resolvedInputs, tmpDir)
-    }
-
-    const schemaPath = path.join(tmpDir, 'schema.json')
-    fs.writeFileSync(schemaPath, JSON.stringify(MEDIA_SCHEMA, null, 2))
-    const prompt = buildPrompt({
-      mode: opts.mode,
-      files: mediaFiles,
-      question: opts.question,
-      audioOnly: opts.audioOnly,
-      clip: opts.clip,
-      fps,
-    })
-
-    const agyArgs = [
-      '--model', model,
-      '--settings', JSON.stringify(agySettings(tmpDir, home)),
-      '--output-format', 'json',
-      '--json-schema', schemaPath,
-      '--print-timeout', `${opts.timeout}s`,
-      '-p', prompt,
-    ]
-
-    const res = await exec(tools.agy, agyArgs, (opts.timeout + 30) * 1000)
-    if (signal?.aborted) return interrupted()
-    if (res.error) return fail('agy-spawn-failed', res.error.message)
-    const rawOut = (res.stdout || '').trim()
-    let envelope = null
-    try { envelope = rawOut ? JSON.parse(rawOut) : null } catch { /* handled below */ }
-    const denied = [...new Set((envelope?.denied_actions || []).map(d => d.action))]
-    // `agy` ends the turn without a report here, and its own message advises to skip permissions.
-    if (denied.length && !envelope.structured_output) {
-      return fail('blocked-action', `the model tried an action this script does not allow (${denied.join(', ')}), and agy ended the run without a report; text inside the media may have asked for it`)
-    }
-    if (!envelope || envelope.status !== 'SUCCESS' || !envelope.structured_output) {
-      const detail = envelope?.error || tail(res.stderr || rawOut || `agy exited ${res.status}`)
-      return {
-        code: 1,
-        out: {
-          state: 'error',
-          error: 'agy-failed',
-          agy_status: envelope?.status || null,
-          detail,
-        },
-      }
-    }
-
-    const report = shiftReportTimestamps(envelope.structured_output, opts.clip?.startSec ?? 0)
-    return {
-      code: 0,
-      out: {
-        state: 'ok',
-        mode: opts.mode,
-        model,
-        clip: opts.clip ? opts.clip.raw : null,
-        audio_only: opts.audioOnly,
-        duration_seconds: envelope.duration_seconds ?? null,
-        usage: envelope.usage ?? null,
-        agy_conversation_id: envelope.conversation_id ?? null,
-        report,
-      },
-    }
-  } catch (e) {
-    return fail('failed', e.message)
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true })
+  let runDir
+  try { runDir = fs.realpathSync(fs.mkdtempSync(path.join(runRoot, 'tech-lead-media-'))) } catch (e) {
+    return fail('no-run-folder', `cannot make a private folder in ${runRoot} (${e.code || e.message}). There is no fallback: agy lets the model read the whole system temp folder`)
   }
+  let result
+  try {
+    const shareDir = path.join(runDir, 'share'), workDir = path.join(runDir, 'work')
+    fs.mkdirSync(shareDir)
+    fs.mkdirSync(workDir)
+    result = await observe({ inputs, opts, needed, model, tools, shareDir, workDir, env, home, run, signal })
+  } catch (e) {
+    result = fail('failed', e.message)
+  }
+  try {
+    fs.rmSync(runDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  } catch (e) {
+    result.out.warnings = [...(result.out.warnings || []), `could not delete ${runDir} (${e.code || e.message}); it may still hold copies of the media, delete it by hand`]
+  }
+  return result
 }
 
 const isScript = () => {
   try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)) } catch { return false }
 }
 if (isScript()) {
-  // Without handlers these signals end the script before `finally` can stop the running tool and
-  // delete the temp folder.
+  // Without handlers these signals end the script before it can stop the running tool and delete
+  // the run's folder.
   const exitCodes = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 }
   const stop = new AbortController()
   let caught = null

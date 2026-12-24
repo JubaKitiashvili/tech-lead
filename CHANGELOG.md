@@ -34,9 +34,10 @@ a minor release, named in its entry.
   watches a YouTube video or a local recording, listens to audio, compares
   screenshots or reads a PDF, and returns a typed report that Claude checks.
   Local files are uploaded to Google: the skill says so when you type the
-  command and asks first otherwise. `agy` may read only copies in the run's
-  own folder. It needs `agy`, signed in, plus `yt-dlp` and `ffmpeg` for
-  YouTube and `ffmpeg` for larger or clipped recordings.
+  command and asks first otherwise. `agy` gets copies in the run's own folder;
+  the README says what its settings do and do not guarantee. It needs `agy`,
+  signed in, plus `yt-dlp` for YouTube and `ffmpeg` with `ffprobe` for YouTube
+  and for larger or clipped recordings.
 
 ## 1.0.1 — 2026-11-24
 

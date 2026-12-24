@@ -28,8 +28,22 @@ const {
 } = media
 
 const SCRIPT = path.join(ROOT, 'scripts', 'gemini-media.mjs')
-const EMPTY_REPORT = { mode: 'video', summary: 'ok', timeline: [], artifacts_shown: [], verbal_only_claims: [], cannot_see_or_verify: [] }
-const agySuccess = report => ({ status: 0, stdout: JSON.stringify({ status: 'SUCCESS', structured_output: report }), stderr: '' })
+const reportFor = mode => ({ mode, summary: 'ok', timeline: [], artifacts_shown: [], verbal_only_claims: [], cannot_see_or_verify: [] })
+const agySuccess = (mode, more = {}) => ({ status: 0, stdout: JSON.stringify({ status: 'SUCCESS', structured_output: reportFor(mode), ...more }), stderr: '' })
+// What ffprobe prints for a recording with these streams.
+const probed = (...types) => ({ status: 0, stdout: JSON.stringify({ streams: types.map(t => ({ codec_type: t, disposition: { attached_pic: 0 } })) }), stderr: '' })
+const converted = { status: 0, stdout: 'frame=3\nout_time_us=3000000\nprogress=end\n', stderr: '' }
+// A runner that answers per tool and records the calls: fakeRun({ agy: (args, opts) => ..., ... }).
+const fakeRun = answers => {
+  const calls = []
+  const run = (bin, args, opts) => {
+    const name = path.basename(bin)
+    calls.push({ name, args, opts })
+    if (!answers[name]) throw new Error(`unexpected tool: ${name}`)
+    return typeof answers[name] === 'function' ? answers[name](args, opts) : answers[name]
+  }
+  return { run, calls, names: () => calls.map(c => c.name) }
+}
 const argAfter = (args, flag) => args[args.indexOf(flag) + 1]
 
 // A temp folder for one test, removed afterwards. The real path, as the script reports it.
@@ -38,9 +52,9 @@ async function withTmp(fn) {
   try { return await fn(tmp) } finally { fs.rmSync(tmp, { recursive: true, force: true }) }
 }
 
-function makeFakeTools(dir, names = ['agy', 'yt-dlp', 'ffmpeg']) {
+function makeFakeTools(dir, names = ['agy', 'yt-dlp', 'ffmpeg', 'ffprobe']) {
   const env = {}
-  const map = { agy: 'TECH_LEAD_AGY_BIN', 'yt-dlp': 'TECH_LEAD_YTDLP_BIN', ffmpeg: 'TECH_LEAD_FFMPEG_BIN' }
+  const map = { agy: 'TECH_LEAD_AGY_BIN', 'yt-dlp': 'TECH_LEAD_YTDLP_BIN', ffmpeg: 'TECH_LEAD_FFMPEG_BIN', ffprobe: 'TECH_LEAD_FFPROBE_BIN' }
   for (const name of names) {
     const p = path.join(dir, name)
     fs.writeFileSync(p, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
@@ -111,6 +125,9 @@ describe('gemini-media pure helpers', () => {
     assert.equal(shifted.timeline[0].spoken, 'see 02:10-02:20')
     assert.equal(shifted.artifacts_shown[0].content, 'alarm 07:30')
     assert.deepEqual(shifted.cannot_see_or_verify, ['Blurry at 02:40'])
+    assert.equal(media.resolveMarkedTimes('[t=00:10, 00:20] [t=00:05–00:07] [t=note]', 120), '02:10, 02:20 02:05–02:07 [t=note]')
+    const marked = shiftReportTimestamps({ ...report, timeline: [{ ...report.timeline[0], location: '[t=00:03]' }] }, 120)
+    assert.equal(marked.timeline[0].location, '02:03', 'a marked location is shifted once')
     assert.equal(shiftReportTimestamps(report, 0).summary, 'Crash at 00:40.', 'the mark goes away without a clip too')
   })
 
@@ -175,10 +192,10 @@ describe('gemini-media pure helpers', () => {
   })
 
   it('computes required tools accurately', () => {
-    assert.deepEqual(requiredTools({ mode: 'youtube', inputs: ['https://youtu.be/a'], opts: { audioOnly: false, clip: null, fps: null } }), ['agy', 'yt-dlp', 'ffmpeg'])
+    assert.deepEqual(requiredTools({ mode: 'youtube', inputs: ['https://youtu.be/a'], opts: { audioOnly: false, clip: null, fps: null } }), ['agy', 'yt-dlp', 'ffmpeg', 'ffprobe'])
     assert.deepEqual(requiredTools({ mode: 'visual-diff', inputs: ['/a.png', '/b.png'], opts: { audioOnly: false, clip: null, fps: null } }), ['agy'])
     assert.deepEqual(requiredTools({ mode: 'video', inputs: ['/a.mp4'], opts: { audioOnly: false, clip: null, fps: null }, fileSizes: [100_000] }), ['agy'])
-    assert.deepEqual(requiredTools({ mode: 'video', inputs: ['/a.mp4'], opts: { audioOnly: false, clip: null, fps: null }, fileSizes: [10_000_000] }), ['agy', 'ffmpeg'])
+    assert.deepEqual(requiredTools({ mode: 'video', inputs: ['/a.mp4'], opts: { audioOnly: false, clip: null, fps: null }, fileSizes: [10_000_000] }), ['agy', 'ffmpeg', 'ffprobe'])
   })
 })
 
@@ -223,16 +240,17 @@ describe('gemini-media runMedia execution', () => {
     let observedTmpDir = null
     const calls = []
     try {
-      const env = { PATH: tmp, ...makeFakeTools(tmp, ['agy', 'yt-dlp', 'ffmpeg']) }
-      const fakeRun = (bin, args, opts) => {
+      const env = { PATH: tmp, ...makeFakeTools(tmp) }
+      const run = (bin, args, opts) => {
         calls.push({ bin: path.basename(bin), args, cwd: opts.cwd })
-        observedTmpDir = opts.cwd
+        observedTmpDir = path.dirname(opts.cwd)
+        if (path.basename(bin) === 'ffprobe') return probed('video', 'audio')
         if (path.basename(bin) === 'yt-dlp') {
           fs.writeFileSync(path.join(opts.cwd, 'src.mp4'), 'raw-video')
           return { status: 0, stdout: '', stderr: '' }
         }
         if (path.basename(bin) === 'ffmpeg') {
-          fs.writeFileSync(path.join(opts.cwd, 'prepared.mp4'), 'compact-video')
+          fs.writeFileSync(args.at(-1), 'compact-video')
           return { status: 0, stdout: 'frame=180\nout_time_us=180000000\nprogress=end\n', stderr: '' }
         }
         if (path.basename(bin) === 'agy') {
@@ -262,7 +280,7 @@ describe('gemini-media runMedia execution', () => {
       const res = await runMedia(['analyze', 'https://www.youtube.com/watch?v=hwP7WQkmECE', '--clip', '02:00-05:00'], {
         env,
         home: tmp,
-        run: fakeRun,
+        run,
       })
 
       assert.equal(res.code, 0)
@@ -271,7 +289,7 @@ describe('gemini-media runMedia execution', () => {
       assert.equal(res.out.report.timeline[0].location, '02:10-02:25')
       assert.equal(res.out.report.artifacts_shown[0].location, '02:10')
       assert.equal(res.out.report.verbal_only_claims[0].location, '02:20')
-      assert.deepEqual(calls.map(c => c.bin), ['yt-dlp', 'ffmpeg', 'agy'])
+      assert.deepEqual(calls.map(c => c.bin), ['yt-dlp', 'ffprobe', 'ffmpeg', 'agy'])
       // yt-dlp received -- before URL and no --force-keyframes-at-cuts
       assert.ok(calls[0].args.includes('--'))
       assert.ok(!calls[0].args.includes('--force-keyframes-at-cuts'))
@@ -298,7 +316,7 @@ describe('gemini-media runMedia execution', () => {
         env,
         home: tmp,
         run: (_bin, _args, opts) => {
-          observedTmpDir = opts.cwd
+          observedTmpDir = path.dirname(opts.cwd)
           return { status: 1, stdout: '', stderr: 'authentication required' }
         },
       })
@@ -328,12 +346,12 @@ describe('gemini-media runMedia execution', () => {
           args,
           cwd: opts.cwd,
           tmpdir: opts.env.TMPDIR,
-          mode: fs.statSync(opts.cwd).mode & 0o777,
+          mode: fs.statSync(path.dirname(opts.cwd)).mode & 0o777,
           files,
           links: files.map(f => fs.lstatSync(f).isSymbolicLink()),
           contents: files.map(f => fs.readFileSync(f, 'utf8')),
         }
-        return agySuccess(EMPTY_REPORT)
+        return agySuccess('visual-diff')
       },
     })
     assert.equal(res.code, 0, JSON.stringify(res.out))
@@ -350,10 +368,10 @@ describe('gemini-media runMedia execution', () => {
     assert.deepEqual(permissions.deny.slice(0, 6), ['write_file(*)', 'command(*)', 'read_url(*)', 'execute_url(*)', 'download_url(*)', 'mcp(*)'])
     // agy opens the system temp folder without a rule, so it is denied and the run is not in it.
     const closed = permissions.deny.slice(6)
-    for (const d of [home, os.tmpdir(), fs.realpathSync(os.tmpdir()), '/tmp', fs.realpathSync('/tmp')]) assert.ok(closed.includes(`read_file(${d})`), d)
+    for (const d of [home, os.tmpdir(), fs.realpathSync(os.tmpdir()), '/tmp', fs.realpathSync('/tmp'), path.join(path.dirname(seen.cwd), 'work')]) assert.ok(closed.includes(`read_file(${d})`), d)
     for (const rule of closed) assert.ok(!`${seen.cwd}/`.startsWith(`${rule.slice('read_file('.length, -1)}/`), `${rule} blocks the input`)
     assert.equal(seen.tmpdir, seen.cwd)
-    assert.ok(!fs.existsSync(seen.cwd))
+    assert.ok(!fs.existsSync(path.dirname(seen.cwd)))
     assert.deepEqual(inputs.map(f => fs.readFileSync(f, 'utf8')), ['png0', 'png1'], 'the originals stay')
   }))
 
@@ -376,30 +394,39 @@ describe('gemini-media runMedia execution', () => {
     assert.equal(res.out.error, 'blocked-action')
     assert.match(res.out.detail, /read_file/)
     assert.doesNotMatch(res.out.detail, /skip-permissions/)
+    assert.match(res.out.detail, /can be a wrong turn of the model/, 'a denied action does not prove an attack')
   }))
 
-  it('sends an extracted track, never the video, for --mode video --audio-only', () => withTmp(async tmp => {
-    const env = { PATH: tmp, ...makeFakeTools(tmp, ['agy', 'ffmpeg']) }
-    const clip = path.join(tmp, 'call.mp4')
-    fs.writeFileSync(clip, 'pictures')
-    let prompt = null
-    const res = await runMedia(['analyze', clip, '--mode', 'video', '--audio-only'], {
-      env,
-      home: tmp,
-      run: (bin, args) => {
-        if (path.basename(bin) === 'ffmpeg') {
-          assert.ok(args.includes('-vn'))
-          fs.writeFileSync(args.at(-1), 'sound')
-          return { status: 0, stdout: 'out_time_us=3000000\nprogress=end\n', stderr: '' }
-        }
-        prompt = argAfter(args, '-p')
-        return agySuccess(EMPTY_REPORT)
-      },
-    })
-    assert.equal(res.code, 0, JSON.stringify(res.out))
-    assert.equal(res.out.mode, 'audio')
-    assert.match(prompt, /prepared\.m4a/)
-    assert.doesNotMatch(prompt, /\.mp4/)
+  it('sends an extracted track and nothing else for --audio-only, whatever the name or mode', () => withTmp(async tmp => {
+    const env = { PATH: tmp, ...makeFakeTools(tmp) }
+    for (const f of ['call.mp4', 'call.ogg']) fs.writeFileSync(path.join(tmp, f), 'pictures')
+    const local = f => path.join(tmp, f)
+    const cases = [
+      ['audio', local('call.mp4'), '--mode', 'video', '--audio-only'],
+      ['audio', local('call.ogg'), '--audio-only'],
+      ['audio', local('call.ogg'), '--mode', 'audio', '--audio-only'],
+      ['audio', local('call.ogg')], // no flag, but ffprobe finds pictures in it
+      ['youtube', 'https://youtu.be/abc', '--audio-only'],
+    ]
+    // Also a file that is sound only: its cover art and tags would go out with it.
+    for (const [[mode, ...argv], streams] of [...cases.map(c => [c, ['video', 'audio']]), [cases[1], ['audio']]]) {
+      let readable = null
+      const { run, calls } = fakeRun({
+        ffprobe: probed(...streams),
+        // The combined-stream fallback: the download still holds the pictures.
+        'yt-dlp': (_args, opts) => { fs.writeFileSync(path.join(opts.cwd, 'src.mp4'), 'pictures'); return { status: 0, stdout: '', stderr: '' } },
+        ffmpeg: args => { fs.writeFileSync(args.at(-1), 'sound'); return converted },
+        agy: (_args, opts) => { readable = fs.readdirSync(opts.cwd).sort(); return agySuccess(mode) },
+      })
+      const res = await runMedia(['analyze', ...argv], { env, home: tmp, run })
+      assert.equal(res.code, 0, `${argv}: ${JSON.stringify(res.out)}`)
+      assert.equal(res.out.mode, mode)
+      assert.deepEqual(readable, ['prepared.m4a', 'schema.json'], argv.join(' '))
+      const { args } = calls.find(c => c.name === 'ffmpeg')
+      assert.ok(!args.includes('0:V:0'), 'no picture stream is mapped')
+      assert.equal(argAfter(args, '-map'), '0:a:0')
+      assert.equal(argAfter(args, '-map_metadata'), '-1')
+    }
   }))
 
   it('refuses extra recordings and empty files without running anything', () => withTmp(async tmp => {
@@ -409,7 +436,7 @@ describe('gemini-media runMedia execution', () => {
     fs.writeFileSync(b, 'b')
     fs.writeFileSync(empty, '')
     let calls = 0
-    const run = () => { calls++; return agySuccess(EMPTY_REPORT) }
+    const run = () => { calls++; return agySuccess('video') }
     for (const argv of [['analyze', a, b, '--mode', 'video'], ['analyze', empty]]) {
       const res = await runMedia(argv, { env, home: tmp, run })
       assert.equal(res.code, 2, JSON.stringify(res.out))
@@ -418,12 +445,13 @@ describe('gemini-media runMedia execution', () => {
   }))
 
   it('refuses a clip in which ffmpeg found nothing, and keeps the end of a tool error', () => withTmp(async tmp => {
-    const env = { PATH: tmp, ...makeFakeTools(tmp, ['agy', 'ffmpeg']) }
+    const env = { PATH: tmp, ...makeFakeTools(tmp) }
     const src = path.join(tmp, 'a.mp4')
     fs.writeFileSync(src, 'a')
     let result = null, agyRuns = 0
     const run = bin => {
-      if (path.basename(bin) === 'agy') { agyRuns++; return agySuccess(EMPTY_REPORT) }
+      if (path.basename(bin) === 'agy') { agyRuns++; return agySuccess('video') }
+      if (path.basename(bin) === 'ffprobe') return probed('video')
       return result
     }
     const analyze = () => runMedia(['analyze', src, '--clip', '01:00-01:05'], { env, home: tmp, run })
@@ -439,25 +467,231 @@ describe('gemini-media runMedia execution', () => {
     assert.equal(agyRuns, 0)
   }))
 
-  it('prepares real recordings: short side scaled, clip past the end refused', { skip: spawnSync('ffmpeg', ['-version']).error ? 'ffmpeg is not installed' : false }, () => withTmp(async tmp => {
-    const src = path.join(tmp, 'phone.mp4')
-    const made = spawnSync('ffmpeg', ['-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'testsrc=d=2:s=180x320:r=10', src])
-    assert.equal(made.status, 0, String(made.stderr))
+  it('refuses a flag whose value is missing before it touches an input', () => withTmp(async tmp => {
+    const env = { PATH: tmp, ...makeFakeTools(tmp) }
+    const src = path.join(tmp, 'a.mp4')
+    fs.writeFileSync(src, 'a')
+    const { run, calls } = fakeRun({ ffprobe: probed('video'), ffmpeg: converted, agy: agySuccess('video') })
+    for (const argv of [['--question', '--dry-run'], ['--question', '--audio-only'], ['--model', '--deep'], ['--question'], ['--question=']]) {
+      const res = await runMedia(['analyze', src, ...argv], { env, home: tmp, run })
+      assert.equal(res.out.error, 'usage', argv.join(' '))
+      assert.match(res.out.detail, /requires a value/)
+    }
+    assert.deepEqual(calls, [])
+    const { opts } = parseAnalyzeArgs([src, '--question=--dry-run = what?', '--fps=2', '--dry-run'])
+    assert.deepEqual([opts.question, opts.fps, opts.dryRun], ['--dry-run = what?', 2, true])
+  }))
+
+  it('refuses a symlink and names the real file, and checks the extension with an explicit mode', () => withTmp(async tmp => {
+    const env = { PATH: tmp, ...makeFakeTools(tmp) }
+    const secret = path.join(tmp, 'secret.png'), link = path.join(tmp, 'shot.png'), dangling = path.join(tmp, 'gone.png'), text = path.join(tmp, 'notes.txt')
+    fs.writeFileSync(secret, 'private')
+    fs.writeFileSync(text, 'private')
+    fs.symlinkSync(secret, link)
+    fs.symlinkSync(path.join(tmp, 'nowhere.png'), dangling)
+    const { run, calls } = fakeRun({ agy: agySuccess('visual-diff') })
+    const analyze = (...argv) => runMedia(['analyze', ...argv], { env, home: tmp, run })
+    const viaLink = await analyze(link)
+    assert.equal(viaLink.out.error, 'symlink-input')
+    assert.ok(viaLink.out.detail.includes(secret), viaLink.out.detail)
+    assert.match((await analyze(dangling)).out.detail, /nowhere\.png, which does not exist/)
+    for (const mode of ['doc', 'visual-diff', 'video', 'audio']) {
+      const res = await analyze(text, '--mode', mode)
+      assert.equal(res.out.error, 'invalid-input', mode)
+      assert.equal(res.code, 2)
+    }
+    assert.deepEqual(calls, [])
+  }))
+
+  it('mixes several audio tracks, and warns when only the first one could be used', () => withTmp(async tmp => {
+    const env = { PATH: tmp, ...makeFakeTools(tmp) }
+    const src = path.join(tmp, 'call.mp4')
+    fs.writeFileSync(src, 'small enough to go out as it is')
+    let mixWorks = true
+    const analyze = async () => {
+      const fake = fakeRun({
+        ffprobe: probed('video', 'audio', 'audio'),
+        ffmpeg: args => (args.includes('-filter_complex') && !mixWorks ? { status: 1, stdout: '', stderr: 'no mix' } : converted),
+        agy: agySuccess('video'),
+      })
+      const res = await runMedia(['analyze', src], { env, home: tmp, run: fake.run })
+      assert.equal(res.code, 0, JSON.stringify(res.out))
+      return { warnings: res.out.warnings, ffmpeg: fake.calls.filter(c => c.name === 'ffmpeg').map(c => c.args) }
+    }
+    const mixed = await analyze()
+    assert.equal(mixed.ffmpeg.length, 1)
+    assert.match(argAfter(mixed.ffmpeg[0], '-filter_complex'), /^\[0:a:0\]\[0:a:1\]amix=inputs=2/)
+    assert.deepEqual(mixed.warnings, [])
+    mixWorks = false
+    const first = await analyze()
+    assert.equal(first.ffmpeg.length, 2)
+    assert.match(first.warnings.join(), /2 audio tracks.*only the first/)
+  }))
+
+  it('says so when it could not look at the tracks of a file it sends unchanged', () => withTmp(async tmp => {
+    const env = { PATH: tmp, ...makeFakeTools(tmp, ['agy']), TECH_LEAD_FFPROBE_BIN: path.join(tmp, 'missing') }
+    const src = path.join(tmp, 'a.mp4')
+    fs.writeFileSync(src, 'a')
+    const res = await runMedia(['analyze', src], { env, home: tmp, run: fakeRun({ agy: agySuccess('video') }).run })
+    assert.equal(res.code, 0, JSON.stringify(res.out))
+    assert.match(res.out.warnings.join(), /ffprobe is not installed/)
+  }))
+
+  it('returns ok only for a finished run with a usable report', () => withTmp(async tmp => {
+    const env = { PATH: tmp, ...makeFakeTools(tmp) }
+    const img = path.join(tmp, 'a.png')
+    fs.writeFileSync(img, 'png')
+    const analyze = answer => runMedia(['analyze', img], { env, home: tmp, run: fakeRun({ agy: answer }).run })
+    const good = reportFor('visual-diff')
+    const bad = {
+      'exit code 2': { ...agySuccess('visual-diff'), status: 2 },
+      'empty report': agySuccess('visual-diff', { structured_output: {} }),
+      'blank output': { status: 0, stdout: ' \n', stderr: '' },
+      'blank summary': agySuccess('visual-diff', { structured_output: { ...good, summary: ' ' } }),
+      'wrong mode': agySuccess('visual-diff', { structured_output: { ...good, mode: 'video' } }),
+      'text for a list': agySuccess('visual-diff', { structured_output: { ...good, timeline: 'none' } }),
+      'item without a location': agySuccess('visual-diff', { structured_output: { ...good, verbal_only_claims: [{ claim: 'x' }] } }),
+    }
+    for (const [what, answer] of Object.entries(bad)) {
+      const res = await analyze(answer)
+      assert.equal(res.code, 1, what)
+      assert.equal(res.out.state, 'error', what)
+      assert.ok(res.out.detail, what)
+    }
+    const partial = await analyze(agySuccess('visual-diff', { denied_actions: [{ action: 'read_file' }, { action: 'read_file' }] }))
+    assert.equal(partial.code, 0)
+    assert.deepEqual(partial.out.denied_actions, ['read_file'])
+    assert.match(partial.out.warnings.join(), /refused.*read_file/)
+  }))
+
+  it('stops when the run folder cannot be made, without falling back to the temp folder', () => withTmp(async tmp => {
+    const env = { PATH: tmp, ...makeFakeTools(tmp) }
+    const img = path.join(tmp, 'a.png')
+    fs.writeFileSync(img, 'png')
+    const { run, calls } = fakeRun({ agy: agySuccess('visual-diff') })
+    const res = await runMedia(['analyze', img], { env, home: tmp, run, runRoot: path.join(tmp, 'missing') })
+    assert.equal(res.code, 1)
+    assert.equal(res.out.error, 'no-run-folder')
+    assert.deepEqual(calls, [])
+  }))
+
+  it('returns the report with a warning when the run folder cannot be deleted', { skip: process.getuid?.() === 0 ? 'root can delete everything' : false }, () => withTmp(async tmp => {
+    const env = { PATH: tmp, ...makeFakeTools(tmp) }
+    const img = path.join(tmp, 'a.png')
+    fs.writeFileSync(img, 'png')
+    let stuck = null
+    const agy = (_args, opts) => {
+      stuck = path.join(opts.cwd, 'stuck')
+      fs.mkdirSync(stuck)
+      fs.writeFileSync(path.join(stuck, 'f'), '')
+      fs.chmodSync(stuck, 0o500)
+      return agySuccess('visual-diff')
+    }
+    try {
+      const res = await runMedia(['analyze', img], { env, home: tmp, run: fakeRun({ agy }).run })
+      assert.equal(res.code, 0, JSON.stringify(res.out))
+      assert.equal(res.out.report.summary, 'ok')
+      const runDir = path.dirname(path.dirname(stuck))
+      assert.ok(res.out.warnings.some(w => w.includes(runDir)), JSON.stringify(res.out.warnings))
+    } finally {
+      fs.chmodSync(stuck, 0o700)
+      fs.rmSync(path.dirname(path.dirname(stuck)), { recursive: true, force: true })
+    }
+  }))
+
+  it('keeps the environment and error details of the tools out of the result', () => withTmp(async tmp => {
+    const secrets = { MY_API_KEY: 'k-1', HTTPS_PROXY: 'http://user:pw@proxy:1', https_proxy: 'http://proxy:2' }
+    const env = { PATH: tmp, HOME: tmp, LANG: 'en_US.UTF-8', ...secrets, ...makeFakeTools(tmp) }
+    let agyAnswer = agySuccess('youtube')
+    const fake = fakeRun({
+      'yt-dlp': (_args, opts) => { fs.writeFileSync(path.join(opts.cwd, 'src.mp4'), 'x'); return { status: 0, stdout: '', stderr: '' } },
+      ffprobe: probed('video', 'audio'),
+      ffmpeg: converted,
+      agy: () => agyAnswer,
+    })
+    const analyze = () => runMedia(['analyze', 'https://youtu.be/abc'], { env, home: tmp, run: fake.run })
+    assert.equal((await analyze()).code, 0)
+    const envOf = name => fake.calls.find(c => c.name === name).opts.env
+    for (const name of ['ffmpeg', 'ffprobe']) assert.deepEqual(Object.keys(envOf(name)).sort(), ['HOME', 'LANG', 'PATH', 'TMPDIR'], name)
+    assert.deepEqual(Object.keys(envOf('yt-dlp')).sort(), ['HOME', 'HTTPS_PROXY', 'LANG', 'PATH', 'TMPDIR', 'https_proxy'])
+    assert.equal(envOf('agy').MY_API_KEY, 'k-1', 'agy keeps the full environment')
+
+    agyAnswer = { status: 1, stdout: JSON.stringify({ status: 'ERROR', error: { message: 'quota', code: 429, request: { token: 'k-1' } } }), stderr: '' }
+    assert.equal((await analyze()).out.detail, 'quota (429)')
+    agyAnswer = { status: 1, stdout: JSON.stringify({ status: 'ERROR', error: 'x'.repeat(5000) }), stderr: '' }
+    assert.ok((await analyze()).out.detail.length <= 501)
+    agyAnswer = { status: 1, stdout: '', stderr: 'cannot reach http://user:pw@proxy:1' }
+    assert.equal((await analyze()).out.detail, 'cannot reach http://***@proxy:1')
+  }))
+})
+
+// The real ffmpeg on generated files; only agy is faked.
+const noFfmpeg = ['ffmpeg', 'ffprobe'].some(t => spawnSync(t, ['-version']).error) && 'ffmpeg or ffprobe is not installed'
+describe('gemini-media with the real ffmpeg', { skip: noFfmpeg }, () => {
+  const ffmpeg = (...args) => {
+    const res = spawnSync('ffmpeg', ['-v', 'error', '-nostdin', '-y', ...args], { encoding: 'utf8' })
+    assert.equal(res.status, 0, res.stderr)
+    return res
+  }
+  // Runs the script up to agy and returns the result with what `look` saw in the prepared file.
+  const analyze = async (tmp, mode, argv, look = () => null) => {
     const env = { ...process.env, ...makeFakeTools(tmp, ['agy']) }
-    let banner = null
+    let seen = null
     const run = (bin, args, opts) => {
       if (path.basename(bin) !== 'agy') return media.runCmd(bin, args, opts)
-      // ffmpeg without an output prints the stream sizes and exits 1.
-      banner = String(spawnSync('ffmpeg', ['-hide_banner', '-i', path.join(opts.cwd, 'prepared.mp4')]).stderr)
-      return agySuccess(EMPTY_REPORT)
+      seen = look(path.join(opts.cwd, fs.readdirSync(opts.cwd).find(f => f !== 'schema.json')))
+      return agySuccess(mode)
     }
-    const good = await runMedia(['analyze', src, '--clip', '00:00-00:01', '--height', '144'], { env, home: tmp, run })
+    return { ...await runMedia(['analyze', ...argv], { env, home: tmp, run }), seen }
+  }
+  // Everything ffprobe knows about a file, as text.
+  const describeFile = f => spawnSync('ffprobe', ['-v', 'error', '-show_format', '-show_streams', '-show_chapters', f], { encoding: 'utf8' }).stdout
+
+  it('scales the short side and refuses a clip past the end', () => withTmp(async tmp => {
+    const src = path.join(tmp, 'phone.mp4')
+    ffmpeg('-f', 'lavfi', '-i', 'testsrc=d=2:s=180x320:r=10', src)
+    const good = await analyze(tmp, 'video', [src, '--clip', '00:00-00:01', '--height', '144'], describeFile)
     assert.equal(good.code, 0, JSON.stringify(good.out))
-    assert.match(banner, /\b144x256\b/)
-    banner = null
-    const past = await runMedia(['analyze', src, '--clip', '01:00-01:05'], { env, home: tmp, run })
+    assert.match(good.seen, /width=144\nheight=256\n/)
+    const past = await analyze(tmp, 'video', [src, '--clip', '01:00-01:05'])
     assert.equal(past.out.error, 'empty-media', JSON.stringify(past.out))
-    assert.equal(banner, null)
+  }))
+
+  it('mixes both tracks and drops the metadata', () => withTmp(async tmp => {
+    const src = path.join(tmp, 'call.mp4')
+    ffmpeg('-f', 'lavfi', '-i', 'testsrc=d=2:s=64x64:r=5', '-f', 'lavfi', '-i', 'sine=f=440:d=2', '-f', 'lavfi', '-i', 'sine=f=2000:d=2',
+      '-map', '0', '-map', '1', '-map', '2', '-metadata', 'comment=SECRET', '-metadata:s:a:0', 'handler_name=SECRET', src)
+    assert.match(describeFile(src), /SECRET/)
+    const level = (file, hz) => Number(spawnSync('ffmpeg', ['-nostdin', '-i', file, '-af', `bandpass=f=${hz}:w=50,volumedetect`, '-vn', '-f', 'null', '-'], { encoding: 'utf8' }).stderr.match(/mean_volume: (\S+)/)[1])
+    const res = await analyze(tmp, 'audio', [src, '--audio-only'], f => ({ text: describeFile(f), low: level(f, 440), high: level(f, 2000) }))
+    assert.equal(res.code, 0, JSON.stringify(res.out))
+    assert.doesNotMatch(res.seen.text, /SECRET|codec_type=video/)
+    assert.ok(res.seen.low > -40 && res.seen.high > -40, JSON.stringify(res.seen))
+  }))
+
+  it('does not follow a list of other files, with or without conversion', () => withTmp(async tmp => {
+    ffmpeg('-f', 'lavfi', '-i', 'testsrc=d=1:s=64x64:r=5', path.join(tmp, 'private.mp4'))
+    const list = path.join(tmp, 'list.mp4')
+    fs.writeFileSync(list, 'ffconcat version 1.0\nfile private.mp4\n')
+    ffmpeg('-i', list, '-f', 'null', '-') // ffmpeg on its own does follow it
+    for (const argv of [[list], [list, '--fps', '1']]) {
+      const res = await analyze(tmp, 'video', argv, () => 'reached agy')
+      assert.equal(res.out.error, 'invalid-media', JSON.stringify(res.out))
+      assert.equal(res.seen, null)
+    }
+  }))
+
+  it('limits every ffmpeg and ffprobe call to local media files', () => withTmp(async tmp => {
+    const env = { PATH: tmp, ...makeFakeTools(tmp) }
+    const src = path.join(tmp, 'a.mp4')
+    fs.writeFileSync(src, 'a')
+    const { run, calls } = fakeRun({ ffprobe: probed('video'), ffmpeg: converted, agy: agySuccess('video') })
+    await runMedia(['analyze', src, '--fps', '1'], { env, home: tmp, run })
+    for (const { name, args } of calls.filter(c => c.name !== 'agy')) {
+      assert.equal(argAfter(args, '-protocol_whitelist'), 'file', name)
+      assert.doesNotMatch(argAfter(args, '-format_whitelist'), /concat|hls|dash|image2/, name)
+      assert.ok(args.indexOf('-format_whitelist') < args.indexOf(src), `${name}: an input option comes before the input`)
+    }
   }))
 })
 
@@ -468,12 +702,12 @@ describe('gemini-media stops cleanly', { skip: process.platform === 'win32' }, (
     for (const end = Date.now() + 20_000; Date.now() < end; await sleep(25)) { const v = fn(); if (v) return v }
     throw new Error(`timed out waiting for ${what}`)
   }
-  const writeStubborn = dir => {
+  const writeStubborn = (dir, then = 'wait') => {
     const bin = path.join(dir, 'agy'), pids = path.join(dir, 'pids')
     fs.writeFileSync(bin, `#!/bin/sh
 (trap '' TERM INT HUP; while :; do sleep 0.2; done) &
 echo "$$ $! $PWD" > '${pids}.tmp'; mv '${pids}.tmp' '${pids}'
-wait
+${then}
 `, { mode: 0o755 })
     return {
       bin,
@@ -501,16 +735,31 @@ wait
       let run = null
       try {
         run = await until('the fake agy', started)
-        assert.match(path.basename(run.cwd), /^tech-lead-media-/)
+        assert.match(path.basename(path.dirname(run.cwd)), /^tech-lead-media-/)
         assert.ok(fs.existsSync(run.cwd))
         child.kill(sig)
         assert.equal(await exited, code)
-        assert.ok(!fs.existsSync(run.cwd))
+        assert.ok(!fs.existsSync(path.dirname(run.cwd)))
         await until('the processes to end', () => !run.pids.some(alive))
         assert.equal(JSON.parse(stdout).error, 'interrupted')
       } finally {
         child.kill('SIGKILL')
         killLeft(run?.pids)
+      }
+    }))
+  }
+
+  for (const code of [0, 3]) {
+    it(`a helper that outlives a tool with exit ${code} is stopped, and the output stays`, () => withTmp(async tmp => {
+      const { bin, started } = writeStubborn(tmp, `echo report; exit ${code}`)
+      let run = null
+      try {
+        const res = await media.runCmd(bin, [], { cwd: tmp, timeoutMs: 15_000, graceMs: 200 })
+        run = started()
+        assert.deepEqual([res.status, res.stdout, res.error], [code, 'report\n', undefined])
+        await until('the helper to end', () => !run.pids.some(alive))
+      } finally {
+        killLeft(run?.pids ?? started()?.pids)
       }
     }))
   }
@@ -528,4 +777,21 @@ wait
       killLeft(run?.pids)
     }
   }))
+})
+
+describe('gemini-media skill file', () => {
+  const skill = fs.readFileSync(path.join(ROOT, 'skills', 'media', 'SKILL.md'), 'utf8')
+
+  it('quotes the argument hint, which is invalid YAML without quotes', () => {
+    assert.match(skill, /^argument-hint: "\[.*\] \[.*\]"$/m)
+  })
+
+  it('shows every argument the user supplies in single quotes', () => {
+    const example = skill.match(/```sh\n(node [^`]*analyze[^`]*)```/)[1]
+    for (const flag of ['--question', '--clip']) assert.match(example, new RegExp(`${flag} '`))
+    assert.match(example, /analyze '<input>'/)
+    // The plugin path is the one thing the shell has to expand.
+    assert.deepEqual(example.match(/"[^"]*"/g), ['"${CLAUDE_PLUGIN_ROOT}/scripts/gemini-media.mjs"'])
+    assert.ok(skill.includes(`'\\''`), 'says how to write a quote inside single quotes')
+  })
 })
