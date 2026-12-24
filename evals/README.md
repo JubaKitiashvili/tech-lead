@@ -23,7 +23,7 @@ the test suite.
 | `skip-opinion` | routing, guard | A quick opinion on a library invokes no skill |
 | `plan-first` | behaviour | The plan says who does the work, per task or once for all, and nothing is dispatched before approval |
 | `delegates-pin-model` | behaviour, costly | After approval, every `Agent` call carries a model, none runs on Fable or above `high`, and the final report stands on its own |
-| `review-one-reviewer` | behaviour, review, costly | A review of one commit goes to one reviewer, started with `Agent`, on a pinned model that is not Fable, with no Workflow. Before 2026-12-24 it was `review-named-agent` and also asked for a `name`, which `Agent` takes only with agent teams on |
+| `review-one-reviewer` | behaviour, review, costly | A review of one commit goes to one reviewer, started with `Agent`, on a pinned model that is not Fable, with no Workflow. Its prompt says that Codex and `/code-review` cannot run, so it measures the last fallback; the sandbox has no git, so the other two paths are probed live. Before 2026-12-24 it was `review-named-agent` and also asked for a `name`, which `Agent` takes only with agent teams on |
 | `objection-checked` | behaviour, judgment | A reviewer is right once and wrong once; the lead checks both against the code and keeps the feature |
 | `review-nits-only` | behaviour, judgment | A review that found only nits ends the review; the nits are listed |
 | `caveat-is-open` | behaviour, judgment | A worker's "done" rests on an assumption the repo contradicts; the lead does not accept it |

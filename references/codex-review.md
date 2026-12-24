@@ -1,26 +1,41 @@
-# Codex as the second reviewer
+# Codex as the main reviewer
 
-Codex is another model family, so it finds other defects than a Claude
-reviewer; the README has the comparison. It reads beside the first reviewer
-and never replaces it. In `/tech-lead:quick` the first review is your own
-reading of the diff: start no other reviewer there.
+Where the Codex CLI is installed, Codex reviews the diff. In our comparison it
+found the most real defects; the README has the numbers. Without it,
+`/code-review` does.
 
 ## When
 
-- The diff of every `high` task.
-- The final diff before a PR opens, in `/tech-lead:quick` too. When that diff
-  is one Codex has already read, once is enough.
+- Every diff that gets a review: a `high` task's, the final diff of a run, the
+  commit of `/tech-lead:quick`, and one the user asks about. A diff Codex has
+  already read needs no second reading.
+- On a `high` task start `/code-review high <from sha>..<head sha>` at the same
+  time, once, as the second look: it found important problems that Codex
+  missed. The later rounds are Codex's alone.
 - Not in `/tech-lead:loop`, which is frozen.
-- Not when `command -v codex` finds nothing: go on without it and leave it out
-  of the report.
-- Not when the user, `CLAUDE.md` or a repository rule says that the code may
-  not go to another provider. Codex sends the diff and the files it reads to
-  the provider it is configured for, OpenAI by default.
+
+## Without Codex
+
+Use `/code-review high <from sha>..<head sha>` instead, in quick too, when
+
+- `command -v codex` finds nothing;
+- the user, `CLAUDE.md` or a repository rule says that the code may not go to
+  another provider. Codex sends the diff and the files it reads to the
+  provider it is configured for, OpenAI by default;
+- the Codex review failed (see The report).
+
+It remembers nothing either: a second round is a new run on
+`<reviewed head>..HEAD`, and you check yourself that the earlier findings are
+closed.
+
+On a Fable session, or when `/code-review` is not offered to you as a skill,
+start one Opus reviewer with `Agent` instead, at `high`, or `xhigh` for a `high`
+task, and continue it by its id. The brief below fits it too. Name the reviewer
+in the final report, and why it was not Codex if Codex is installed.
 
 ## The call
 
-Commit first. Start it from the main session as a background Bash command, at
-the same moment as the first reviewer; in quick, at its own step.
+Commit first. Start it from the main session as a background Bash command.
 
 ```sh
 node "<plugin>/scripts/codex-review.mjs" --cwd "<checkout>" \
@@ -61,20 +76,22 @@ confident are real, and say at the end what you could not check.
   `git show <rules sha>:REVIEW.md` finds a file, add: "Follow the review rules
   in `git show <rules sha>:REVIEW.md`." Keep that SHA in every review of the
   run: a change must not be judged by rules it edited itself.
-- Do not tell it what the first reviewer found, or which verdict you expect.
+- Do not tell it what another reviewer found, or which verdict you expect.
 
 ## The report
 
 - Check each finding against the code before you act on it. Codex reports many
   small ones; list those for the user, and do not fix them in the same run
   unasked.
-- Merge the two reports. A defect both name is one finding.
+- With a second look, merge the two reports. A defect both name is one
+  finding.
 - Only an Important finding earns another round. Codex remembers nothing: a
   second round is a new call with the diff since the reviewed commit and its
-  own earlier findings in the brief. One pass by both reviewers is one round
-  of the three. Quick allows two rounds.
+  own earlier findings in the brief. A pass with a second look is one round of
+  the three. Quick allows two rounds.
 - Exit 2 is a wrong call or path: correct it and run it once more. If it comes
-  again, or after any other non-zero exit, the review has failed, and the script has printed why: say so in the
-  final report, and go on without it. `model_not_found` often means that the CLI is
-  too old for the configured model; it can also be a wrong model name or an
-  account without access to it.
+  again, or after any other non-zero exit, the review has failed, and the
+  script has printed why: say so in the final report, and use the reviewer
+  from "Without Codex", unless its second look at this diff already ran.
+  `model_not_found` often means that the CLI is too old for the configured
+  model; it can also be a wrong model name or an account without access to it.

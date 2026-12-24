@@ -126,7 +126,8 @@ names.
      if there is one.
 3. **Authorization check.** If publishing is not authorized (see
    Authorization above), stop here and ask.
-4. **Codex reads the commit,** when `command -v codex` finds it: follow
+4. **One reviewer reads the commit:** Codex when `command -v codex` finds it,
+   otherwise `/code-review`. Follow
    `${CLAUDE_PLUGIN_ROOT}/references/codex-review.md`. Fix an Important
    finding that you confirm in the code, run the checks again, amend the
    commit, and have the change read once more. If one is still open after
@@ -138,8 +139,8 @@ names.
    - the changes;
    - verification: the exact commands and their results, plus the UI check
      result or "UI not checked on a device";
-   - Codex's review, when it ran or failed: what was fixed, and each finding
-     about this diff left open. A security problem that was there before goes
+   - the review: who did it, what was fixed, and each finding about this diff
+     left open. A security problem that was there before goes
      only into your report to the user, not into the PR;
    - risks and notes;
    - the PR attribution line from the system reminder, if there is one.
@@ -152,7 +153,7 @@ Report the following:
 - the feature branch, and the branch the user started on;
 - a one-line summary of the change;
 - the verification results;
-- Codex's review, when it ran or failed: what it found, or why it failed;
+- the review: who did it, what it found, and why Codex failed if it did;
 - anything that was not verified.
 
 Then add one line: on Claude Code v2.1.330 or later, the user can run

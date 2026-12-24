@@ -28,6 +28,22 @@ scripts and their output, the loop's work area under `~/.cache/tech-lead/`,
 the checks, the tests and the evals. A higher minimum Claude Code version is
 a minor release, named in its entry.
 
+## 1.1.1 — 2026-12-24
+
+- **Codex is the main reviewer where its CLI is installed.** It reads the diff
+  of every `high` task, the final diff of a run whether or not a PR follows,
+  the commit of `/tech-lead:quick`, and a diff you ask about. In 1.1.0 it was
+  the second reviewer, and an ordinary diff without a PR went to
+  `/code-review` alone, which found fewer defects in our comparison.
+- **Without Codex, `/code-review` is the reviewer:** when the CLI is not
+  installed, when its run fails, or when a project's code may not go to
+  another provider. `/tech-lead:quick` then gets a reviewer too; before, it had
+  only the lead's own reading.
+- On a `high` task `/code-review` also reads the diff once, beside Codex. It
+  replaces the plugin's own Claude reviewer, which found the least of the
+  three. That reviewer remains for a Fable session, and for one where
+  `/code-review` is not available.
+
 ## 1.1.0 — 2026-12-24
 
 Needs Claude Code 2.1.354 or later. `plugin.json` now declares it, and Claude

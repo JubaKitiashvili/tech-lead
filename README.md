@@ -10,7 +10,7 @@ its context or usage:
 - Workflow scripts turn panels, fan-outs, research, and loop triage into
   typed contracts that code enforces.
 
-**Version 1.1.0.** Checked against Claude Code 2.1.358 on the Anthropic API.
+**Version 1.1.1.** Checked against Claude Code 2.1.358 on the Anthropic API.
 
 ## Contents
 
@@ -81,8 +81,8 @@ slash command. For stricter always-on routing, see
   and the research lanes use `gh` for GitHub lookups. Loop mode's clone needs
   git 2.40 or newer: on an older git the loop pauses (`git-too-old`).
 - **Optional:**
-  - the [Codex CLI](#optional-codex-as-the-second-reviewer-and-panel-seat) as
-    the second reviewer, and its Claude Code plugin for panel seat B and the
+  - the [Codex CLI](#optional-codex-as-the-main-reviewer-and-panel-seat) as
+    the main reviewer, and its Claude Code plugin for panel seat B and the
     loop's L3 implementation delegate;
   - argent, for quick's on-device check of React Native UI;
   - `agy` (Google Antigravity CLI, signed in on a Google AI subscription),
@@ -199,7 +199,7 @@ not set. Otherwise it keeps sending tasks to skills that no longer exist.
 Cloud sessions (claude.ai/code) load neither plugins installed on your
 machine nor ones that the repository's `.claude/settings.json` turns on.
 
-### Optional: Codex as the second reviewer and panel seat
+### Optional: Codex as the main reviewer and panel seat
 
 ```
 /plugin marketplace add openai/codex-plugin-cc
@@ -209,17 +209,18 @@ machine nor ones that the repository's `.claude/settings.json` turns on.
 
 The Codex plugin's README lists its account and Node.js requirements.
 
-With the Codex CLI installed, Codex is the standing second reviewer. It reads
-the diff of every high-stakes task and the final diff before a PR opens, beside
-the Claude review; `/tech-lead:quick` included, where that review is the lead's
-own reading. One review takes 1 to 6 minutes, and an Important finding brings
-another; in our benchmark that about doubled the time of a task. Codex sends the diff and the
-files it reads to the provider in your Codex configuration, OpenAI by default.
-To keep a project's code away from it, say so in that project's `CLAUDE.md`.
+With the Codex CLI installed, Codex is the main reviewer. It reads the diff of
+every high-stakes task, the final diff of a run, and the commit of
+`/tech-lead:quick`. On a high-stakes task Claude Code's `/code-review` reads the
+diff once too, as a second look. One Codex review takes 1 to 6 minutes, and an
+Important finding brings another. Codex sends the diff and the files it reads
+to the provider in your Codex configuration, OpenAI by default. To keep a
+project's code away from it, say so in that project's `CLAUDE.md`:
+`/code-review` then does the review.
 
-Without Codex:
+Without Codex, or when its run fails:
 
-- the Claude review stands alone;
+- `/code-review` is the reviewer, in `/tech-lead:quick` too;
 - panels run with seat A alone, and the result says why the second seat was
   empty;
 - the loop parks L3 implementation items as `waiting-infra`.
@@ -263,7 +264,7 @@ What to expect and check:
 - Claude and Codex find different things. On the third commit Claude Code's
   `/code-review` found two important problems in the instructions that neither
   GPT model reported, and none of the three that Astra found in the
-  code and the hand-offs. One does not replace the other.
+  code and the hand-offs. That is why a high-stakes task gets both.
 - Astra reports many minor findings too. Its reports need sorting.
 - An old Codex CLI rejects a newer model on a ChatGPT account. Codex CLI
   0.180.0 works with `gpt-6.3-astra`; 0.159.1 answered `model_not_found` for
@@ -333,7 +334,7 @@ is installed.
 | `tech-lead:fast-worker` | `sonnet`: Sonnet 5.6 | `high` | Read, Grep, Glob, Write, Edit, Bash | Complete specs that have a check: repetitive multi-file edits, boilerplate, test and build runs. Stops on judgment calls |
 | `tech-lead:deep-reasoner` | `opus`: Opus 5.6, fresh context | `xhigh` | Read, Grep, Glob | Independent deep analysis of a well-scoped problem; panel seat A |
 | `tech-lead:triage` | `haiku`: Haiku 5.5 | `high`, set by the workflow | Read | The loop's escalate-only second check; runs only through its workflow |
-| Codex (`codex:codex-rescue`) | GPT, from `~/.codex/config.toml` | Set per call (panel: `xhigh`) | Codex CLI | A peer from another model family: the second reviewer (`scripts/codex-review.mjs`), panel seat B, and the loop's L3 implementer |
+| Codex (`codex:codex-rescue`) | GPT, from `~/.codex/config.toml` | Set per call (panel: `xhigh`) | Codex CLI | A peer from another model family: the main reviewer (`scripts/codex-review.mjs`), panel seat B, and the loop's L3 implementer |
 
 **Always kept in the main session:**
 
@@ -353,7 +354,7 @@ built-in skills it can start and names the others for you to type:
 
 | Moment | Built-in |
 |---|---|
-| One review pass over a finished diff | `/code-review` |
+| A review without Codex, or the second look at a high-stakes task | `/code-review` |
 | The final diff touches auth, permissions, tenant scoping or secrets | `/security-review` |
 | Seeing a change work | the repo's own `verify` skill, else `/verify` or `/run` |
 | A prompt, model or tool changes in an app that calls Claude | the app's own eval, or an offer of `/claude-api build-eval` |
@@ -363,10 +364,8 @@ built-in skills it can start and names the others for you to type:
 | Watching a PR after it is open | `/steward` |
 | A web question with no adoption decision | `/deep-research` |
 
-A diff that is likely to need a second round gets one reviewer of its own,
-which the lead continues with `SendMessage` by the agent's id. Where the Codex
-CLI is installed, Codex reads the diff of a `high` task and the final diff
-before a PR too. A review ends when no Important finding is open, or after three
+Where the Codex CLI is installed, Codex does the review, not a built-in. On a
+Fable session an Opus reviewer takes the place of `/code-review`. A review ends when no Important finding is open, or after three
 rounds (two in quick), with what is left brought to you.
 
 ### Models and effort
@@ -569,8 +568,8 @@ typed decisions whose policy lives in code, never in a model's confidence.
 3. **Dispatch in parallel.** Either several Agent calls or one Workflow run.
 4. **Verify against ground truth.** Check `git status` and `git diff`, then
    run the narrowest real check (typecheck or the affected tests) before
-   building on a result. Then the diff is reviewed, by Codex as well where its
-   CLI is installed and the task is `high` or a PR follows.
+   building on a result. Then the diff is reviewed: by Codex where its CLI is
+   installed, otherwise by `/code-review`, and on a `high` task by both.
 5. **Synthesize and decide** in the main session.
 
 ### `/tech-lead:quick`
@@ -1300,7 +1299,7 @@ workflows/
 references/
   briefing-template.md   the brief every delegate gets
   panel-protocol.md      seats, independence, empty seats, follow-ups
-  codex-review.md        Codex as the second reviewer: when, the call, the report
+  codex-review.md        Codex as the main reviewer: when, the call, the report
   plan-graph.md          the plan file: format, commands, resuming a run
   fanout.md              what to do with each fan-out result
   decision-contracts.md  the reflex rules and JSON contracts
