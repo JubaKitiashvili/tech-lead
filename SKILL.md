@@ -120,7 +120,8 @@ the user decides.
 | One review pass over a finished diff | `/code-review high <base>..<head>` (not on a Fable session, see Review) |
 | The final diff touches auth, permissions, tenant scoping or secrets | `/security-review`, once; on a Fable session an Opus reviewer instead. It needs `origin/HEAD`; if it cannot run, report it as skipped |
 | Seeing a change work | The repo's own `verify` skill, else `/verify` or `/run` |
-| The change alters a prompt, model or tool of an app that calls Claude | The app's own eval, before and after, with its cost in the plan; if there is none, offer `/claude-api build-eval` |
+| A prompt, model or tool changes in an app that calls Claude | The app's own eval, before and after, with its cost in the plan; if none, offer `/claude-api build-eval` |
+| `/code-review` missed a real bug, or `REVIEW.md` is being written | Offer `/eval-builder` |
 | One large mechanical change over many files | `/batch` (it asks for approval and opens a PR per unit) |
 | A simple unattended run to one end state | `/goal` with the plan's `Done when:` line |
 | Watching a PR after it is open | `/steward <PR>`, in a terminal session that stays open, not in plan or bypass mode |

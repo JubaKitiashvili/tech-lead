@@ -66,6 +66,7 @@ phone notifications. If wanted later, the same script can run weekly from
 | A finished diff with no review | `/code-review` | Can start it |
 | Instruction files are stale, contradictory or too long | `/claude-api prompt-audit` | Can start it, after a yes |
 | Retired Claude model ids in code | `/claude-api migrate` | Can start it |
+| `REVIEW.md` exists and was never measured, in a repository with enough past fixes | `/eval-builder` | Asks first: every run costs money and needs its own yes. Never more than "when convenient" |
 | Code calls Claude and the repository has no eval | `/claude-api build-eval` | Asks first: it needs the owner's yes on the inputs and on the grading. Never more than "when convenient" |
 | No `CLAUDE.md` | `/init` | Can start it |
 | Many permission prompts | `/fewer-permission-prompts` | Can start it |

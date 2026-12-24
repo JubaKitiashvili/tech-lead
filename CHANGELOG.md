@@ -70,9 +70,12 @@ Code from 2.1.323 on refuses a plugin that asks for a newer version.
   `/model fable`.
 - **Work handed to Claude Code's own skills:** `/code-review`,
   `/security-review`, `/verify`, `/run`, `/batch`, `/goal`, `/steward`,
-  `/deep-research` and `/claude-api build-eval`, each at a named moment. The
-  last is for an app that calls Claude: a change to its prompt, model or tools
-  is measured with the app's own eval, and one is offered when it has none.
+  `/deep-research`, `/claude-api build-eval` and `/eval-builder`, each at a
+  named moment. `build-eval` is for an app that calls Claude: a change to its
+  prompt, model or tools is measured with the app's own eval, and one is
+  offered when it has none. `/eval-builder` measures `/code-review` on the
+  repository's past pull requests; it is offered after a missed bug, or when
+  `REVIEW.md` is being written.
 - A follow-up goes to the agent id the `Agent` call returned. The `name` the
   skill asked for before works only with agent teams on.
 - `fast-worker` changes nothing on a verification run, may use a script for one
