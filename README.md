@@ -335,6 +335,7 @@ built-in skills it can start and names the others for you to type:
 | One review pass over a finished diff | `/code-review` |
 | The final diff touches auth, permissions, tenant scoping or secrets | `/security-review` |
 | Seeing a change work | the repo's own `verify` skill, else `/verify` or `/run` |
+| A prompt, model or tool changes in an app that calls Claude | the app's own eval, or an offer of `/claude-api build-eval` |
 | One large mechanical change over many files | `/batch` |
 | A simple unattended run to one end state | `/goal` |
 | Watching a PR after it is open | `/steward` |

@@ -69,8 +69,10 @@ Code from 2.1.323 on refuses a plugin that asks for a newer version.
   the lead. On an open problem you are offered one try at `/effort max` before
   `/model fable`.
 - **Work handed to Claude Code's own skills:** `/code-review`,
-  `/security-review`, `/verify`, `/run`, `/batch`, `/goal`, `/steward` and
-  `/deep-research`, each at a named moment.
+  `/security-review`, `/verify`, `/run`, `/batch`, `/goal`, `/steward`,
+  `/deep-research` and `/claude-api build-eval`, each at a named moment. The
+  last is for an app that calls Claude: a change to its prompt, model or tools
+  is measured with the app's own eval, and one is offered when it has none.
 - A follow-up goes to the agent id the `Agent` call returned. The `name` the
   skill asked for before works only with agent teams on.
 - `fast-worker` changes nothing on a verification run, may use a script for one
