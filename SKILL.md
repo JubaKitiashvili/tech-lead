@@ -18,9 +18,7 @@ metadata:
 ## Purpose
 
 Run the main session as the tech lead: plan, decompose, delegate, synthesize,
-decide. Delegate work that eats context or is mechanical, and keep the
-reasoning that benefits from full session context. Arguments given with the
-skill are the goal to orchestrate.
+decide. Arguments given with the skill are the goal to orchestrate.
 
 ## Core principle
 
@@ -262,9 +260,13 @@ rules on the commit, on stopping and on reporting hold for both:
 
 - **One reviewer, more rounds.** Do not fan one diff out over several
   reviewers or lenses, and do not stack a costlier reviewer on the first: a
-  second round finds more for less. The exceptions are a Codex peer on a
-  `high` task, `/security-review` for the areas named above, and a review
-  shape the user asked for.
+  second round finds more for less. The exceptions are Codex,
+  `/security-review` for the areas named above, and a review shape the user
+  asked for.
+- **Codex is the standing second reviewer.** When `command -v codex` finds it,
+  it also reads the diff of every `high` task and the final diff before a PR
+  opens, beside the first reviewer. `references/codex-review.md` has the call.
+  If it fails, say so in the report and go on.
 - **Use `Agent`, not a Workflow,** and keep its id. A workflow agent cannot be
   sent a message, so its second round would start from nothing.
 - **Brief it with the commit:** base and head SHA, and the plan's "Done
@@ -284,9 +286,8 @@ timeout, a locked file, an empty result or a failing tool is an ordinary
 obstacle: work through it. Do not end the turn with a list of what remains or
 an offer to continue. Stop only where the run cannot move without the user:
 the plan stop in step 1, a decision that is theirs, a destructive or
-irreversible step, or a blocker a person put there on purpose (leave that
-alone and say what you found). Work that does not depend on their answer
-continues meanwhile.
+irreversible step, or a blocker a person put there on purpose (leave it alone
+and say what you found). Other work continues meanwhile.
 
 **Report for a reader who saw none of it.** Before the first dispatch, say in
 a sentence what you are about to do; during the run, give a short update when
@@ -351,8 +352,7 @@ workflow") picks the skill, not Workflow: use the Agent-call forms.
 | A single delegate whose output you read as prose | A plain Agent call |
 
 When the shape matches, run the script, also for a small run: it buys typed
-reports, agreement computed in code, and detection of an empty seat. Always
-pass workflows by `name`, never a `scriptPath` into the plugin directory. If
+reports and detects an empty seat. Always pass workflows by `name`, never a `scriptPath` into the plugin directory. If
 the tool answers "not found", use the Agent-call form and tell the user to
 restart the session to register the workflows. Git, human gates and the final
 verify stay in the main session.
@@ -397,9 +397,8 @@ are verifying a load-bearing claim.
 - **`/tech-lead:panel`**: a standalone high-stakes decision panel.
 - **`/tech-lead:research`**: multi-lane research with a fact-check.
 - **`/tech-lead:media`**: Gemini reads video, audio, screenshots or a PDF.
-- **`references/briefing-template.md`**, **`references/panel-protocol.md`**,
-  **`references/plan-graph.md`**, **`references/fanout.md`**: the brief
-  template, the panel protocol, the plan file, the fan-out results.
+- **`references/`**: `briefing-template.md`, `panel-protocol.md`,
+  `codex-review.md`, `plan-graph.md`, `fanout.md` (fan-out results).
 - **`references/model-facts.md`**: the outside facts the rules rest on, each
   with its source and date. `node scripts/facts-check.mjs stale` lists the
   rows that are due.
@@ -410,8 +409,8 @@ are verifying a load-bearing claim.
 ## Prerequisites and limits
 
 - Claude Code 2.1.354 or later, `git`, and `gh` logged in. Optional: the
-  Workflow tool, and the Codex plugin for panel seat B.
+  Workflow tool, the Codex CLI (second reviewer) and its plugin (panel).
 - Only the top-level session runs this skill. A subagent, workflow agent or
   teammate does not.
 - The model names assume the Anthropic API. Elsewhere `haiku` is usually
-  Haiku 4.5, and some Bedrock setups and gateways keep older Opus and Sonnet versions.
+  Haiku 4.5, and some setups keep older Opus and Sonnet versions.

@@ -77,6 +77,11 @@ Code from 2.1.323 on refuses a plugin that asks for a newer version.
   offered when it has none. `/eval-builder` measures `/code-review` on the
   repository's past pull requests; it is offered after a missed bug, or when
   `REVIEW.md` is being written.
+- Codex is the standing second reviewer where its CLI is installed: it reads the
+  diff of every `high` task and the final diff before a PR opens,
+  `/tech-lead:quick` included. Before, it was an option on `high` tasks. A
+  review takes 1 to 6 minutes and sends the code it reads to OpenAI; a line in
+  the project's `CLAUDE.md` turns it off. The loop does not use it.
 - The recommended Codex model is `gpt-6.3-astra` (was `gpt-6.2-sol`), after a
   comparison on three commits; README has the numbers. Codex takes its model
   from your own `~/.codex/config.toml`, so nothing changes by itself.

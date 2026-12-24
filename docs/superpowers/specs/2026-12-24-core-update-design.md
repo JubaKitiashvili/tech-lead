@@ -202,6 +202,13 @@ before any run of the new version.
 9. A rule that no case exercises is listed in the release notes as not
    measured.
 
+**Added after the first measurement (2026-12-24).** The owner decided that Codex
+becomes the standing second reviewer. That text is newer than the first eval
+and benchmark runs of the new version, so the three behaviour cases with a
+review or a delegate, and one benchmark run, are repeated on it. The eval
+sandbox has no `codex`; a live run in a scratch repository shows whether the
+rule is followed.
+
 ## Order
 
 Baseline, media, part A (one PR), part B (one PR), release 1.1.0, then the

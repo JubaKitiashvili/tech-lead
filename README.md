@@ -81,8 +81,9 @@ slash command. For stricter always-on routing, see
   and the research lanes use `gh` for GitHub lookups. Loop mode's clone needs
   git 2.40 or newer: on an older git the loop pauses (`git-too-old`).
 - **Optional:**
-  - the [Codex plugin](#optional-codex-as-the-second-panel-seat), for panel
-    seat B and the loop's L3 implementation delegate;
+  - the [Codex CLI](#optional-codex-as-the-second-reviewer-and-panel-seat) as
+    the second reviewer, and its Claude Code plugin for panel seat B and the
+    loop's L3 implementation delegate;
   - argent, for quick's on-device check of React Native UI;
   - `agy` (Google Antigravity CLI, signed in on a Google AI subscription),
     plus `yt-dlp` and `ffmpeg` with `ffprobe`, for `/tech-lead:media`;
@@ -198,7 +199,7 @@ not set. Otherwise it keeps sending tasks to skills that no longer exist.
 Cloud sessions (claude.ai/code) load neither plugins installed on your
 machine nor ones that the repository's `.claude/settings.json` turns on.
 
-### Optional: Codex as the second panel seat
+### Optional: Codex as the second reviewer and panel seat
 
 ```
 /plugin marketplace add openai/codex-plugin-cc
@@ -208,8 +209,16 @@ machine nor ones that the repository's `.claude/settings.json` turns on.
 
 The Codex plugin's README lists its account and Node.js requirements.
 
+With the Codex CLI installed, Codex is the standing second reviewer. It reads
+the diff of every high-stakes task and the final diff before a PR opens,
+`/tech-lead:quick` included, beside the Claude reviewer. One review takes 1 to
+6 minutes, uses your OpenAI plan, and sends OpenAI the diff and the files it
+reads. To keep a project's code away from it, say so in that project's
+`CLAUDE.md`.
+
 Without Codex:
 
+- reviews run with the Claude reviewer alone;
 - panels run with seat A alone, and the result says why the second seat was
   empty;
 - the loop parks L3 implementation items as `waiting-infra`.
@@ -323,7 +332,7 @@ is installed.
 | `tech-lead:fast-worker` | `sonnet`: Sonnet 5.6 | `high` | Read, Grep, Glob, Write, Edit, Bash | Complete specs that have a check: repetitive multi-file edits, boilerplate, test and build runs. Stops on judgment calls |
 | `tech-lead:deep-reasoner` | `opus`: Opus 5.6, fresh context | `xhigh` | Read, Grep, Glob | Independent deep analysis of a well-scoped problem; panel seat A |
 | `tech-lead:triage` | `haiku`: Haiku 5.5 | `high`, set by the workflow | Read | The loop's escalate-only second check; runs only through its workflow |
-| Codex (`codex:codex-rescue`) | GPT, from `~/.codex/config.toml` | Set per call (panel: `xhigh`) | Codex CLI | A peer from another model family: panel seat B, and the loop's L3 implementer |
+| Codex (`codex:codex-rescue`) | GPT, from `~/.codex/config.toml` | Set per call (panel: `xhigh`) | Codex CLI | A peer from another model family: the second reviewer (through `codex exec`), panel seat B, and the loop's L3 implementer |
 
 **Always kept in the main session:**
 
@@ -1288,6 +1297,7 @@ workflows/
 references/
   briefing-template.md   the brief every delegate gets
   panel-protocol.md      seats, independence, empty seats, follow-ups
+  codex-review.md        Codex as the second reviewer: when, the call, the report
   plan-graph.md          the plan file: format, commands, resuming a run
   fanout.md              what to do with each fan-out result
   decision-contracts.md  the reflex rules and JSON contracts

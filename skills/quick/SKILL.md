@@ -124,10 +124,15 @@ names.
      changed and why;
    - end the message with the commit attribution from the system reminder,
      if there is one.
-3. **Authorization check.** If publishing is not authorized (see
+3. **Codex reads the commit,** when `command -v codex` finds it: follow
+   `${CLAUDE_PLUGIN_ROOT}/references/codex-review.md`. Fix an Important
+   finding that you confirm in the code, run the checks again, amend the
+   commit, and have the change read once more. If one is still open after
+   that, stop and report it without pushing.
+4. **Authorization check.** If publishing is not authorized (see
    Authorization above), stop here and ask.
-4. `git push -u origin feature/<slug>`.
-5. `gh pr create --draft --base <base> --title "<commit subject>" --body …`.
+5. `git push -u origin feature/<slug>`.
+6. `gh pr create --draft --base <base> --title "<commit subject>" --body …`.
    The body contains:
    - a summary;
    - the changes;
