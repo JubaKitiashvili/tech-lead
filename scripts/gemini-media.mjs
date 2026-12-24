@@ -415,21 +415,21 @@ async function killGroup(pid, graceMs) {
 // Runs one tool in its own process group. Resolves, never rejects:
 // { status, stdout, stderr, error }, with error set on a failed start, a timeout, an abort or an
 // end by a signal. The group is stopped in every case, so a helper that outlives the tool ends too.
-export function runCmd(bin, args, { cwd, timeoutMs, env, signal, graceMs = 2000 } = {}) {
+export function runCmd(bin, args, { cwd, timeoutMs, env, signal, graceMs = 2000, drainMs = DRAIN_MS } = {}) {
   return new Promise(resolve => {
     const name = path.basename(bin)
     let stdout = '', stderr = '', timer = null, ending = false, tooLong = false, stopDrain = null
     if (signal?.aborted) return resolve({ status: null, stdout, stderr, error: new Error('interrupted') })
     const child = spawn(bin, args, { cwd, env: env || process.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
     const closed = new Promise(done => { child.on('close', done) })
-    const end = async (status, error, drainMs = 0) => {
+    const end = async (status, error, waitMs = 0) => {
       if (ending) return
       ending = true
       clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
-      if (drainMs && !tooLong) {
+      if (waitMs && !tooLong) {
         let drainTimer = null
-        await Promise.race([closed, new Promise(done => { stopDrain = done; drainTimer = setTimeout(done, drainMs) })])
+        await Promise.race([closed, new Promise(done => { stopDrain = done; drainTimer = setTimeout(done, waitMs) })])
         clearTimeout(drainTimer)
       }
       if (child.pid) await killGroup(child.pid, graceMs)
@@ -455,7 +455,7 @@ export function runCmd(bin, args, { cwd, timeoutMs, env, signal, graceMs = 2000 
     child.stdout?.setEncoding('utf8').on('data', d => { stdout = take(stdout, d) })
     child.stderr?.setEncoding('utf8').on('data', d => { stderr = take(stderr, d) })
     child.on('error', e => end(null, e))
-    child.on('exit', (code, sig) => end(code, sig ? new Error(`${name} was ended by ${sig}`) : undefined, DRAIN_MS))
+    child.on('exit', (code, sig) => end(code, sig ? new Error(`${name} was ended by ${sig}`) : undefined, drainMs))
   })
 }
 

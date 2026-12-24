@@ -876,7 +876,8 @@ ${then}
   it('keeps the output limit after the tool itself has ended', () => withTmp(async tmp => {
     const bin = path.join(tmp, 'loud')
     fs.writeFileSync(bin, `#!/bin/sh\n(trap '' TERM; sleep 0.1; head -c 60000000 /dev/zero | tr '\\0' x) &\necho start\n`, { mode: 0o755 })
-    const res = await media.runCmd(bin, [], { cwd: tmp, timeoutMs: 15_000, graceMs: 200 })
+    // A slow machine needs more than the usual second to print past the limit. Reaching it ends the wait.
+    const res = await media.runCmd(bin, [], { cwd: tmp, timeoutMs: 15_000, graceMs: 200, drainMs: 60_000 })
     assert.match(res.error?.message ?? 'no error', /too much output/)
     assert.equal(res.status, null)
     // It ignores SIGTERM and goes on printing, which must not be kept either.
