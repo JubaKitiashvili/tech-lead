@@ -267,8 +267,9 @@ rules on the commit, on stopping and on reporting hold for both:
   it also reads the diff of every `high` task and the final diff before a PR
   opens: follow `references/codex-review.md`. If it fails, report that and go
   on.
-- **Use `Agent`, not a Workflow,** and keep its id. A workflow agent cannot be
-  sent a message, so its second round would start from nothing.
+- **Use `Agent`, not a Workflow,** and keep its id. Do not hand-write a review
+  Workflow for one diff, also not for two reviewers: a workflow agent cannot be
+  sent a message, so a second round would start from nothing.
 - **Brief it with the commit:** base and head SHA, and the plan's "Done
   when". If the repo has a `REVIEW.md`, point to the base branch's copy
   (`git show <base>:REVIEW.md`). Do not say which verdict you expect.
@@ -349,11 +350,11 @@ workflow") picks the skill, not Workflow: use the Agent-call forms.
 | High-stakes panel | `Workflow({name: "tech-lead:panel-seats", args: {briefPath, options: [{id, label}, …]}})` |
 | Evaluating an external tool, library, model, or repo | `/tech-lead:research`, which runs `Workflow({name: "tech-lead:research-lanes", …})` |
 | 3+ independent mechanical tasks with disjoint file sets, in one working tree | `Workflow({name: "tech-lead:fanout", args: {repo, tasks: [{id, brief, files: [abs paths]}]}})`; read `references/fanout.md` for its results |
-| A single delegate whose output you read as prose | A plain Agent call |
+| One delegate you read as prose, or the review of one diff | A plain Agent call |
 
-When the shape matches, run the script, also for a small run: it buys typed
-reports and detects an empty seat. Always pass workflows by `name`, never a `scriptPath` into the plugin directory. If
-the tool answers "not found", use the Agent-call form and tell the user to
+When the shape matches, run the script, also for a small run. Always pass
+workflows by `name`, never a `scriptPath` into the plugin folder. If the tool
+answers "not found", use the Agent-call form and tell the user to
 restart the session to register the workflows. Git, human gates and the final
 verify stay in the main session.
 
@@ -413,4 +414,4 @@ are verifying a load-bearing claim.
 - Only the top-level session runs this skill. A subagent, workflow agent or
   teammate does not.
 - The model names assume the Anthropic API. Elsewhere `haiku` is usually
-  Haiku 4.5, and some setups keep older Opus and Sonnet versions.
+  Haiku 4.5; some setups keep older Opus and Sonnet versions.

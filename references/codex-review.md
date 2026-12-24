@@ -34,9 +34,9 @@ node "<plugin>/scripts/codex-review.mjs" --cwd "<checkout>" \
 - `<plugin>` is the folder that holds the `references/` folder of this file.
 - It runs `codex exec` in a read-only sandbox and prints the report. A review
   takes 1 to 6 minutes; the script ends one that hangs after 15.
-- The brief and the report file live outside the repository. Every call
-  takes a report path that does not exist yet, so not one from `mktemp`. Put no `--wait` in the brief: that is for
-  `codex:codex-rescue` only.
+- The brief and the report file live outside the repository. Every call takes a
+  report path that does not exist yet, so not one from `mktemp`. Put no
+  `--wait` in the brief: that is for `codex:codex-rescue` only.
 - Model and effort come from the user's Codex configuration.
 
 The brief file:
