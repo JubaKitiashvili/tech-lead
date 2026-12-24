@@ -76,6 +76,9 @@ under test. If another copy of tech-lead is installed, the check
 
 ## Results so far
 
+`--model opus` meant Opus 5.5 on Claude Code 2.1.280 to 2.1.353 and means Opus 5.6 from
+2.1.354 on, so every entry before 2026-12-24 was measured on Opus 5.5.
+
 - 2026-11-23, plugin 0.9.4, Claude Code 2.1.329, `--model opus`, one run per
   scenario: all five passed every check. `paused` 19 of 19 ($0.71, 38 s),
   `dry` 18 of 18 ($0.84, 59 s), `report-only-l1` 21 of 21 ($0.98, 78 s),

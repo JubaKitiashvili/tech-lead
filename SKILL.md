@@ -42,7 +42,7 @@ when the owner picks it with `/model fable`.
 - It keeps all substantive reasoning: architecture calls, iterative debugging,
   tradeoff decisions, synthesis, and final review.
 - It is always a Claude model. GPT (Codex) is only ever a delegate or peer.
-- **When the main session runs on Sonnet 5.6,** lean harder on the Codex peer
+- **When the main session runs on Sonnet,** lean harder on the Codex peer
   for the heavy reasoning, and send it `--effort xhigh`. Sonnet fits
   well-scoped work, not the hardest long-horizon work.
 - **After a model switch,** such as `/model sonnet` after a limit message, the
@@ -223,7 +223,8 @@ pin. `fast-worker` pins `high` and `deep-reasoner` pins `xhigh`; the workflows
 pin Haiku at `high` for triage and `low` for the seat-B mapping. Pass `effort`
 with an Explore call; without it, nothing sets the level you meant. Keep
 Sonnet at `high` or below: above it Sonnet 5.5 started its own review rounds
-and widened scope, and Sonnet 5.6 is not measured there.
+and widened scope, and Sonnet 5.6 is not measured there on this plugin's
+tasks.
 
 ## Process
 
@@ -271,9 +272,9 @@ and widened scope, and Sonnet 5.6 is not measured there.
      `SendMessage` continues it with its context intact.
    - Every Agent call carries `model` and `effort`, also a one-off helper that
      only runs a few commands or reads a file for you: without `model` a
-     built-in type runs on the session's model, and a hook refuses it. Only
-     `tech-lead:` agents may go without: their files pin both (`triage` takes
-     its effort from the workflow).
+     built-in type takes one from the session, and a hook refuses it. Agents
+     whose own file pins a model may go without: the `tech-lead:` ones and
+     `codex:codex-rescue`.
    - With a plan file, dispatch the `wave` that `next` prints, with each
      task's `model` and `effort` from the plan, and mark each task `running`.
 4. **Verify against ground truth.** Treat a subagent's "done" as a claim,
@@ -362,8 +363,9 @@ The tag sets the delegate's effort, passed with the call:
 | `fast-worker` | `high`, pinned | Not used. A high-stakes task does not go to Sonnet. |
 | Panel seats | `xhigh` | `xhigh` |
 
-Never pick `max` for a delegate. It stays the owner's last step in "Effort
-before tier".
+Never pick `max` for a delegate; the one exception is panel seat A, in
+`references/panel-protocol.md`. Otherwise it stays the owner's last step in
+"Effort before tier".
 
 **Effort recommendation.** The session's effort when this skill loaded:
 `${CLAUDE_EFFORT}`. A skill cannot change it on later turns, so recommend

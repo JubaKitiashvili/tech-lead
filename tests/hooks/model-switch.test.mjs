@@ -35,9 +35,11 @@ test('every switch says once that the earlier thinking may be unreadable, and cl
     ['claude-fable-5-2', 'claude-opus-5-6'], ['claude-opus-5-6', 'claude-fable-5-2'], ['claude-opus-5-5', 'claude-opus-5-6'],
     ['claude-opus-5-6', 'claude-sonnet-5-6[1m]'], ['some-custom-id', 'another-id'],
   ]) {
-    const out = notice({ from_model, to_model, source: 'command' })
-    assert.equal(out.match(/thinking/g).length, 1, to_model)
-    assert.match(out, /thinking may not be readable/)
+    for (const source of ['command', 'picker', 'auto', 'resume', 'sdk', undefined]) {
+      const out = notice({ from_model, to_model, source })
+      assert.equal(out.match(/thinking/g).length, 1, `${to_model} ${source}`)
+      assert.match(out, /thinking may not be readable/)
+    }
   }
 })
 
@@ -47,10 +49,17 @@ test('a switch to Fable turns the Fable rules on and does not mention a fallback
   assert.doesNotMatch(out, /fallback/)
 })
 
-test('a switch to Sonnet or Haiku says the lead is below its tier', () => {
-  for (const to of ['claude-sonnet-5-5', 'claude-haiku-5-5']) {
-    assert.match(notice({ from_model: 'claude-opus-5-5', to_model: to, source: 'picker' }), /below the tier/)
+test('a switch to Sonnet or Haiku says the lead is below its tier, from Fable too', () => {
+  for (const from_model of ['claude-opus-5-5', 'claude-fable-5-2']) {
+    for (const to of ['claude-sonnet-5-5', 'claude-haiku-5-5']) {
+      assert.match(notice({ from_model, to_model: to, source: 'picker' }), /below the tier/)
+    }
   }
+  assert.match(notice({ from_model: 'claude-fable-5-2', to_model: 'claude-sonnet-5-6', source: 'picker' }), /Fable rules no longer apply/)
+})
+
+test('an automatic switch between Sonnet versions says the sonnet delegates follow', () => {
+  assert.match(notice({ from_model: 'claude-sonnet-5-6', to_model: 'claude-sonnet-5', source: 'auto' }), /`sonnet` delegates, `fast-worker` included/)
 })
 
 test('every notice keeps the delegate pins and points at Core principle', () => {

@@ -15,6 +15,10 @@
 //     a fork, which ignores `model`.
 //   - CLAUDE_CODE_SUBAGENT_MODEL, when set to anything but Fable, already gives general-purpose
 //     and claude a model of their own, so they pass; Explore and Plan are still refused.
+//   - with CLAUDE_CODE_SUBAGENT_MODEL_FORCE on, the lead cannot pass a model at all, so nothing
+//     is refused: the retry the reason asks for could not succeed.
+// It cannot see an organization's model allowlist: a model blocked there falls back to the
+// session's, whether it came from the call or from the variable.
 //
 // stdin: the hook input JSON (tool_name, tool_input, agent_id). stdout: the deny decision, or
 // nothing. Always exits 0, and prints nothing on input it cannot read: a hook that fails here
@@ -26,9 +30,9 @@ import { fileURLToPath } from 'node:url'
 export const INHERITING = Object.freeze(['general-purpose', 'Explore', 'Plan', 'claude'])
 
 export const REASON = [
-  '[tech-lead] This Agent call has no `model`, so nobody chose its model: it would take the session\'s own, the most expensive one on a Fable session.',
+  '[tech-lead] This Agent call has no `model`, so nobody chose its model: the session would, and on a Fable session that is an expensive one.',
   'Send it again with `model` and `effort`: `sonnet` for running commands or reading files, `haiku` for a lookup, `opus` for work that needs judgment. Never `fable`.',
-  'To run commands, `subagent_type: "tech-lead:fast-worker"` is already pinned.',
+  '`tech-lead:` agents need no `model`, their files pin it; to run commands, use `subagent_type: "tech-lead:fast-worker"`.',
 ].join(' ')
 
 // The reason to refuse this call, or null to let it through.
@@ -38,6 +42,7 @@ export const refusal = (input, env = process.env) => {
   if (!ti || typeof ti !== 'object') return null
   if (typeof ti.model === 'string' && ti.model.trim()) return null
   const type = ti.subagent_type == null || ti.subagent_type === '' ? 'general-purpose' : ti.subagent_type
+  if (/^(1|true|yes|on)$/i.test(String(env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE || '').trim())) return null
   const preset = String(env.CLAUDE_CODE_SUBAGENT_MODEL || '').trim()
   if (preset && !/fable|mythos|best|inherit/i.test(preset) && ['general-purpose', 'claude'].includes(type)) return null
   return INHERITING.includes(type) ? REASON : null

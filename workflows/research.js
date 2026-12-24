@@ -78,7 +78,7 @@ const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 if (A.effort && !EFFORTS.includes(A.effort)) throw new Error(`args.effort must be one of ${EFFORTS.join(', ')}`)
 // Effort is pinned (SKILL.md "Pin effort on delegates"). Lanes are context-heavy search, so they
 // run on Sonnet at high unless args say otherwise. Above high Sonnet 5.5 widened its own scope and
-// Sonnet 5.6 is not measured, so a Sonnet lane is refused there.
+// Sonnet 5.6 is not measured there on this plugin's tasks, so a Sonnet lane is refused.
 // Fact-checkers are the gate: they run on Opus at high, whatever the lanes use. The model is
 // pinned because an unset model inherits the session's, and a Fable session would pay Fable
 // rates for every checker.

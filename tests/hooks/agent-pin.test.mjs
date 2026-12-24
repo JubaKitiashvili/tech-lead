@@ -12,7 +12,7 @@ import { INHERITING, REASON, refusal as refusalIn } from '../../scripts/hooks/ag
 
 const SCRIPT = path.join(ROOT, 'scripts', 'hooks', 'agent-pin.mjs')
 // The machine that runs the tests may have the variable set, so every call names its environment.
-const { CLAUDE_CODE_SUBAGENT_MODEL: _, ...CLEAN } = process.env
+const { CLAUDE_CODE_SUBAGENT_MODEL: _, CLAUDE_CODE_SUBAGENT_MODEL_FORCE: _f, ...CLEAN } = process.env
 const run = (stdin, env = {}) => spawnSync(process.execPath, [SCRIPT], { input: stdin, encoding: 'utf8', env: { ...CLEAN, ...env } })
 const refusal = (input, env = {}) => refusalIn(input, env)
 const call = (tool_input, extra = {}) => ({ hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input, ...extra })
@@ -40,10 +40,18 @@ test('CLAUDE_CODE_SUBAGENT_MODEL covers general-purpose and claude, never Explor
   for (const subagent_type of ['general-purpose', 'claude', undefined]) assert.equal(refusal(call({ subagent_type }), env), null, String(subagent_type))
   for (const subagent_type of ['Explore', 'Plan']) assert.equal(refusal(call({ subagent_type }), env), REASON, subagent_type)
   // `inherit` is the same as unset, and a delegate never runs on Fable.
-  for (const model of ['', ' ', 'inherit', 'fable', 'claude-fable-5-2', 'best']) {
+  for (const model of ['', ' ', 'inherit', 'fable', 'claude-fable-5-2', 'claude-mythos-5-2', 'best']) {
     assert.equal(refusal(call({ subagent_type: 'general-purpose' }), { CLAUDE_CODE_SUBAGENT_MODEL: model }), REASON, model)
   }
   assert.equal(run(JSON.stringify(call({ prompt: 'x' })), env).stdout, '')
+})
+
+test('with CLAUDE_CODE_SUBAGENT_MODEL_FORCE on nothing is refused, since the lead cannot pass a model', () => {
+  for (const subagent_type of [...INHERITING, undefined]) {
+    assert.equal(refusal(call({ subagent_type }), { CLAUDE_CODE_SUBAGENT_MODEL: 'opus', CLAUDE_CODE_SUBAGENT_MODEL_FORCE: '1' }), null)
+    assert.equal(refusal(call({ subagent_type }), { CLAUDE_CODE_SUBAGENT_MODEL_FORCE: '1' }), null)
+    assert.equal(refusal(call({ subagent_type }), { CLAUDE_CODE_SUBAGENT_MODEL_FORCE: '0' }), REASON)
+  }
 })
 
 test('a call inside a subagent, another tool, and input without tool_input are left alone', () => {

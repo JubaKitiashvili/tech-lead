@@ -29,31 +29,37 @@ a minor release, named in its entry.
 
 ## Unreleased
 
-Needs Claude Code 2.1.354 or later; `plugin.json` now declares it, so an
-older Claude Code does not load this release.
+Needs Claude Code 2.1.354 or later. `plugin.json` now declares it, and Claude
+Code from 2.1.323 on refuses a plugin that asks for a newer version.
 
 - Text and facts brought up to Opus 5.6 and Sonnet 5.6: model names, default
   effort, aliases off the Anthropic API, which model reads whose thinking,
   the four safety-fallback categories, 30-day recurring jobs, and the
   coding figures behind a Fable lead. The fact table was re-read on
-  2026-12-24 and has three new rows. Effort pins are unchanged and marked as
+  2026-12-24 and has four new rows. Effort pins are unchanged and marked as
   not re-measured on 5.6. The Advisor advice is gone: Claude Code turns the
   feature off in January 2027.
 - `tech-lead:panel-seats`: a seat that fails with an error now goes on to the
   Sonnet fallback, or becomes an empty seat with its reason; before, the
   other seat could be left without its error. A failure of the last helper
-  step no longer loses both finished answers. Results carry `error` for
-  seat A.
-- `tech-lead:triage`: an agent that cannot run is `no-verdict`, not a failed
-  run.
-- Sonnet above `high` is refused in `tech-lead:panel-seats` and
-  `tech-lead:research-lanes` too, as it already was in the plan file.
+  step no longer loses both finished answers: seat B is then marked
+  `unmapped` and the lead reads its raw text. Results carry `error` for
+  seat A. A Codex answer that only quotes `SEAT-EMPTY:` is no longer thrown
+  away.
+- `tech-lead:triage`: an agent that cannot run is `no-verdict` with its
+  `error`, not a failed run.
+- **Sonnet above `high` is now refused** in `tech-lead:panel-seats` and
+  `tech-lead:research-lanes` too, as it already was in the plan file. A call
+  that passed `seatEffort` or `effort` as `xhigh` or `max` together with
+  Sonnet has to drop it. The names and all other values work as before.
 - The model-switch notice says on every switch that earlier thinking may not
   be readable, and after an automatic switch to an Opus that `opus` delegates
-  run on that version too.
+  run on that version too. A switch from Fable to Sonnet now also says that
+  the lead is below its tier.
 - An unpinned general-purpose Agent call passes when
-  `CLAUDE_CODE_SUBAGENT_MODEL` names a model; Explore and Plan are still
-  refused.
+  `CLAUDE_CODE_SUBAGENT_MODEL` names a model other than Fable; Explore and
+  Plan are still refused. With `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` on, every
+  call passes.
 - The report-check hook is removed. It only recorded, and nothing was
   recorded since 2026-11-18. `report-checks.jsonl` files are left in place.
 - README: a `high` task raises the reviewer only; the routing rule is

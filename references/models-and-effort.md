@@ -116,24 +116,24 @@ source gives a better value for this plugin's tasks, so they stay:
   `max`), and the system card says differences this small may not be
   meaningful. That is coding; nothing measures review, analysis or panel work
   by level. On Terminal-Bench-Science, Artificial Analysis has Opus 5.6 fall
-  from 71.9% at `high` to 62.4% at `medium`, so do not lower the implementers
+  from 71.9% at `high` to 62.4% at `medium` (and 65.7% at `low`, so the steps
+  are uneven), so do not lower the implementers
   without a measurement here.
 - Sonnet. On FrontierCode 2.0, Sonnet 5.6 scores 49.5% at `high` and 46.6% at
-  `medium` ($0.96 and $0.59 per task). The ceiling at `high` is carried over:
+  `medium` ($0.96 and $0.59 per task), and its best, 52.1%, at `xhigh` ($1.61).
+  The ceiling at `high` is a choice of this plugin, carried over from 5.5:
   above it Sonnet 5.5 started its own review rounds and widened scope. The
-  Sonnet 5.6 guide does not repeat that, and nobody has measured it here.
-
-**Advisor.** Claude Code's `/advisor` is deprecated. It turns off on
-2027-01-05 for subscriptions and Console accounts, and on 2027-01-20 on some
-other platforms. It read the whole conversation, so it never replaced an
-independent panel seat.
+  Sonnet 5.6 guide does not repeat that, and the plugin's own tasks have not
+  been measured above `high` on 5.6. It is the first pin to test again.
 
 ## How a session ends up on another model
 
-Only through a switch such as `/model sonnet`, typically after an "Opus
-limit" message. `fallbackModel` is not a rate-limit fallback: it fires only
-when the model is overloaded, unavailable, or returns a non-retryable server
-error, and only for that one turn. Session and weekly limits are shared
+On the Anthropic API, through a switch such as `/model sonnet`, typically after
+an "Opus limit" message. Microsoft Foundry and `claude setup-token` runners
+start on Sonnet. `fallbackModel` is not a rate-limit fallback: it fires when
+the model is overloaded, unavailable, or returns a non-retryable server error,
+or when an LLM gateway rejects the request with its own 400 to 403, and only
+for that one turn. Session and weekly limits are shared
 across all models, so a switch does not lift them. After a switch, the new
 model starts on a cold cache, and it may not read the earlier model's
 thinking. As of 2026-12-24 no other model reads Opus 5.6's. Opus 5.6 reads
@@ -143,7 +143,9 @@ release, so the rule does not depend on them: keep decisions in the plan file
 or in the messages.
 
 A safety fallback is the other way. A flagged request re-runs on an older
-model and the session stays there (Claude Code model-config, 2026-12-24):
+model and the session stays there (Claude Code model-config, 2026-12-24). It
+ends in a refusal instead when no fallback model is available. A flagged
+subagent re-runs or fails on its own and leaves the session's model alone:
 
 | Session model | Cybersecurity | Biology | Cryptanalysis | LLM research |
 |---|---|---|---|---|
@@ -188,8 +190,7 @@ Nothing here changes a rule above; it gives the rules their numbers.
 - **Plan limits, launch promotion.** "Fable is included for up to 50% of
   weekly usage limits for Pro plans and standard seats on the Team plan",
   with one to three resets by length of subscription. The announcement does
-  not mention the Max plan; the Max figure above comes from the Claude Code
-  model-config page.
+  not mention the Max plan.
 
 ## Choosing a model: Anthropic's playbook
 

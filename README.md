@@ -63,10 +63,11 @@ slash command. For stricter always-on routing, see
 
 - **Claude Code 2.1.354 or later** (`claude --version`), the first version
   whose `opus` and `sonnet` aliases mean the 5.6 models. `plugin.json`
-  declares it, so an older Claude Code does not load this release. The model
-  names in this README assume the Anthropic API. Elsewhere `haiku` is Haiku
-  4.5, and Bedrock Mantle, some Bedrock regions and Claude apps gateways keep
-  older Opus and Sonnet versions.
+  declares it, and a Claude Code from 2.1.323 on refuses to load the plugin
+  when it is too old; versions before that do not read the field. The model
+  names in this README assume the Anthropic API. Elsewhere `haiku` is usually
+  Haiku 4.5. Bedrock Mantle and some Bedrock regions keep older Opus and
+  Sonnet versions, and a Claude apps gateway sets its own.
 - **Dynamic workflows.** Workflows are available on paid plans and the API;
   on Pro, turn them on in `/config`. `"disableWorkflows": true` or
   `CLAUDE_CODE_DISABLE_WORKFLOWS=1` switches them off. Without Workflow the
@@ -164,9 +165,9 @@ rm -rf ~/.claude/skills/tech-lead                             # Option A
 `uninstall` defaults to user scope and fails for a project-scope install. To
 opt out of a Teams install on your own machine, run
 `claude plugin disable tech-lead@tech-lead --scope local`. If you installed
-the [routing rule](#optional-always-on-routing-rule), delete
-`~/.claude/rules/tech-lead.md` too. Otherwise it keeps sending tasks to
-skills that no longer exist.
+the [routing rule](#optional-always-on-routing-rule), delete it too, from
+`rules/tech-lead.md` in `$CLAUDE_CONFIG_DIR`, or in `~/.claude` when that is
+not set. Otherwise it keeps sending tasks to skills that no longer exist.
 
 **Teams.**
 
@@ -252,8 +253,8 @@ What to expect and check:
 - `gpt-6.3-astra` came out after this comparison. OpenAI names it for
   demanding work; it is not compared here yet.
 - When OpenAI ships a newer model, repeat the comparison before you switch.
-  `node scripts/facts-check.mjs stale` lists this recommendation once it is
-  45 days old.
+  `node scripts/facts-check.mjs stale` lists the row on OpenAI's own advice
+  once it was last read 45 days ago; the comparison above keeps its own date.
 
 ### Optional: always-on routing rule
 
@@ -304,7 +305,7 @@ is installed.
 
 | Delegate | Model | Effort | Tools | Role |
 |---|---|---|---|---|
-| `Explore` (built-in) | Inherits the main model (on a Fable session it runs on Opus with a subscription or a Console account, and stays on Fable on cloud providers). The skill always passes `model: "sonnet"`, or `"haiku"` for pure lookups | Set per call with the Agent tool's `effort`; otherwise the model's default | Built-in, read-only | Search fan-out that returns conclusions, not file dumps |
+| `Explore` (built-in) | Inherits the main model (on a Fable session it runs on Opus with a subscription or a Console account, and stays on Fable on cloud providers). The skill always passes `model: "sonnet"`, or `"haiku"` for pure lookups | Set per call with the Agent tool's `effort`; otherwise it depends on the running skill and your settings | Built-in, read-only | Search fan-out that returns conclusions, not file dumps |
 | `tech-lead:fast-worker` | `sonnet`: Sonnet 5.6 | `high` | Read, Grep, Glob, Write, Edit, Bash | Complete specs that have a check: repetitive multi-file edits, boilerplate, test and build runs. Stops on judgment calls |
 | `tech-lead:deep-reasoner` | `opus`: Opus 5.6, fresh context | `xhigh` | Read, Grep, Glob | Independent deep analysis of a well-scoped problem; panel seat A |
 | `tech-lead:triage` | `haiku`: Haiku 5.5 | `high`, set by the workflow | Read | The loop's escalate-only second check; runs only through its workflow |
@@ -333,10 +334,12 @@ short:
   executes: every delegate keeps its own model, and two checks stop an agent
   from inheriting Fable. This keeps Fable's share of your limit for
   judgment; it does not lower the total cost of a run.
-- **A session ends up on Sonnet only through a switch** such as
-  `/model sonnet`, typically after an "Opus limit" message. `fallbackModel`
-  is not a rate-limit fallback: it fires only on overload, unavailability, or
-  a server error, and only for one turn. On a Sonnet main session, lean on
+- **On the Anthropic API a session usually ends up on Sonnet through a
+  switch** such as `/model sonnet`, typically after an "Opus limit" message.
+  (Microsoft Foundry and `claude setup-token` runners start on Sonnet.)
+  `fallbackModel` is not a rate-limit fallback: it fires on overload,
+  unavailability, a server error or an LLM gateway's own rejection, and only
+  for one turn. On a Sonnet main session, lean on
   Codex for the heavy reasoning.
 - **Effort comes before tier.** Opus 5.6 and Sonnet 5.6 default to
   `medium`, and a level you saved for 5.5 does not carry over: set it again
@@ -377,9 +380,12 @@ switch. The script is `scripts/hooks/model-switch.mjs`.
 **Model pin on agents.** A third hook from the same frontmatter (`PreToolUse`
 on `Agent`) refuses an `Agent` call from the lead that has no `model`, when
 its type is `general-purpose`, `Explore`, `Plan` or `claude` (or none):
-those take the session's model, so on a Fable session a helper that only runs
-a few commands would cost what the lead costs. The lead gets the reason and
-sends the call again with a model. Agent types that may pin their own model
+those take a model from the session, so on a Fable session a helper that only
+runs a few commands could cost what the lead costs. The lead gets the reason
+and sends the call again with a model. When `CLAUDE_CODE_SUBAGENT_MODEL` names
+a model other than Fable, `general-purpose` and `claude` pass; with
+`CLAUDE_CODE_SUBAGENT_MODEL_FORCE` on, every call passes, because the lead
+cannot choose a model then. Agent types that may pin their own model
 (the plugin's, another plugin's, your own) and calls made inside a subagent
 pass. The script is `scripts/hooks/agent-pin.mjs`.
 
@@ -411,9 +417,9 @@ The plugin registers four workflows at session start:
 
 | Workflow | Args | Returns | Enforced in code |
 |---|---|---|---|
-| `tech-lead:panel-seats` | **Required:** `briefPath` (absolute) and `options` (2+ `{id, label}` with unique ids). **Optional:** `seatModel` (default `opus`), `seatEffort` (default `xhigh`; one of `low`…`max`), `codexEffort` (default `xhigh`) | `agreement`, plus `seatA` and `seatB`, each with its model, verdict, and the option order it saw | Typed verdicts; agreement computed from the two option ids; seat B sees the options in reverse order; empty-seat detection; one retry on Sonnet at `high` if the Opus seat returns nothing |
+| `tech-lead:panel-seats` | **Required:** `briefPath` (absolute) and `options` (2+ `{id, label}` with unique ids). **Optional:** `seatModel` (default `opus`), `seatEffort` (one of `low`…`max`, default `xhigh`; for a Sonnet seat `high`, which is also its limit), `codexEffort` (default `xhigh`) | `agreement`, plus `seatA` and `seatB`, each with its model, verdict, and the option order it saw | Typed verdicts; agreement computed from the two option ids; seat B sees the options in reverse order; empty-seat detection; one retry on Sonnet at `high` if the Opus seat fails or returns nothing; a failed seat or mapping step never loses the other answer |
 | `tech-lead:fanout` | `repo` (absolute) and `tasks` (`{id, brief, files: [absolute paths]}`, with unique ids and disjoint file sets) | `summary` (count per status) and `results` (one entry per task: `id`, `status`, `report`, `out_of_scope`, `error`) | Paths are normalized, kept inside the repo, and never shared or nested between two tasks; directory entries are refused; every task gets a status, also when its worker could not run |
-| `tech-lead:research-lanes` | **Required:** `question` and `scratch` (absolute). **Optional:** `context`, `lanes` (a non-empty list of default lane keys and `{key, prompt}` entries, with unique keys; replaces the default set), `model` (lanes only; default `sonnet`), `effort` (lanes only; default `high`) | `lanes` (one entry per lane, with `corrected_summary`, `confirmed_facts`, `verified_ideas`, `verified_risks`, `refuted`, `unverifiable`) and `unverified_lanes` | An independent fact-checker on Opus at `high` verifies every lane, and only the verifier's output is returned; a lane whose agent fails is still listed in `unverified_lanes` |
+| `tech-lead:research-lanes` | **Required:** `question` and `scratch` (absolute). **Optional:** `context`, `lanes` (a non-empty list of default lane keys and `{key, prompt}` entries, with unique keys; replaces the default set), `model` (lanes only; default `sonnet`), `effort` (lanes only; default `high`, which is also the limit for Sonnet lanes) | `lanes` (one entry per lane, with `corrected_summary`, `confirmed_facts`, `verified_ideas`, `verified_risks`, `refuted`, `unverifiable`) and `unverified_lanes` | An independent fact-checker on Opus at `high` verifies every lane, and only the verifier's output is returned; a lane whose agent fails is still listed in `unverified_lanes` |
 | `tech-lead:triage` | `item` (`{title, notes}`) and `orchestratorClass` | `agreement`, `checker`, `derived`, `signals` | A Haiku verdict under a schema; the class is derived from the signals in code; it can only escalate |
 
 **What stays outside the scripts.** Scripts cannot touch files, git, clocks,

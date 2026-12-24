@@ -228,8 +228,10 @@ export async function checkRepo(ctx, r) {
     assert.deepEqual(mdFiles.filter(f => /\bdurable\s*:\s*true\b/.test(rd(f))), [])
   })
 
-  const installed = path.join(os.homedir(), '.claude/rules/tech-lead.md')
-  if (fs.existsSync(installed) && fs.readFileSync(installed, 'utf8') !== rd('templates/rules-tech-lead.md')) {
-    r.warn(`${installed} differs from templates/rules-tech-lead.md: re-copy it`)
+  for (const dir of new Set([process.env.CLAUDE_CONFIG_DIR, path.join(os.homedir(), '.claude')].filter(Boolean))) {
+    const installed = path.join(dir, 'rules/tech-lead.md')
+    if (fs.existsSync(installed) && fs.readFileSync(installed, 'utf8') !== rd('templates/rules-tech-lead.md')) {
+      r.warn(`${installed} differs from templates/rules-tech-lead.md: re-copy it`)
+    }
   }
 }

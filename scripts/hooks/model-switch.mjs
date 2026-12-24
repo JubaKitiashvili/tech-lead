@@ -42,13 +42,15 @@ export const notice = input => {
     lines.push('The Fable rules no longer apply to you: the lead is not on Fable.')
   } else if (b === 'fable' && a !== 'fable') {
     lines.push('The Fable rules apply from now on: Fable decides, Opus writes, and no delegate runs on Fable.')
-  } else if (b === 'sonnet' || b === 'haiku') {
+  }
+  if (b === 'sonnet' || b === 'haiku') {
     lines.push('This model is below the tier the lead role is written for. Tell the user, and keep judgment calls for a fresh-context Opus seat (deep-reasoner) or for the user.')
   }
   if (input.source === 'auto') {
     lines.push('Tell the user about the switch in your next message, in one line.')
     // An alias on a delegate follows the lead's version within the same family.
     if (b === 'opus') lines.push('`opus` delegates run on this Opus version too. If it is older than the one before, ask the user to return with `/model` before a panel, a high-stakes review or another Opus delegate.')
+    if (b === 'sonnet' && a === 'sonnet') lines.push('`sonnet` delegates, `fast-worker` included, run on this Sonnet version too.')
   }
   return lines.join('\n')
 }
