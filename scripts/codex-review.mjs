@@ -2,10 +2,10 @@
 // One read-only Codex review, with a hard time limit (references/codex-review.md).
 //   node codex-review.mjs --cwd <checkout> --brief <file> --out <file> [--limit-seconds 900]
 // Prints the report. Exit: 0 report written, 1 the review failed, 2 bad call, 124 time limit, 127 no codex.
-// The limit ends the whole process group: the npm launcher of Codex can leave its worker behind
-// when only the launcher is killed.
+// The whole process group is ended, not only the process started here: the npm launcher of Codex
+// can leave its worker behind. A command that Codex itself put in another group is not reached.
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readFileSync, rmSync, statSync } from 'node:fs'
 import path from 'node:path'
 
 const KILL_AFTER_MS = 3000
@@ -20,19 +20,23 @@ for (let i = 0; i < argv.length; i += 2) {
 }
 for (const key of ['cwd', 'brief', 'out']) if (!opts[key]) done(2, `--${key} is missing`)
 const limit = Number(opts['limit-seconds'])
-if (!(limit > 0 && limit <= 7200)) done(2, 'the time limit must be 1 to 7200 seconds')
+if (!(limit >= 1 && limit <= 7200)) done(2, 'the time limit must be 1 to 7200 seconds')
 const cwd = path.resolve(opts.cwd)
 const out = path.resolve(opts.out)
 if (!existsSync(cwd) || !statSync(cwd).isDirectory()) done(2, `not a folder: ${cwd}`)
-// An older report left there would pass for this one.
-if (existsSync(out)) done(2, `the report file already exists: ${out}`)
 let brief
 try { brief = readFileSync(opts.brief, 'utf8') } catch (e) { done(2, `cannot read the brief: ${e.message}`) }
 if (!brief.trim()) done(2, 'the brief is empty')
+// Taken for this run alone: an older report, or one of a second review, must not pass for this one.
+try { closeSync(openSync(out, 'wx')) } catch (e) {
+  done(2, e.code === 'EEXIST' ? `the report file already exists: ${out}` : `cannot write the report file: ${e.message}`)
+}
+const fail = (code, text) => { rmSync(out, { force: true }); done(code, text) }
 
 const group = process.platform !== 'win32'
+// No `cwd` here: with a relative folder in PATH the checkout could then supply its own `codex`.
 const child = spawn('codex', ['exec', '-s', 'read-only', '--skip-git-repo-check', '-C', cwd, '-o', out, '-'],
-  { cwd, detached: group, stdio: ['pipe', 'ignore', 'pipe'] })
+  { detached: group, stdio: ['pipe', 'ignore', 'pipe'] })
 let tail = ''
 child.stderr.on('data', d => { tail = (tail + d).slice(-1500) })
 child.stdin.on('error', () => {}) // Codex ended before it read the brief: its exit code says why
@@ -44,20 +48,21 @@ function end(code, text) {
   if (ending) return
   ending = true
   signal('SIGTERM')
-  setTimeout(() => { signal('SIGKILL'); done(code, text) }, KILL_AFTER_MS)
+  setTimeout(() => { signal('SIGKILL'); fail(code, text) }, KILL_AFTER_MS)
 }
 const timer = setTimeout(() => end(124, `stopped after ${limit} seconds`), limit * 1000)
 for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => end(1, `stopped by ${s}`))
 
 child.on('error', e => {
   clearTimeout(timer)
-  done(e.code === 'ENOENT' ? 127 : 1, e.code === 'ENOENT' ? 'codex is not on PATH' : e.message)
+  fail(e.code === 'ENOENT' ? 127 : 1, e.code === 'ENOENT' ? 'codex is not on PATH' : e.message)
 })
 child.on('exit', (code, sig) => {
   if (ending) return
   clearTimeout(timer)
-  if (code !== 0) return done(1, `codex ended with ${sig ?? `exit code ${code}`}\n${tail}`)
+  signal('SIGKILL') // a worker that outlived its launcher
+  if (code !== 0) return fail(1, `codex ended with ${sig ?? `exit code ${code}`}\n${tail}`)
   const report = existsSync(out) ? readFileSync(out, 'utf8') : ''
-  if (!report.trim()) return done(1, `codex wrote no report\n${tail}`)
+  if (!report.trim()) return fail(1, `codex wrote no report\n${tail}`)
   process.stdout.write(report.endsWith('\n') ? report : `${report}\n`, () => process.exit(0))
 })

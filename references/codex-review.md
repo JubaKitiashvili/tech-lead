@@ -33,7 +33,8 @@ node "<plugin>/scripts/codex-review.mjs" --cwd "<checkout>" \
   `git worktree add --detach "<temp dir>" <head sha>`, removed afterwards.
 - `<plugin>` is the folder that holds the `references/` folder of this file.
 - It runs `codex exec` in a read-only sandbox and prints the report. A review
-  takes 1 to 6 minutes; the script ends one that hangs after 15.
+  takes 1 to 6 minutes; the script ends one that hangs after 15. A failed one
+  leaves no report file.
 - The brief and the report file live outside the repository. Each round takes
   a new report file. Put no `--wait` in the brief: that is for
   `codex:codex-rescue` only.
@@ -51,16 +52,16 @@ one mark: Important, Nit or Pre-existing. Report only defects you are
 confident are real, and say at the end what you could not check.
 ```
 
-- Before the first review of a run, note `<target sha>`: fetch the branch the
-  PR goes to, from the remote it goes to (`origin`, or `upstream` from a fork),
-  and take its tip. Where no PR is planned, it is the commit the run started
-  from.
-- For a task, `<from sha>` is the commit the task started from. For the final
-  diff it is `git merge-base <target sha> HEAD`, not the tip itself, which
-  brings in changes that are not yours.
-- If `git show <target sha>:REVIEW.md` finds a file, add: "Follow the review
-  rules in `git show <target sha>:REVIEW.md`." Keep that SHA in every round.
-  A change must not be judged by rules it edited itself.
+- For a task, `<from sha>` is the commit the task started from.
+- For the final diff, fetch the branch the PR goes to, from the remote it goes
+  to (`origin`, or `upstream` from a fork). `<from sha>` is the
+  `git merge-base` of its tip and HEAD, not the tip itself, which brings in
+  changes that are not yours.
+- Before the first review of a run, note `<rules sha>`: the tip of the branch
+  the PR goes to, or the commit the run started from when no PR is planned. If
+  `git show <rules sha>:REVIEW.md` finds a file, add: "Follow the review rules
+  in `git show <rules sha>:REVIEW.md`." Keep that SHA in every review of the
+  run: a change must not be judged by rules it edited itself.
 - Do not tell it what the first reviewer found, or which verdict you expect.
 
 ## The report

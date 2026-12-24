@@ -21,7 +21,7 @@ function setup(t, js, brief = '--wait is text here\nreview it') {
   writeFileSync(path.join(dir, 'brief.txt'), brief)
   const out = path.join(dir, 'report.md')
   const args = [SCRIPT, '--cwd', dir, '--brief', path.join(dir, 'brief.txt'), '--out', out]
-  const env = { ...process.env, PATH: `${bin}:/usr/bin:/bin` }
+  const env = { ...process.env, PATH: bin }
   return { dir, out, args, env, run: (...more) => spawnSync(process.execPath, [...args, ...more], { env, encoding: 'utf8', timeout: 30000 }) }
 }
 const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
@@ -65,6 +65,23 @@ test('the time limit ends the worker behind the launcher too', async t => {
   assert.ok(existsSync(path.join(s.dir, 'ready')), 'the worker was running')
   const pid = Number(readFileSync(path.join(s.dir, 'pid'), 'utf8'))
   assert.ok(await until(() => !alive(pid)), 'the worker is gone')
+})
+
+test('a worker that outlives its launcher is ended', async t => {
+  const s = setup(t, `${HANG.replace('setInterval(() => {}, 1000)', '')}
+setInterval(() => { if (fs.existsSync(dir + '/ready')) process.exit(7) }, 20)`)
+  const r = s.run()
+  assert.equal(r.status, 1)
+  assert.match(r.stderr, /exit code 7/)
+  assert.equal(existsSync(s.out), false, 'a failed run leaves no report file')
+  const pid = Number(readFileSync(path.join(s.dir, 'pid'), 'utf8'))
+  assert.ok(await until(() => !alive(pid)), 'the worker is gone')
+})
+
+test('the checkout cannot supply its own codex', t => {
+  const s = setup(t, `fs.writeFileSync(out, 'from the checkout')`)
+  const r = spawnSync(process.execPath, s.args, { cwd: os.tmpdir(), env: { ...s.env, PATH: './bin' }, encoding: 'utf8' })
+  assert.equal(r.status, 127, r.stdout)
 })
 
 test('stopping the review stops Codex', async t => {
