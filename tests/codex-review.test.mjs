@@ -47,6 +47,14 @@ test('a failed run, a missing report and an empty one are failures with a reason
   assert.equal(setup(t, `fs.writeFileSync(out, ' \\n')`).run().status, 1)
 })
 
+test('a failed run deletes nothing', t => {
+  const s = setup(t, `fs.writeFileSync(out, 'half a report'); process.exit(3)`)
+  const r = s.run()
+  assert.equal(r.status, 1)
+  assert.equal(r.stdout, '')
+  assert.equal(readFileSync(s.out, 'utf8'), 'half a report')
+})
+
 test('no codex, an old report, an empty brief and a bad argument are told apart', t => {
   assert.equal(setup(t, null).run().status, 127)
   const old = setup(t, `fs.writeFileSync(out, 'new')`)

@@ -198,7 +198,7 @@ claude plugin eval . --tag behaviour --runs 1 --model opus --scaffold \
 - 2026-12-24, the benchmark task (an API and web export feature, graded by
   hidden tests that are not in this repository), three runs per version:
 
-  | | Hidden tests | Cost | Time | One reviewer per diff |
+  | | Hidden tests | Cost | Time | One Claude reviewer per diff |
   |---|---|---|---|---|
   | 1.0.1 | 17 of 17, three times | $4.07, $4.45, $8.05 | 877 to 1,202 s | 2 of 3 |
   | 1.1.0 before Codex as reviewer | 17 of 17, three times | $4.63, $6.05, $6.30 | 677 to 887 s | 0 of 3 |

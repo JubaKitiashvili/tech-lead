@@ -350,7 +350,7 @@ workflow") picks the skill, not Workflow: use the Agent-call forms.
 | High-stakes panel | `Workflow({name: "tech-lead:panel-seats", args: {briefPath, options: [{id, label}, …]}})` |
 | Evaluating an external tool, library, model, or repo | `/tech-lead:research`, which runs `Workflow({name: "tech-lead:research-lanes", …})` |
 | 3+ independent mechanical tasks with disjoint file sets, in one working tree | `Workflow({name: "tech-lead:fanout", args: {repo, tasks: [{id, brief, files: [abs paths]}]}})`; read `references/fanout.md` for its results |
-| One delegate you read as prose, or the review of one diff | A plain Agent call |
+| One delegate you read as prose, a diff's reviewer included | A plain Agent call |
 
 When the shape matches, run the script, also for a small run. Always pass
 workflows by `name`, never a `scriptPath` into the plugin folder. If the tool

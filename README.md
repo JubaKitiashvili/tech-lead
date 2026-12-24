@@ -212,8 +212,8 @@ The Codex plugin's README lists its account and Node.js requirements.
 With the Codex CLI installed, Codex is the standing second reviewer. It reads
 the diff of every high-stakes task and the final diff before a PR opens, beside
 the Claude review; `/tech-lead:quick` included, where that review is the lead's
-own reading. One review takes 1 to 6 minutes, and a large task gets several,
-which about doubled its time in our benchmark. Codex sends the diff and the
+own reading. One review takes 1 to 6 minutes, and an Important finding brings
+another; in our benchmark that about doubled the time of a task. Codex sends the diff and the
 files it reads to the provider in your Codex configuration, OpenAI by default.
 To keep a project's code away from it, say so in that project's `CLAUDE.md`.
 

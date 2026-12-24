@@ -73,8 +73,8 @@ confident are real, and say at the end what you could not check.
   second round is a new call with the diff since the reviewed commit and its
   own earlier findings in the brief. One pass by both reviewers is one round
   of the three. Quick allows two rounds.
-- Exit 2 is a wrong call: correct it and run it again. After any other non-zero
-  exit the review has failed, and the script has printed why: say so in the
+- Exit 2 is a wrong call or path: correct it and run it once more. If it comes
+  again, or after any other non-zero exit, the review has failed, and the script has printed why: say so in the
   final report, and go on without it. `model_not_found` often means that the CLI is
   too old for the configured model; it can also be a wrong model name or an
   account without access to it.
