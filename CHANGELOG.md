@@ -10,7 +10,8 @@ Before 1.0.0 anything could change in any release. From 1.0.0 on, a release
 that breaks one of these raises the major version:
 
 - the command and skill names: `/tech-lead`, `/tech-lead:quick`,
-  `/tech-lead:panel`, `/tech-lead:research`, `/tech-lead:loop`;
+  `/tech-lead:panel`, `/tech-lead:research`, `/tech-lead:media`,
+  `/tech-lead:loop`;
 - the agent names (`tech-lead:fast-worker`, `tech-lead:deep-reasoner`,
   `tech-lead:triage`) and the registered workflow names with their
   documented `args`;
@@ -26,6 +27,17 @@ Not part of that promise: the wording of the skill files, the other helper
 scripts and their output, the loop's work area under `~/.cache/tech-lead/`,
 the checks, the tests and the evals. A higher minimum Claude Code version is
 a minor release, named in its entry.
+
+## Unreleased
+
+- New skill `/tech-lead:media`: Gemini, through the Antigravity CLI (`agy`),
+  watches a YouTube video or a local recording, listens to audio, compares
+  screenshots or reads a PDF, and returns a typed report that Claude checks.
+  Local files are uploaded to Google: the skill says so when you type the
+  command and asks first otherwise. `agy` gets copies in the run's own folder;
+  the README says what its settings do and do not guarantee. It needs `agy`,
+  signed in, plus `yt-dlp` for YouTube and `ffmpeg` with `ffprobe` for YouTube
+  and for larger or clipped recordings.
 
 ## 1.0.1 — 2026-11-24
 

@@ -52,6 +52,7 @@ its context or usage:
 | `/tech-lead:quick <task>` | The main session implements and verifies the change itself, then opens a draft PR on a `feature/<slug>` branch | A small, bounded, low-risk change you want shipped as a PR |
 | `/tech-lead:panel <decision>` | Runs one decision through the two-seat panel | One choice that is expensive to reverse: datastore, data model, public API, migration, security design, or a major dependency |
 | `/tech-lead:research <subject>` | Runs multi-lane research, then fact-checks every lane against primary sources | Vetting a library, tool, model, repo, or dataset before you adopt it |
+| `/tech-lead:media <url-or-path>` | Read-only multimodal observation via Gemini (`agy` subscription): watches video + audio, compares screenshots, or reads heavy PDFs into a typed JSON report | YouTube tech talks/demos, UI bug screen recordings, audio meetings, before/after or Figma-vs-build visual diffs |
 | `/tech-lead:loop [project-path]` | Runs one iteration of a backlog executor, driven by a `.tech-lead/` spine | Working through a project backlog unattended, with brakes and human gates |
 
 The skill descriptions trigger on the task type too, so a request such as "add
@@ -76,6 +77,8 @@ slash command. For stricter always-on routing, see
   - the [Codex plugin](#optional-codex-as-the-second-panel-seat), for panel
     seat B and the loop's L3 implementation delegate;
   - argent, for quick's on-device check of React Native UI;
+  - `agy` (Google Antigravity CLI, signed in on a Google AI subscription),
+    plus `yt-dlp` and `ffmpeg` with `ffprobe`, for `/tech-lead:media`;
   - the superpowers plugin, which the routing rule template refers to.
 
 ## Installation
@@ -285,6 +288,7 @@ is installed.
 /tech-lead:quick Fix the typo in the checkout empty-state message and open a draft PR
 /tech-lead:panel Should session state live in Postgres or Redis?
 /tech-lead:research Evaluate drizzle-orm before we adopt it for the billing service
+/tech-lead:media https://www.youtube.com/watch?v=... --clip 02:00-05:00 Extract the settings JSON and claims
 /tech-lead:loop ~/code/my-app
 ```
 
@@ -560,6 +564,58 @@ The fast lane for a small change that ships as a draft PR.
   a panel.
 - **Report.** Six parts: what it is, evidence of real use, alternatives, fit
   and recommendation, refuted or unverified claims, and sources.
+
+### `/tech-lead:media`
+
+Read-only multimodal observation backed by Google Antigravity CLI (`agy`) on
+your Google AI subscription — no `GEMINI_API_KEY` required.
+
+- **Five modes:** `youtube` (public URLs via `yt-dlp` + compact `ffmpeg`
+  1 fps transcode), `video` (local screen recordings), `audio` (local audio
+  or `--audio-only` from video), `visual-diff` (before/after or
+  Figma-vs-build screenshots), and `doc` (diagram-heavy PDFs).
+- **Local files are uploaded to Google.** Every file you give it goes to
+  Gemini through `agy`. When you type `/tech-lead:media <file>`, the skill
+  prints one line saying so; when Claude picks the skill from your words, it
+  always asks before sending a local file. With `--audio-only` only the
+  extracted sound track is sent.
+- **What `agy` may do:** `scripts/gemini-media.mjs` puts copies of the inputs
+  in a private folder made for the run and allows `agy` to read that folder.
+  Its settings deny all file writes, shell commands, URLs, browser downloads
+  and MCP tools, and reads of your home folder and the temp folders. What they
+  do not guarantee:
+  - `agy` merges them with the permissions you saved in it. A saved
+    `read_file` grant for a path outside the denied folders still counts.
+  - The home folder or a temp folder is not denied when the run's folder
+    (`/var/tmp/...`) is inside it, as with `TMPDIR=/var/tmp`, because that
+    would block the input too.
+  - `agy` has no permission rule for its `search_web` tool, so text inside a
+    video or PDF could still make it run a web search.
+- **What the script refuses:** a symlink as input (it names the real file), a
+  file whose extension does not fit the mode, and, where `ffprobe` is
+  installed, a recording that is really a list of other files. Without
+  `ffprobe` a small recording is sent unchecked, with a warning. It also
+  stops when it cannot make its folder in `/var/tmp`; it never falls back to
+  the shared temp folder.
+- **What stays on disk:** the run's folder is deleted when the script ends,
+  also on a timeout, Ctrl+C or a normal kill. It can stay behind
+  (`/var/tmp/tech-lead-media-*`) after a `SIGKILL` or when the deletion fails;
+  in the second case the result has a warning with the path. A tool that is
+  running when the script gets a `SIGKILL` can go on until it is done or
+  reaches its own time limit. Otherwise the script stops the helpers of the
+  tools it runs, except one that starts its own process group. `agy` keeps its own record of every run, with a copy of the media, in
+  `~/.gemini/antigravity-cli/brain/<conversation id>/` and
+  `~/.gemini/antigravity-cli/conversations/`. The script prints the id and
+  never deletes these; `agy conversations clean` is `agy`'s command for it.
+- **Typed report:** the output follows a JSON schema (`--json-schema`), and
+  the script shifts `--clip` timestamps back to the time in the original
+  recording.
+- **Models:** `gemini-4-hydrogen-medium` by default, `gemini-4-neon-medium`
+  with `--deep`, or `TECH_LEAD_GEMINI_MODEL` to override.
+- **Verification stays in Claude:** the report separates `artifacts_shown`
+  (seen on screen) from `verbal_only_claims` (spoken only) and
+  `cannot_see_or_verify`. Claude checks local code for bug recordings and
+  offers `/tech-lead:research` for external claims.
 
 ## Loop mode
 
@@ -1115,7 +1171,7 @@ See [Items in `STATE.md`](#items-in-statemd) for the format.
 
    ```sh
    pip install skillevaluator==1.0.1
-   for skill in . skills/quick skills/loop skills/panel skills/research; do
+   for skill in . skills/quick skills/loop skills/panel skills/research skills/media; do
      skillevaluator quality-check "$skill" --min-score 90 -r cli -o /tmp/skill-reports
    done
    ```
@@ -1159,6 +1215,7 @@ skills/
   quick/               /tech-lead:quick, the draft-PR lane
   panel/               /tech-lead:panel
   research/            /tech-lead:research
+  media/               /tech-lead:media
   loop/                /tech-lead:loop, plus references/ (bootstrap, spine templates, clone contract,
                        recovery actions, pick rules, level 3, high-stakes, failure path)
 workflows/
@@ -1179,6 +1236,7 @@ scripts/
   lib/, checks/          loader, stub Workflow runtime, the loop's shared helpers, and the check modules
   loop-*.mjs             helpers the loop runs (text neutralizer, start point, Codex job, firing lock, recovery planner, clone)
   reflex-bundle.mjs      recovery bundles: save the clone's work, then reset it
+  gemini-media.mjs       runs agy, yt-dlp and ffmpeg for /tech-lead:media
   loop-review.mjs        your review of loop work: fetch and retire (your terminal only; no skill runs it)
 tests/                   unit tests (node --test "tests/**/*.test.mjs")
 evals/                   behaviour cases for `claude plugin eval` (real model calls; see evals/README.md)
