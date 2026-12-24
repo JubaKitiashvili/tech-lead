@@ -28,7 +28,7 @@ scripts and their output, the loop's work area under `~/.cache/tech-lead/`,
 the checks, the tests and the evals. A higher minimum Claude Code version is
 a minor release, named in its entry.
 
-## Unreleased
+## 1.1.0 — 2026-12-24
 
 Needs Claude Code 2.1.354 or later. `plugin.json` now declares it, and Claude
 Code from 2.1.323 on refuses a plugin that asks for a newer version.
@@ -81,7 +81,9 @@ Code from 2.1.323 on refuses a plugin that asks for a newer version.
   diff of every `high` task and the final diff before a PR opens,
   `/tech-lead:quick` included. Before, it was an option on `high` tasks. A
   review takes 1 to 6 minutes and sends the code it reads to the configured
-  provider, OpenAI by default; a line in the project's `CLAUDE.md` turns it off. The loop does not use it.
+  provider, OpenAI by default; a line in the project's `CLAUDE.md` turns it
+  off. The loop does not use it. In the benchmark it about doubled the time of
+  a large task (`evals/README.md`).
 - The recommended Codex model is `gpt-6.3-astra` (was `gpt-6.2-sol`), after a
   comparison on three commits; README has the numbers. Codex takes its model
   from your own `~/.codex/config.toml`, so nothing changes by itself.
