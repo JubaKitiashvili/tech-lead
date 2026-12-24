@@ -9,6 +9,13 @@
 //   names them and nothing else of the owner's except PATH.
 // tempDir(t) -> path: an empty folder, removed after the test, links in its path resolved.
 // script(file, body) -> file: writes an executable shell script and the folders above it.
+// STATUS: arguments of a git status that lists every file.
+// beside(repo, name) -> path: in the folder that holds the repository, removed with it.
+// REAL_GIT: the file of the git on PATH.
+// plainGit(cwd, args, env = {}) -> result of spawnSync: git without any of the doctor's
+//   protection, to show that a trap works.
+// gitInFront(t, body) -> env: an environment whose git is a script in front of the real one. body
+//   runs first and sees "$@".
 // treeHash(dir) -> string: changes when the content, mtime, inode or mode of a file below dir
 //   changes, .git included, or when one appears or goes. .git/sharedindex.* counts without its
 //   mtime: git itself refreshes that date on a read.
@@ -24,9 +31,25 @@ const GIT_ENV = {
   GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com',
 }
 
+export const STATUS = ['status', '--porcelain=v2', '-z', '--untracked-files=all', '--no-renames']
+export const REAL_GIT = spawnSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
+export const beside = (r, name) => path.join(path.dirname(r.dir), name)
+export const plainGit = (cwd, args, env = {}) => spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: '/var/empty', ...env } })
+
+export function gitInFront(t, body) {
+  const { env } = fakeHome(t), bin = tempDir(t)
+  script(path.join(bin, 'git'), `[ "$1" = --exec-path ] && { echo '${bin}'; exit; }\n${body}\nexec '${REAL_GIT}' "$@"`)
+  return { ...env, PATH: `${bin}:${env.PATH}` }
+}
+
 export function tempDir(t) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tl-doctor-test-')))
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  t.after(() => {
+    try { fs.rmSync(dir, { recursive: true, force: true }) } catch {
+      spawnSync('chmod', ['-R', 'u+rwX', dir]) // a test took the rights of a folder away
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
   return dir
 }
 

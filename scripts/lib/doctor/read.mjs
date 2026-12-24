@@ -3,21 +3,27 @@
 // outside it, or a pipe that never answers, so every part of a path is looked at before
 // anything is opened. root is trusted and absolute; rel comes from the project.
 //
-// readInside(root, rel, {max = 1 MB}) -> {ok: true, text, mtimeMs} | {ok: false, why}
-// statInside(root, rel) -> {mtimeMs, size, kind: 'file'|'dir'|'link'|'special'} | null
-// listInside(root, rel = '') -> {names: [string]} | {why}: the sorted names in a folder
+// readInside(root, rel, {max = 1 MB, exact = false}) -> {ok: true, text, mtimeMs} | {ok: false,
+//   why}. Bytes that are not valid UTF-8 become U+FFFD in text; with exact they are 'binary'.
+// statInside(root, rel) -> {mtimeMs, size, kind: 'file'|'dir'|'link'|'special'} | null: null only
+//   when there is nothing. When rel cannot be reached, mtimeMs and size are null and kind is the
+//   why: 'link', 'special' or 'outside'.
+// listInside(root, rel = '') -> {names: [string], illegible: [kind]} | {why}: the sorted names in a
+//   folder, and the kind of each entry left out because its name is not valid UTF-8
 //
 // why: 'missing', 'link' (the file or a folder above it is a link), 'outside' (absolute or with
 // '..'), 'too-big', 'binary' (a zero byte in the first 8,000), and 'special': a pipe, a socket, a
 // device, a folder where a file is wanted or the other way round, or something the system will
-// not let us open. Only 'missing' means that there is nothing.
+// not let us reach or open. Only 'missing' means that there is nothing.
+import { isUtf8 } from 'node:buffer'
 import fs from 'node:fs'
 import path from 'node:path'
 
 const MAX_BYTES = 1024 * 1024
 const BINARY_LOOK = 8000
 const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants
-const ABSENT = new Set(['ENOENT', 'ENOTDIR', 'ENAMETOOLONG', 'ERR_INVALID_ARG_VALUE'])
+// The last one is a zero byte, which no name can have. A path that is too long for us may exist.
+const ABSENT = new Set(['ENOENT', 'ENOTDIR', 'ERR_INVALID_ARG_VALUE'])
 const whyOf = e => (ABSENT.has(e.code) ? 'missing' : e.code === 'ELOOP' ? 'link' : 'special')
 
 const kindOf = st => (st.isSymbolicLink() ? 'link' : st.isDirectory() ? 'dir' : st.isFile() ? 'file' : 'special')
@@ -43,7 +49,7 @@ function locate(root, rel) {
   }
 }
 
-export function readInside(root, rel, { max = MAX_BYTES } = {}) {
+export function readInside(root, rel, { max = MAX_BYTES, exact = false } = {}) {
   const no = why => ({ ok: false, why })
   const at = locate(root, rel)
   if (at.why) return no(at.why)
@@ -58,7 +64,7 @@ export function readInside(root, rel, { max = MAX_BYTES } = {}) {
     if (st.size > max) return no('too-big')
     const bytes = readUpTo(fd, st.size, max)
     if (bytes === null) return no('too-big')
-    if (bytes.subarray(0, BINARY_LOOK).includes(0)) return no('binary')
+    if (bytes.subarray(0, BINARY_LOOK).includes(0) || (exact && !isUtf8(bytes))) return no('binary')
     return { ok: true, text: bytes.toString('utf8'), mtimeMs: st.mtimeMs }
   } catch (e) {
     return no(whyOf(e))
@@ -83,7 +89,8 @@ function readUpTo(fd, size, max) {
 
 export function statInside(root, rel) {
   const at = locate(root, rel)
-  return at.why ? null : { mtimeMs: at.st.mtimeMs, size: at.st.size, kind: kindOf(at.st) }
+  if (at.why === 'missing') return null
+  return at.why ? { mtimeMs: null, size: null, kind: at.why } : { mtimeMs: at.st.mtimeMs, size: at.st.size, kind: kindOf(at.st) }
 }
 
 export function listInside(root, rel = '') {
@@ -91,5 +98,8 @@ export function listInside(root, rel = '') {
   if (at.why) return { why: at.why }
   if (at.st.isSymbolicLink()) return { why: 'link' }
   if (!at.st.isDirectory()) return { why: 'special' }
-  try { return { names: fs.readdirSync(at.file).sort() } } catch (e) { return { why: whyOf(e) } }
+  let entries
+  try { entries = fs.readdirSync(at.file, { withFileTypes: true, encoding: 'buffer' }) } catch (e) { return { why: whyOf(e) } }
+  const [good, bad] = [true, false].map(valid => entries.filter(entry => isUtf8(entry.name) === valid))
+  return { names: good.map(entry => entry.name.toString('utf8')).sort(), illegible: bad.map(kindOf) }
 }

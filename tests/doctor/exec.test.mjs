@@ -242,7 +242,36 @@ test('readInside refuses', { timeout: 10000 }, t => {
 })
 
 test('a file that may not be opened is not called missing', { skip: process.getuid?.() === 0 }, t => {
-  assert.equal(readInside(things(t), 'locked').why, 'special')
+  const root = things(t)
+  assert.equal(readInside(root, 'locked').why, 'special')
+  // Nor what lies in a folder that may not be entered, or at a path the system finds too long.
+  fs.chmodSync(path.join(root, 'dir'), 0o600)
+  for (const rel of ['dir/ok.txt', 'dir/none', 'x/'.repeat(2000), 'x'.repeat(300)]) {
+    if (rel.startsWith('x/')) fs.mkdirSync(path.join(root, 'x'), { recursive: true })
+    const want = rel.startsWith('x/') ? 'missing' : 'special'
+    assert.deepEqual([readInside(root, rel).why, statInside(root, rel)?.kind, listInside(root, rel).why], [want, want === 'missing' ? undefined : want, want], rel.slice(0, 20))
+  }
+})
+
+test('text that is not valid UTF-8 is refused when it must be exact; names that are not are counted by kind', t => {
+  const root = tempDir(t)
+  fs.writeFileSync(path.join(root, 'a'), Buffer.from([0x61, 0xff]))
+  assert.equal(readInside(root, 'a').text, 'a\ufffd')
+  assert.equal(readInside(root, 'a', { exact: true }).why, 'binary')
+  // macOS makes no such name, so the listing is changed.
+  const { readdirSync } = fs
+  for (const name of ['odd-dir', 'fine']) fs.mkdirSync(path.join(root, name))
+  t.mock.method(fs, 'readdirSync', (file, options) => readdirSync(file, options).map(entry => (
+    entry.name.toString() === 'odd-dir' ? Object.assign(Object.create(entry), { name: Buffer.from([0xff]) }) : entry)))
+  assert.deepEqual(listInside(root), { names: ['a', 'fine'], illegible: ['dir'] })
+})
+
+test('a root that cannot be looked at hides every program, one that is gone hides none', { skip: process.getuid?.() === 0 }, t => {
+  const dir = tempDir(t), closed = path.join(dir, 'closed')
+  fs.mkdirSync(path.join(closed, 'project'), { recursive: true })
+  assert.equal(isInside('/bin/sh', [path.join(dir, 'none')]), false)
+  fs.chmodSync(closed, 0)
+  assert.equal(isInside('/bin/sh', [path.join(closed, 'project')]), true)
 })
 
 test('readInside, statInside and listInside give what is there', t => {
@@ -254,7 +283,8 @@ test('readInside, statInside and listInside give what is there', t => {
 
   for (const [rel, kind] of [['dir/ok.txt', 'file'], ['dir', 'dir'], ['link', 'link'], ['pipe', 'special']]) assert.equal(statInside(root, rel).kind, kind, rel)
   assert.equal(statInside(root, 'big').size, 2 * MB)
-  for (const rel of ['none', 'linked/x', '../x']) assert.equal(statInside(root, rel), null, rel)
+  assert.equal(statInside(root, 'none'), null)
+  for (const [rel, kind] of [['linked/x', 'link'], ['../x', 'outside']]) assert.deepEqual(statInside(root, rel), { mtimeMs: null, size: null, kind }, rel)
 
   assert.deepEqual(listInside(root).names, ['big', 'dir', 'inner', 'link', 'linked', 'locked', 'pipe', 'zero'])
   for (const [rel, why] of [['linked', 'link'], ['linked/x', 'link'], ['big', 'special'], ['none', 'missing'], ['..', 'outside']]) assert.equal(listInside(root, rel).why, why, rel)

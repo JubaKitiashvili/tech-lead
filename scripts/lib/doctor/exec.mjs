@@ -7,7 +7,8 @@
 // cleanPath(PATH, roots) -> string: PATH without empty, relative and missing folders, folders
 //   inside a root, and any node_modules/.bin.
 // isInside(file, roots) -> boolean: file, links resolved, is one of the roots or below one. A
-//   file that does not resolve counts as inside.
+//   file that does not resolve counts as inside, and so does every file while a root is there and
+//   cannot be looked at.
 // findTool(cmd, PATH, roots) -> file | null: the first program of that name in PATH whose real
 //   path is not inside a root.
 // tool(cmd, args, options) -> Promise<{code, signal, stdout, stderr, missing, timedOut}>: runs
@@ -26,6 +27,7 @@
 //   when more than 64 MB would have to be kept. Nothing a child prints is logged.
 // withTempFolder(fn) -> Promise: calls fn(folder) with a new empty folder (0700) and removes it
 //   afterwards, also when fn throws.
+import { isUtf8 } from 'node:buffer'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -60,27 +62,33 @@ function isInBin(dir) {
   return [dir, realPath(dir) ?? ''].some(p => path.normalize(`${p}/`).includes('/node_modules/.bin/'))
 }
 
-// The native form also gives the true letter case, which the other one does not.
+// The native form also gives the true letter case, which the other one does not. null: we cannot
+// tell, also when the name is not valid text and would reach us changed.
 function realPath(file) {
-  try { return fs.realpathSync.native(file) } catch { return null }
+  try {
+    const bytes = fs.realpathSync.native(file, { encoding: 'buffer' })
+    return isUtf8(bytes) ? bytes.toString('utf8') : null
+  } catch { return null }
 }
 
 // Folders are compared by device and inode: on macOS one folder has several names (letter case,
-// Unicode form, /System/Volumes/Data).
+// Unicode form, /System/Volumes/Data). null: there is nothing; undefined: we cannot tell.
 function identity(file) {
   try {
     const s = fs.statSync(file, { bigint: true })
     return `${s.dev}:${s.ino}`
-  } catch { return null }
+  } catch (e) { return e.code === 'ENOENT' || e.code === 'ENOTDIR' ? null : undefined }
 }
 
 export function isInside(file, roots) {
   const real = realPath(file)
   if (real === null) return true
   const ids = new Set(roots.map(identity))
+  if (ids.has(undefined)) return true
   ids.delete(null)
   for (let p = real; ; p = path.dirname(p)) {
-    if (ids.has(identity(p))) return true
+    const id = identity(p)
+    if (id == null || ids.has(id)) return true
     if (p === path.dirname(p)) return false
   }
 }

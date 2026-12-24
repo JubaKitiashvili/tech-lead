@@ -99,6 +99,7 @@ test('sshHosts asks ssh -G once per host, and never for github.com or something 
   })
   assert.deepEqual(['work', 'broken', 'never-asked'].map(name => parseRemote(`${name}:o/r`, lookup).host), ['github.com', 'broken', 'never-asked'])
   assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), ['-G -- work', '-G -- broken'])
+  assert.deepEqual([lookup('never-asked'), lookup('github.com')], [{ host: 'never-asked', unsure: true }, 'github.com'])
   const without = await sshHosts(['work:o/r'], { env: { PATH: `${dir}/bin` }, roots: [dir] })
   assert.equal(parseRemote('work:o/r', without).host, 'work')
 })
@@ -125,7 +126,10 @@ esac`)
   const failing = tempDir(t), hanging = tempDir(t)
   script(path.join(failing, 'ssh'), 'exit 255')
   script(path.join(hanging, 'ssh'), 'exec sleep 30')
-  for (const [what, bin2] of [['ssh fails', failing], ['ssh hangs', hanging]]) {
+  const partly = tempDir(t), odd = tempDir(t)
+  script(path.join(partly, 'ssh'), 'echo hostname example.com')
+  script(path.join(odd, 'ssh'), "printf 'hostname example.com\\nport 22\\nuser \\377\\n'")
+  for (const [what, bin2] of [['ssh fails', failing], ['ssh hangs', hanging], ['ssh names no port and no user', partly], ['ssh gives a name that is not text', odd]]) {
     const r = makeRepo(t, { remote: 'https://example.com/srv/r' })
     r.git('config', 'remote.origin.pushurl', 'example.com:/srv/r')
     const options = { env: { ...env, PATH: `${bin2}:${env.PATH}` } }

@@ -104,7 +104,7 @@ export async function sshHosts(urls, { env, roots, timeoutMs = SSH_MS }) {
   const known = new Map()
   const end = Date.now() + timeoutMs
   for (const host of asked) known.set(host, await askSsh(host, { env, roots, timeoutMs: end - Date.now() }))
-  return host => known.get(host) ?? host
+  return host => known.get(host) ?? (FORGES.has(host) ? host : { host, unsure: true })
 }
 
 // `ssh -G` prints the settings for a host and connects to nothing. {host, port, user, via}, where
@@ -116,8 +116,10 @@ async function askSsh(host, { env, roots, timeoutMs }) {
     const r = await tool('ssh', ['-G', '--', host], { env: childEnv(env ?? process.env, roots), roots, timeoutMs })
     if (r.code !== 0) return unknown
     const get = key => r.stdout.match(new RegExp(`^${key} (.+)$`, 'm'))?.[1]
-    if (!get('hostname')) return unknown
-    return { host: get('hostname'), port: get('port'), user: get('user'), via: get('proxyjump') ?? get('proxycommand') }
+    if (!get('hostname') || r.stdout.includes('\ufffd')) return unknown // not valid text
+    // ssh always names all three. A forge needs no port and no user to be known.
+    const unsure = !get('port') || !get('user')
+    return { unsure, host: get('hostname'), port: get('port'), user: get('user'), via: get('proxyjump') ?? get('proxycommand') }
   } catch { return unknown }
 }
 
