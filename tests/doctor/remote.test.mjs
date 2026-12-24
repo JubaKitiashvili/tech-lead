@@ -121,6 +121,16 @@ case "$3" in
   other-way) echo port 22; echo user git; echo proxyjump gate;;
   *) echo port 22; echo user git;;
 esac`)
+  // An unknown answer is no proof: the name may lead elsewhere.
+  const failing = tempDir(t), hanging = tempDir(t)
+  script(path.join(failing, 'ssh'), 'exit 255')
+  script(path.join(hanging, 'ssh'), 'exec sleep 30')
+  for (const [what, bin2] of [['ssh fails', failing], ['ssh hangs', hanging]]) {
+    const r = makeRepo(t, { remote: 'https://example.com/srv/r' })
+    r.git('config', 'remote.origin.pushurl', 'example.com:/srv/r')
+    const options = { env: { ...env, PATH: `${bin2}:${env.PATH}` } }
+    assert.equal((await openRepo(r.dir, options)).remotes[0].refs, null, what)
+  }
   for (const [fetch, push, want] of [
     ['one:o/r.git', 'same:o/r.git', true], ['one:o/r.git', 'ssh://git@same:22/~/x', false],
     ['one:o/r.git', 'other-port:o/r.git', false], ['other-port:/o/r', 'ssh://one:2222/o/r', true],

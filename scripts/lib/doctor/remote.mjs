@@ -58,8 +58,8 @@ function splitAddress(url) {
   return user.includes(':') ? null : { scheme: 'ssh', user, host, port: '', path }
 }
 
-// parseRemote's answer without `credential`, and `account`: what else decides which repository
-// an ssh address on a host of its own means.
+// parseRemote's answer without `credential`; `account`: what else decides which repository an ssh
+// address on a host of its own means; `unsure`: the ssh settings for the host are not known.
 function locate(url, resolveSshHost) {
   if (!isOffsite(url)) {
     const path = SCHEME.test(url) ? decoded(url.replace(/^file:\/\/(?:localhost(?=\/))?/i, '')) : url
@@ -88,6 +88,7 @@ function locate(url, resolveSshHost) {
   const belowHome = isSsh(at.scheme) && !/^\/(?!~)/.test(bare)
   return {
     found: { kind: 'other-host', host, path: bare },
+    unsure: real.unsure,
     account: `${real.via ?? ''}\n${belowHome ? at.user || real.user || '' : ''}`,
   }
 }
@@ -108,14 +109,16 @@ export async function sshHosts(urls, { env, roots, timeoutMs = SSH_MS }) {
 
 // `ssh -G` prints the settings for a host and connects to nothing. {host, port, user, via}, where
 // via is a jump host or proxy: the same name behind another one may be another machine. Any
-// failure: the name itself.
+// failure: the name itself, marked unsure.
 async function askSsh(host, { env, roots, timeoutMs }) {
+  const unknown = { host, unsure: true }
   try {
     const r = await tool('ssh', ['-G', '--', host], { env: childEnv(env ?? process.env, roots), roots, timeoutMs })
-    if (r.code !== 0) return host
+    if (r.code !== 0) return unknown
     const get = key => r.stdout.match(new RegExp(`^${key} (.+)$`, 'm'))?.[1]
-    return { host: get('hostname') ?? host, port: get('port'), user: get('user'), via: get('proxyjump') ?? get('proxycommand') }
-  } catch { return host }
+    if (!get('hostname')) return unknown
+    return { host: get('hostname'), port: get('port'), user: get('user'), via: get('proxyjump') ?? get('proxycommand') }
+  } catch { return unknown }
 }
 
 export async function samePlace(url, pushUrls, { env, roots, timeoutMs }) {
@@ -125,8 +128,8 @@ export async function samePlace(url, pushUrls, { env, roots, timeoutMs }) {
   if ([url, ...others].some(u => /[?#%]/.test(u))) return false
   const resolve = await sshHosts([url, ...others], { env, roots, timeoutMs })
   const placeOf = u => {
-    const { found, account = '' } = locate(u, resolve)
-    if (found.kind === 'unparsed') return null
+    const { found, account = '', unsure } = locate(u, resolve)
+    if (found.kind === 'unparsed' || unsure) return null
     const path = found.kind === 'github' ? found.path.toLowerCase() : found.path
     return JSON.stringify([found.kind, found.host, path, account.trim()])
   }

@@ -2,10 +2,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import http from 'node:http'
 import path from 'node:path'
 import v8 from 'node:v8'
 import vm from 'node:vm'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { findRoots, openRepo, readBlobs, readGit } from '../../scripts/lib/doctor/git-read.mjs'
 import { fakeHome, makeRepo, script, tempDir, treeHash } from './fixture.mjs'
 
@@ -24,8 +25,8 @@ function gitInFront(t, body) {
 }
 // Runs any command with the environment that readGit gives to git, past the list of commands:
 // what the settings alone hold off.
-const underSettings = (t, dir, command) =>
-  readGit(dir, STATUS, { env: gitInFront(t, `for a; do [ "$a" = status ] && exec '${REAL_GIT}' -C '${dir}' ${command}; done`) })
+const underSettings = (t, dir, command, more = false) =>
+  readGit(dir, STATUS, { env: gitInFront(t, `for a; do if [ "$a" = status ]; then ${more ? '' : 'exec '}'${REAL_GIT}' -C '${dir}' ${command}\nexit; fi; done`) })
 
 // ---------------------------------------------------------------- nothing runs
 
@@ -362,16 +363,18 @@ test('openRepo: a worktree that is gone, and one whose folder is now another rep
   assert.deepEqual(repo.worktrees.map(w => [path.basename(w.path), w.prunable]), [['repo', false], ['gone', true], ['taken', true]])
 })
 
-test('openRepo: a submodule, a separate git folder and a worktree of a bare repository have their own folder', async t => {
+test('openRepo: a submodule and a worktree of a bare repository have their own folder', async t => {
   const inner = makeRepo(t, { files: { a: 'a\n' } }), r = makeRepo(t)
   r.git('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', inner.dir, 'sub')
-  r.git('init', '-q', '--separate-git-dir', beside(r, 'elsewhere'), beside(r, 'separate'))
+  r.git('-C', path.join(r.dir, 'sub'), 'worktree', 'add', '-q', beside(r, 'subtree'))
   r.git('clone', '-q', '--bare', inner.dir, beside(r, 'bare'))
   r.git('-C', beside(r, 'bare'), 'worktree', 'add', '-q', beside(r, 'tree'))
-  for (const [dir, main] of [[path.join(r.dir, 'sub'), true], [beside(r, 'separate'), true], [beside(r, 'tree'), false]]) {
+  for (const [dir, main] of [[path.join(r.dir, 'sub'), true], [beside(r, 'subtree'), false], [beside(r, 'tree'), false]]) {
     const repo = await openRepo(dir)
     assert.equal(repo.top, dir)
-    assert.deepEqual(repo.worktrees.map(w => [w.path, w.main]), [[dir, main]])
+    const own = repo.worktrees.find(w => w.path === dir)
+    assert.deepEqual([own.main, own.prunable], [main, false])
+    assert.ok(repo.worktrees.every(w => !w.path.includes('.git')), 'a git folder is no working folder')
   }
   assert.ok(findRoots(path.join(r.dir, 'sub')).includes(r.dir))
 })
@@ -411,7 +414,9 @@ test('core.worktree does not lead the scan out of the project', async t => {
   r.git('clone', '-q', '--bare', r.dir, beside(r, 'bare'))
   r.git('-C', beside(r, 'bare'), 'config', 'core.bare', 'false')
   r.git('-C', beside(r, 'bare'), 'config', 'core.worktree', other)
-  assert.doesNotMatch(await readGit(beside(r, 'bare'), OTHERS), /private/)
+  await assert.rejects(readGit(beside(r, 'bare'), OTHERS), { code: 'UNSAFE_CONFIG' })
+  r.git('-C', beside(r, 'bare'), 'config', 'core.worktree', path.dirname(r.dir))
+  await assert.rejects(readGit(beside(r, 'bare'), OTHERS), { code: 'UNSAFE_CONFIG' }, 'a folder around it')
   // And no option of a call lets go of it.
   for (const opts of [{ pinned: false }, { workTree: other }]) assert.equal(await readGit(r.dir, STATUS, opts), '')
 })
@@ -477,9 +482,18 @@ test('too many filters or worktree records are UNSAFE_CONFIG', { timeout: 60000 
   assert.throws(() => findRoots(r.dir), { code: 'UNSAFE_CONFIG' })
 })
 
-test('a worktree record that names / or the folder of git is UNSAFE_CONFIG, one that names another folder is not', async t => {
+test('a worktree record that names a folder of the owner\'s programs is UNSAFE_CONFIG, one that names another folder is not', async t => {
   const env = gitInFront(t, ''), bin = env.PATH.split(':')[0]
-  for (const [folder, bad] of [['/', true], [bin, true], [path.dirname(bin), true], [tempDir(t), false]]) {
+  // As Homebrew does it: a folder on PATH with links, and the programs somewhere else.
+  const brew = tempDir(t), real = script(path.join(brew, 'Cellar/gh/bin/gh'), 'exit')
+  fs.mkdirSync(path.join(brew, 'bin'))
+  fs.symlinkSync(real, path.join(brew, 'bin/gh'))
+  const wrapped = script(path.join(brew, 'Cellar/git/bin/git'), `exec '${bin}/git' "$@"`)
+  const links = path.join(tempDir(t), 'links')
+  fs.mkdirSync(links)
+  fs.symlinkSync(wrapped, path.join(links, 'git'))
+  env.PATH = `${links}:${env.PATH}:${brew}/bin`
+  for (const [folder, bad] of [['/', true], [bin, true], [path.dirname(bin), true], [`${brew}/bin`, true], [brew, true], [`${brew}/Cellar/git`, true], [tempDir(t), false]]) {
     const r = makeRepo(t), record = path.join(r.dir, '.git/worktrees/x')
     fs.mkdirSync(record, { recursive: true })
     fs.writeFileSync(path.join(record, 'gitdir'), `${path.join(folder, '.git')}\n`)
@@ -490,4 +504,120 @@ test('a worktree record that names / or the folder of git is UNSAFE_CONFIG, one 
       await assert.rejects(readGit(r.dir, STATUS, { env }), { code: 'UNSAFE_CONFIG' }, folder)
     } else assert.equal((await openRepo(r.dir, { env })).worktrees[1].prunable, true)
   }
+})
+
+test('gitIn, git and readGit never look into a repository around the project', async t => {
+  const outer = makeRepo(t, { files: { a: 'a\n' } }), dir = path.join(outer.dir, 'project')
+  outer.write('owner-notes.txt', 'x')
+  outer.git('init', '-q', dir)
+  fs.writeFileSync(path.join(dir, 'own.txt'), 'x')
+  // git takes a HEAD that is a link to nowhere.
+  fs.rmSync(path.join(dir, '.git/HEAD'))
+  fs.symlinkSync('refs/heads/none', path.join(dir, '.git/HEAD'))
+  const repo = await openRepo(dir)
+  assert.equal(repo.top, dir)
+  for (const text of [await repo.git(STATUS), await repo.gitIn(dir, STATUS), await readGit(dir, STATUS)]) assert.equal(text, '? own.txt\0')
+
+  // git reads a .git file of up to 1 MB.
+  const linked = path.join(outer.dir, 'linked')
+  outer.git('worktree', 'add', '-q', linked)
+  fs.appendFileSync(path.join(linked, '.git'), '\n'.repeat(70 * 1024))
+  assert.equal(plainGit(linked, ['rev-parse', '--show-toplevel']).stdout.trim(), linked, 'git does take it')
+  assert.throws(() => findRoots(linked), { code: 'UNSAFE_CONFIG' }, 'the main checkout would be missing among the roots')
+  await assert.rejects(openRepo(linked), { code: 'UNSAFE_CONFIG' })
+  await assert.rejects(readGit(linked, STATUS), { code: 'UNSAFE_CONFIG' })
+})
+
+test('a folder that its git folder does not confirm is UNSAFE_CONFIG', async t => {
+  const other = makeRepo(t, { files: { 'private.txt': 'x\n' } }), otherLinked = beside(other, 'linked')
+  other.git('worktree', 'add', '-q', otherLinked)
+  const inner = makeRepo(t, { files: { a: 'a\n' } })
+  other.git('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', inner.dir, 'sub')
+  const refused = async (dir, detail, what) => {
+    for (const call of [() => openRepo(dir), () => readGit(dir, STATUS)]) {
+      await assert.rejects(call(), e => { assert.deepEqual([e.code, e.detail], ['UNSAFE_CONFIG', detail], what); return true }, what)
+    }
+  }
+  const project = dotGit => {
+    const dir = path.join(tempDir(t), 'project')
+    fs.mkdirSync(dir)
+    dotGit(path.join(dir, '.git'))
+    return dir
+  }
+  const file = target => project(dot => fs.writeFileSync(dot, `gitdir: ${target}\n`))
+  const theirs = path.join(other.dir, '.git')
+  await refused(file(theirs), undefined, 'the .git of another repository')
+  await refused(project(dot => fs.symlinkSync(theirs, dot)), undefined, 'a link to it')
+  await refused(file(path.join(theirs, 'worktrees/linked')), undefined, 'a worktree of another repository, still in its place')
+  await refused(file(path.join(theirs, 'modules/sub')), undefined, 'a submodule of another repository')
+  const borrowed = makeRepo(t).dir
+  fs.writeFileSync(path.join(borrowed, '.git/commondir'), `${theirs}\n`)
+  await refused(borrowed, undefined, 'a .git folder of its own with the content of another one')
+
+  const r = makeRepo(t)
+  r.git('worktree', 'add', '-q', beside(r, 'before'))
+  fs.renameSync(beside(r, 'before'), beside(r, 'after'))
+  await refused(beside(r, 'after'), 'worktree-moved', 'moved by hand')
+  r.git('-C', beside(r, 'after'), 'worktree', 'repair')
+  assert.equal((await openRepo(beside(r, 'after'))).top, beside(r, 'after'))
+
+  r.git('init', '-q', '--separate-git-dir', beside(r, 'elsewhere'), beside(r, 'separate'))
+  await refused(beside(r, 'separate'), 'separate-git-dir', 'a separate git folder')
+  r.git('-C', beside(r, 'separate'), 'config', 'core.worktree', beside(r, 'separate'))
+  const separate = await openRepo(beside(r, 'separate'))
+  assert.deepEqual(separate.worktrees.map(w => [w.path, w.main]), [[beside(r, 'separate'), true]])
+})
+
+test('a partial clone with a git below 2.45 is OLD_GIT before anything reads an object', async t => {
+  const log = path.join(tempDir(t), 'log')
+  const says = version => gitInFront(t, `[ "$1" = --version ] && { echo 'git version ${version}'; exit; }\necho "$3" >> '${log}'`)
+  const old = says('2.44.0'), enough = says('2.45.0')
+  for (const [key, value] of [['extensions.partialClone', 'origin'], ['remote.a.b.promisor', 'true'], ['remote.origin.partialCloneFilter', 'blob:none']]) {
+    const r = makeRepo(t, { files: { a: 'a\n' } })
+    r.git('config', key, value)
+    fs.rmSync(log, { force: true })
+    await assert.rejects(openRepo(r.dir, { env: old }), { code: 'OLD_GIT' }, key)
+    await assert.rejects(readGit(r.dir, STATUS, { env: old }), { code: 'OLD_GIT' }, key)
+    await assert.rejects(readBlobs(r.dir, [], () => {}, { env: old }), { code: 'OLD_GIT' }, key)
+    assert.deepEqual([...new Set(fs.readFileSync(log, 'utf8').trim().split('\n'))].sort(), ['config', 'rev-parse'], key)
+    assert.equal((await openRepo(r.dir, { env: enough })).partial, true, key)
+  }
+  await openRepo(makeRepo(t).dir, { env: old })
+})
+
+test('should a fetch start all the same, it reaches no address and asks no program for a password', async t => {
+  const up = makeRepo(t, { files: { 'a.txt': 'a\n' } }), dir = beside(up, 'partial'), ran = beside(up, 'ran')
+  up.git('config', 'uploadpack.allowFilter', 'true')
+  up.git('clone', '-q', '--no-checkout', '--filter=blob:none', `file://${up.dir}`, dir)
+  const oid = up.git('rev-parse', 'HEAD:a.txt')
+  let requests = 0
+  const server = http.createServer((_, res) => { requests++; res.writeHead(401, { 'www-authenticate': 'Basic realm="x"' }).end() })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  up.git('-C', dir, 'config', 'fetch.bundleURI', `http://127.0.0.1:${server.address().port}/b`)
+  up.git('-C', dir, 'config', 'core.askPass', script(beside(up, 'ask'), `echo x >> '${ran}'; echo x`))
+  up.git('-C', dir, 'config', 'remote.origin.url', 'file:///no/such/place')
+
+  // Our environment without GIT_NO_LAZY_FETCH, as an older git would see it. The second address is
+  // a bundle on this Mac, which git copies into the repository without asking whether it may.
+  const lazy = () => underSettings(t, dir, `--version; unset GIT_NO_LAZY_FETCH; '${REAL_GIT}' -C '${dir}' cat-file -p ${oid}`, true).catch(() => {})
+  await lazy()
+  const web = up.git('-C', dir, 'config', 'fetch.bundleURI')
+  up.git('bundle', 'create', '-q', beside(up, 'bundle'), 'main')
+  up.git('-C', dir, 'config', 'fetch.bundleURI', `file://${beside(up, 'bundle')}`)
+  const before = treeHash(dir)
+  await lazy()
+  assert.equal(treeHash(dir), before)
+  plainGit(dir, ['cat-file', '-p', oid])
+  assert.notEqual(treeHash(dir), before, 'the bundle works')
+  await underSettings(t, dir, `credential fill <<'X'\nprotocol=https\nhost=example.com\n\nX\nexit`, true).catch(() => {})
+  assert.deepEqual([requests, fs.existsSync(ran)], [0, false])
+
+  // Not spawnSync: the server is in this process. Another object, because the bundle held the first.
+  up.git('-C', dir, 'config', 'fetch.bundleURI', web)
+  const gone = '1'.repeat(40)
+  await new Promise(resolve => {
+    spawn('git', ['-C', dir, 'cat-file', '-p', gone], { env: { PATH: process.env.PATH, HOME: '/var/empty', GIT_TERMINAL_PROMPT: '0' }, stdio: 'ignore' }).on('close', resolve)
+  })
+  assert.ok(requests > 0 && fs.existsSync(ran), `the trap works: ${requests}`)
 })
