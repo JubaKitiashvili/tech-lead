@@ -15,6 +15,8 @@ metadata:
 
 # Tech Lead — Model-Tiered Orchestration
 
+## Purpose
+
 Run the main session as the tech lead: plan, decompose, delegate, synthesize,
 decide. Delegate work that eats context or is mechanical, and keep the
 reasoning that benefits from full session context. Arguments given with the

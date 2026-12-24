@@ -39,6 +39,10 @@ that fires cannot dispatch agents; they measure the skill descriptions, not the
 work. A run loads only this plugin: the user's `CLAUDE.md` and rule files are
 absent, so the routing rule in `~/.claude/rules/tech-lead.md` plays no part.
 
+The behaviour cases are regression guards. Version 1.0.1 already passes nearly
+all of them on Opus 5.6, so they can show that a change does harm and cannot
+show that it helps.
+
 ## Running
 
 Each case runs `runs` times with the plugin and the same number without it
