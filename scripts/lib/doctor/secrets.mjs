@@ -4,80 +4,107 @@
 // line, so no pattern here takes more than linear time. Pure: no file, no process.
 //
 // scanString(text, {now}?) -> [{start, end, kind, certainty: 'certain'|'look'|'skip', why, value,
-//   name}]: in order of start, never overlapping; where two match, the first in list order wins.
-//   why: a valueKind, or 'service', 'other', 'expired', 'local', 'short', 'encrypted'.
-// judgeValue(value, {name?, rule?, now?}?) -> {kind, certainty, why}: how sure we are of one value.
-//   A known format counts wherever it is in the value; kind 'unknown' when nothing speaks for it.
+//   name}]: in order of start, never overlapping; where two match, the first in list order wins,
+//   and a skipped one is only there where nothing else is.
+//   why: a valueKind, or 'service', 'other', 'expired', 'local', 'local-default', 'short', 'encrypted'.
+// envLines(text) -> [{name, value, line}]: an env file, without expansion. The value is the rest of
+//   the line, or what is in the quotes, which may go over several lines. For env files and `env`
+//   maps use this and judgeValue, not scanString, which has to follow the rules of a shell.
+// judgeValue(value, {name?, rule?, now?}?) -> {kind, certainty, why, value}: how sure we are of one
+//   value. A known format counts wherever it is in it; kind 'unknown' when nothing speaks for it.
+//   The value given back is the part that is the secret (of `Bearer x`, x): hash that one.
 // valueKind(v) -> 'empty'|'ref'|'placeholder'|'dev'|'public'|'word'|'real'
 // jwtKind(v, now?) -> 'public'|'service'|'dev'|'expired'|'other': payload only, no signature check
 // pemKind(text) -> 'real'|'encrypted'|'not-a-key'|'none': the worst private key in text
 // joinedKeys(strings) -> [{from, to, value}]: private keys cut into neighbouring strings, from and
 //   to included. A whole key in one string is for scanString.
 // secretName(name) -> boolean: a variable, key or option of this name holds a secret
-// norm(v) -> string; secretHash(key, v) -> 16 hex: the same for every spelling of one value
+// norm(v) -> string; secretHash(key, v) -> 16 hex: the same for every spelling of one value: quotes
+//   around it, escapes of any depth, for a private key also any white space. Only to compare.
 // facts(hit) -> {kind, name, length}: all that is ever shown of a value
 // maskText(text) -> string: known secrets, and what looks like one, as `<secret 40 chars lower+digits>`
 // cleanText(s, max = 200) -> string: one masked line without control or invisible characters
 //
-// now: milliseconds, a Date or an ISO instant; the real clock when absent.
-import { createHmac } from 'node:crypto'
+// now: milliseconds, a Date or an ISO instant; the real clock when absent. scanString and judgeValue
+// also take localDefaults, SHA-256 of keys that are the same on every machine, for the test.
+import { createHash, createHmac } from 'node:crypto'
 
-// Not in the middle of a word. The n of an escaped newline and the end of a %3D are no word.
-const FREE = '(?:(?<![A-Za-z0-9])|(?<=\\\\[nrt])|(?<=%[0-9A-Fa-f]{2}))'
+// What may stand in front of a key: no word. Escapes of a line, a quote or a sign (\n, \u0022, %3D)
+// and colour codes end in letters and digits, and are no word either.
+const ESCAPE = '\\\\[nrt]|\\\\u[0-9A-Fa-f]{4}|%[0-9A-Fa-f]{2}|\\[[0-9;]{0,20}m'
+const FREE = `(?:^|[^A-Za-z0-9]|${ESCAPE})`
 // The same for short beginnings that are also parts of snake_case and kebab-case names.
-const ALONE = '(?:(?<![A-Za-z0-9_-])|(?<=\\\\[nrt])|(?<=%[0-9A-Fa-f]{2}))'
+const ALONE = `(?:^|[^A-Za-z0-9_-]|${ESCAPE})`
+// [kind, prefix, the rest, what is in front]. Only the rest tells a sample from a real key.
 const CERTAIN = [
-  ['anthropic-key', FREE + 'sk-ant-[\\w-]{20,}'],
-  ['openrouter-key', FREE + 'sk-or-v1-[0-9a-f]{64}'],
-  ['openai-key', `${FREE}sk-(?:(?:proj|svcacct|admin)-[\\w-]{40,}|[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20,})`],
-  ['github-token', `${FREE}(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_\\w{60,})`],
-  ['gitlab-token', FREE + 'gl(?:pat|dt|rt|rtr|cbt|ptt|ft|imt|agent|soat|oas|ffct)-[\\w-]{20,}(?:\\.[\\w-]+){0,2}'],
-  ['slack-token', `${FREE}(?:xox[a-z](?:\\.xox[a-z])?-[A-Za-z0-9-]{20,}|xapp-\\d-[A-Za-z0-9-]{20,})`],
-  ['slack-webhook', 'https://hooks\\.slack\\.com/(?:services|workflows|triggers)/[\\w/]{30,}'],
-  ['stripe-live', FREE + '[sr]k_live_[A-Za-z0-9]{16,}'],
-  ['webhook-secret', FREE + 'whsec_[A-Za-z0-9+/=]{24,}'],
-  ['supabase-token', `${FREE}(?:sbp_(?:oauth_)?[0-9a-f]{40,}|sb_secret_[\\w-]{20,})`],
-  ['npm-token', FREE + 'npm_[A-Za-z0-9]{36,}'],
-  ['vercel-token', FREE + 'vc[pkciar]_[A-Za-z0-9]{24,}'],
-  ['huggingface-token', ALONE + 'hf_[A-Za-z0-9]{34,}'],
-  ['replicate-token', ALONE + 'r8_[A-Za-z0-9]{37,}'],
-  ['groq-key', FREE + 'gsk_[A-Za-z0-9]{40,}'],
-  ['xai-key', FREE + 'xai-[A-Za-z0-9]{70,}'],
-  ['perplexity-key', FREE + 'pplx-[A-Za-z0-9]{40,}'],
-  ['resend-key', ALONE + 're_[A-Za-z0-9]{8}_[A-Za-z0-9]{20,}'],
-  ['sendgrid-key', ALONE + 'SG\\.[\\w-]{20,24}\\.[\\w-]{39,50}'],
-  ['firecrawl-key', ALONE + 'fc-[0-9a-f]{32,}'],
-  ['notion-token', FREE + 'ntn_[A-Za-z0-9]{40,}'],
-  ['linear-token', FREE + 'lin_(?:api|oauth)_[A-Za-z0-9]{32,}'],
-  ['digitalocean-token', FREE + 'do[opr]_v1_[0-9a-f]{64,}'],
-  ['cloudflare-token', FREE + 'cf(?:ut|at|k)_[A-Za-z0-9]{40,}'],
-  ['fly-token', FREE + 'FlyV1 fm\\d_[\\w+/=,-]{40,}'],
-  ['doppler-token', ALONE + 'dp\\.(?:pt|st|ct|sa|scim|audit)\\.[\\w.-]{40,}'],
-  ['neon-key', FREE + 'napi_[a-z0-9]{40,}'],
-  ['shopify-token', FREE + 'shp[a-z]{2}_[a-fA-F0-9]{32,}'],
-  ['apify-token', FREE + 'apify_api_[A-Za-z0-9]{30,}'],
-  ['sentry-token', FREE + 'sntry[su]_[\\w+/=-]{40,}'],
-  ['posthog-key', FREE + 'phx_[A-Za-z0-9]{40,}'],
-  ['tavily-key', FREE + 'tvly-[\\w-]{20,}'],
-  ['telegram-bot-token', '(?<!\\d)\\d{8,10}:AA[\\w-]{33}(?![\\w-])'],
+  ['anthropic-key', 'sk-ant-[a-z]{2,8}\\d\\d-', '[\\w-]{80,}'],
+  ['openrouter-key', 'sk-or-v1-', '[0-9a-f]{64}'],
+  ['openai-key', 'sk-(?:proj|svcacct|admin)-', '[\\w-]{40,}'],
+  ['openai-key', 'sk-', '[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20,}'],
+  ['github-token', 'ghs_', '\\d{1,20}_eyJ[\\w-]{10,1500}\\.[\\w-]{10,1500}\\.[\\w-]{10,1500}'], // since 2026: app id and JWT
+  ['github-token', 'gh[pousr]_', '[A-Za-z0-9]{36,}'],
+  ['github-token', 'github_pat_', '\\w{60,}'],
+  ['gitlab-token', 'gl(?:pat|dt|rt|rtr|cbt|ptt|ft|imt|agent|soat|oas|ffct)-', '[\\w-]{20,}(?:\\.[0-9a-z]{2}\\.?[0-9a-z]{7,9})?'],
+  ['slack-token', 'xox[a-ce-z](?:\\.xox[a-z])?-', '[A-Za-z0-9-]{20,}'],
+  ['slack-token', 'xoxd-', '(?:%[0-9A-Fa-f]{2}|[\\w+/=.~-]){40,}'],
+  ['slack-token', 'xapp-\\d-', '[A-Za-z0-9]{8,}-\\d{8,}-[A-Za-z0-9]{40,}'],
+  ['slack-webhook', 'https://hooks\\.slack\\.com/(?:services|workflows|triggers)/', '[\\w/]{30,}'],
+  ['stripe-live', '[sr]k_live_', '[A-Za-z0-9]{16,}'],
+  ['webhook-secret', 'whsec_', '[A-Za-z0-9+/=]{24,}'],
+  ['supabase-token', 'sbp_(?:oauth_)?', '[0-9a-f]{40,}'],
+  ['supabase-token', 'sb_secret_', '[\\w-]{20,}'],
+  ['npm-token', 'npm_', '[A-Za-z0-9]{36,}'],
+  ['vercel-token', 'vc[pkciar]_', '[A-Za-z0-9]{24,}'],
+  ['huggingface-token', 'hf_', '[A-Za-z0-9]{34,}', ALONE],
+  ['replicate-token', 'r8_', '[A-Za-z0-9]{37,}', ALONE],
+  ['groq-key', 'gsk_', '[A-Za-z0-9]{40,}'],
+  ['xai-key', 'xai-', '[A-Za-z0-9]{70,}'],
+  ['perplexity-key', 'pplx-', '[A-Za-z0-9]{40,}'],
+  ['resend-key', 're_', '[A-Za-z0-9]{8}_[A-Za-z0-9]{20,}', ALONE],
+  ['sendgrid-key', 'SG\\.', '[\\w-]{20,24}\\.[\\w-]{39,50}', ALONE],
+  ['firecrawl-key', 'fc-', '[0-9a-f]{32,}', ALONE],
+  ['notion-token', 'ntn_', '[A-Za-z0-9]{40,}'],
+  ['linear-token', 'lin_(?:api|oauth)_', '[A-Za-z0-9]{32,}'],
+  ['digitalocean-token', 'do[opr]_v1_', '[0-9a-f]{64,}'],
+  ['cloudflare-token', 'cf(?:ut|at|k)_', '[A-Za-z0-9]{40,}'],
+  ['fly-token', 'FlyV1 fm\\d[a-z]?_', '[\\w+/=-]{40,}(?:,fm\\d[a-z]?_[\\w+/=-]{40,})*'],
+  ['fly-token', 'fm\\d[a-z]?_', '[\\w+/=-]{100,}(?:,fm\\d[a-z]?_[\\w+/=-]{40,})*'],
+  ['doppler-token', 'dp\\.(?:pt|st|ct|sa|scim|audit)\\.(?:[\\w-]{1,40}\\.)?', '[A-Za-z0-9]{40,}', ALONE], // the middle is a config, also `test`
+  ['neon-key', 'napi_', '[a-z0-9]{40,}'],
+  ['shopify-token', 'shp[a-z]{2}_', '[a-fA-F0-9]{32,}'],
+  ['apify-token', 'apify_api_', '[A-Za-z0-9]{30,}'],
+  ['sentry-token', 'sntry[su]_', '[\\w+/=-]{40,}'],
+  ['posthog-key', 'phx_', '[A-Za-z0-9]{40,}'],
+  ['tavily-key', 'tvly-(?:dev-|prod-)?', '[\\w-]{20,}'],
+  ['telegram-bot-token', '', '\\d{8,10}:AA[\\w-]{33}(?![\\w-])', `(?:^|\\D|${ESCAPE})`],
 ]
 const LOOK = [
-  ['google-key', `${FREE}(?:AIza[\\w-]{35,}|GOCSPX-[\\w-]{28,})`],
-  ['aws-key-id', FREE + '(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}(?![A-Za-z0-9])'],
-  ['stripe-test-key', FREE + '[sr]k_test_[A-Za-z0-9]{16,}'],
+  ['google-key', '(?:AIza|GOCSPX-)', '[\\w-]{28,}'],
+  ['aws-key-id', '(?:AKIA|ASIA|ABIA|ACCA)', '[A-Z0-9]{16}(?![A-Za-z0-9])'],
+  ['stripe-test-key', '[sr]k_test_', '[A-Za-z0-9]{16,}'],
 ]
-const JWT = ALONE + 'eyJ[\\w-]{8,}\\.eyJ[\\w-]{8,}\\.[\\w-]{10,}'
-const FORMATS = [...CERTAIN.map(([kind, re]) => [kind, 'certain', new RegExp(re, 'g')]), ['jwt', '', new RegExp(JWT, 'g')],
-  ...LOOK.map(([kind, re]) => [kind, 'look', new RegExp(re, 'g')])]
-const KNOWN = new RegExp(`^(?:${[...CERTAIN, ...LOOK].map(([, re]) => re).join('|')}|${JWT})$`)
-// Inside a known format, whose random part may hold any short word, only a clear sign of a sample.
-const FAKE = /x{6,}|\*{3,}|\.{3}|(.)\1{7,}|example|placeholder|redacted|your[-_]|[-_]here\b|abcdefgh|12345678|deadbeef/i
-const isSample = v => FAKE.test(v) || (!/\d/.test(v) && (!/[a-z]/.test(v) || !/[A-Z]/.test(v)))
+// The prefix comes first in the pattern and is looked back at, because that is several times faster.
+const FORMATS = [...CERTAIN.map(row => ['certain', ...row]), ['', 'jwt', 'eyJ', '[\\w-]{8,}\\.eyJ[\\w-]{8,}\\.[\\w-]{10,}', ALONE], ...LOOK.map(row => ['look', ...row])]
+  .map(([certainty, kind, prefix, rest, front = FREE]) => ({
+    kind, certainty, re: new RegExp(`${prefix}(?<=${front}${prefix})${rest}`, 'g'), whole: new RegExp(`^${prefix}${rest}$`), prefix: new RegExp(`^${prefix}`),
+  }))
+const formatOf = v => FORMATS.find(f => f.whole.test(v))
+// In random text any short word can appear, so only clear signs of a sample count.
+const FAKE = /x{6,}|\*{3,}|\.{3}|example|placeholder|redacted|abcdefgh|12345678|deadbeef|(?:^|[-_.])(?:fake|tests?|testing|dummy|samples?|mock|demo|invalid|your|secret|token)(?=[-_.]|\d{0,3}$)/i
+// Fly tokens are packed data, whose zero bytes are runs of A; key ids of AWS are upper case and
+// have no digit in one of thirty.
+const isSample = (kind, rest) => FAKE.test(rest) || (kind !== 'fly-token' && /(.)\1{7,}/.test(rest))
+  || (kind !== 'aws-key-id' && !/\d/.test(rest) && (!/[a-z]/.test(rest) || !/[A-Z]/.test(rest)))
+const isSampleOf = (format, v) => format.kind !== 'jwt' && isSample(format.kind, v.replace(format.prefix, ''))
+// The default secret key of the Supabase CLI, the same on every machine and printed in its manual.
+const LOCAL_DEFAULTS = ['c85debb55f2f204d868cc1552c42faa143b4c675f61363ab040dd50b5b5304cd']
 
 const QUOTE = '\\\\{0,4}["\'`]?' // a quote of any escape level, or none
 const AWS_NAME = /^aws_?secret_?access_?key$/i, AWS_VALUE = /^(?![0-9a-f]{40}$)[A-Za-z0-9/+]{40}$/
 const AWS = new RegExp(`(aws_?secret_?access_?key)${QUOTE}[ \\t]{0,8}(?:=>|[:=]|[ \\t])[ \\t]{0,8}${QUOTE}([A-Za-z0-9/+]{40})(?![A-Za-z0-9/+=])`, 'gi')
-const ASSIGN = new RegExp(`(?<![\\w.$-])([\\w.$-]{1,100})${QUOTE}\\]?[ \\t]{0,8}(=>|:=|={1,3}|:)[ \\t]{0,8}`, 'g')
+const TYPE = '(?:readonly )?(?:string|str|String|bytes|any|&(?:\'static )?str|Optional\\[str\\])(?:[ \\t]{0,4}\\|[ \\t]{0,4}(?:null|undefined|None))?'
+// name, a type (`: string`, Go's ` string`), the sign, the letter of `b"..."`.
+const ASSIGN = new RegExp(`(?<![\\w.$-])([\\w.$-]{1,100})${QUOTE}\\]?(?:(?:[ \\t]{1,4}|[ \\t]{0,4}\\??:[ \\t]{0,4})${TYPE}(?=[ \\t]{0,4}=(?![=>])))?[ \\t]{0,8}(=>|:=|={1,3}|:)[ \\t]{0,8}(?:[brfuBRFUL@$]{1,2}(?=["'\`]))?`, 'g')
 const FLAG = /(?<![\w-])--?([a-z][\w-]{0,99})[ \t]{1,8}(?![-\s])/gi
 const SCHEME = new RegExp(`${QUOTE}(?:bearer|basic|token|bot|digest)[ \\t]{1,8}`, 'iy')
 const BEARER = /\bbearer[ \t]{1,8}([\w.~+/=-]{20,})/gi
@@ -87,7 +114,8 @@ const HEADER = /^(?:(?:proxy-)?authorization|(?:x|private|api)-[\w-]*(?:key|toke
 // Where the place says "password", so that a plain word is one too.
 const PLACES = new Set(['password-in-url', 'basic-auth', 'sshpass', 'curl-auth-user'])
 const LOCAL = /^(?:localhost|127\.[\d.]+|0\.0\.0\.0|\[::1\]|host\.docker\.internal|postgres|postgresql|db|database|redis|mysql|mongo|rabbitmq|minio|[\w.-]+\.(?:local|localhost|test|example)|(?:[\w-]+\.)*example\.(?:com|org|net))$/i
-const LOCAL_CURL = /(?<![\w.-])(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|host\.docker\.internal)(?![\w.-])/
+// Only the whole host counts: `localhost.evil.dev`, `localhost$X` and `localhost%2e` are none.
+const isLocalHost = address => LOCAL.test(address.match(/^(?:\[[^\]]*\]|[\w.-]+)(?![\w.%$\\{@~+-])/)?.[0] ?? '')
 
 const entropy = v => {
   const seen = {}
@@ -97,13 +125,25 @@ const entropy = v => {
 
 // ---- values
 
-export function norm(v) {
-  let out = String(v).replace(/(?<!\\)\\+r/g, '').replace(/(?<!\\)\\+n/g, '\n').replaceAll('\r', '').trim()
-  for (let i = 0; i < 3; i++) {
-    const quote = out.match(/^\\{0,4}["'`]/)?.[0]
-    if (!quote || out.length < 2 * quote.length || !out.endsWith(quote)) break
-    out = out.slice(quote.length, -quote.length).trim()
+// Of what is escaped once, twice or not at all, one form: a quote or slash without a backslash,
+// everything else, also a line break, with one.
+const levelled = s => s.replace(/(?<!\\)\\+u00([2-7][0-9A-Fa-f])/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+  .replace(/(?<!\\)\\+(["'`/])/g, '$1').replace(/(?<!\\)\\+/g, '\\').replace(/\r?\n/g, '\\n').replaceAll('\r', '\\r').replaceAll('\t', '\\t')
+
+// Without white space around, and without escaped line breaks at the end.
+function trimmed(s) {
+  let end = s.length
+  while (end > 0) {
+    if (/\s/.test(s[end - 1])) end--
+    else if (s[end - 2] === '\\' && (s[end - 1] === 'n' || s[end - 1] === 'r')) end -= 2
+    else break
   }
+  return s.slice(0, end).trimStart()
+}
+
+export function norm(v) {
+  let out = trimmed(levelled(compactKeys(String(v))))
+  for (let i = 0; i < 3 && out.length > 1 && /^["'`]/.test(out) && out.endsWith(out[0]); i++) out = trimmed(out.slice(1, -1))
   return out
 }
 
@@ -111,10 +151,15 @@ export const secretHash = (key, v) =>
   createHmac('sha256', key).update('tl-doctor-secret-v1\0').update(norm(v)).digest('hex').slice(0, 16)
 
 const PUBLIC = /^(?:pk_(?:live|test)_|sb_publishable_|pk\.eyJ|phc_|G-[A-Z0-9]{6,}$|UA-\d|GTM-|ca-pub-|appl_|goog_|ssh-(?:rsa|ed25519) |ecdsa-sha2|-----BEGIN (?:[A-Z]+ )?(?:PUBLIC KEY|CERTIFICATE))/
-const REF = /^(?:\$\{|\$\(|\$(?:[A-Z_][A-Z0-9_]*|[A-Za-z_]+|\d)$|\$env:|`|%[A-Z_]+%$|\{\{|<%|(?:op|vault|sm|bws|doppler|secret|keychain):\/\/|vault:|arn:aws:|env[.:(]|file:|encrypted:|ENC\[|https?:\/\/|!(?:Ref|Sub|GetAtt|vault|secret|env)\b)|\b(?:process\.env|import\.meta\.env|Deno\.env|os\.environ|getenv)\b/i
-const EMBEDDED = /\$\{[^{}]{0,200}\}|\$\([^()]{0,200}\)|\{\{[^{}]{0,200}\}\}|(?<![A-Za-z0-9])\$[A-Z_][A-Z0-9_]{2,}/g
+// Surely a reference, and what is one only when it reads like a name or an address.
+const REF = /^(?:\$\d$|%[A-Z_]+%$|<%.*%>$|(?:op|vault|sm|bws|doppler|secret|keychain):\/\/|arn:aws[\w-]*:|encrypted:|ENC\[.*\]$|!(?:Ref|Sub|GetAtt|vault|secret|env)\b)|(?:^|[!(+ ])(?:process\.env|import\.meta\.env|Deno\.env|os\.environ|(?:os\.|System\.)?getenv)\b/i
+const REF_IF_READABLE = /^(?:\$[A-Z_][A-Z0-9_]*$|\$env:\w+$|(?:env[.:(]|file:|vault:|[a-z][a-z0-9+.-]*:\/\/)|@(?=[^/.]*[/.])[\w./@~-]+$|(?:~|\.{1,2})(?:\/[\w.@-]+)+\/?$|(?:\/[\w.@-]+){2,}\/?$)/
+// ${NAME}, ${NAME:-default}, $(command), {{ name }}, and $NAME beside something else. The default stays.
+const EMBEDDED = /\$?\{\{[^{}]{0,200}\}\}|\$\{[A-Za-z_][\w.]{0,100}:?[-=]([^{}]{0,200})\}|\$\{[!#]?\w[^{}]{0,200}\}|\$\([\w/.~"'][^()]{0,200}\)|(?<![A-Za-z0-9])\$[A-Z_][A-Z0-9_]{2,100}(?![A-Za-z0-9_])/g
 const PLACEHOLDER = /^(?:\*+|\.+|-+|_+|#+|0+|<[^<>]*>|\[[^[\]]*\]|\{[^{}]*\}|n\/?a|none|null|nil|undefined|true|false|yes|no|tbd|fixme|empty|unset|hidden|masked)$|(?:^|[^a-z])(?:your|example|placeholder|dummy|change[-_ ]?(?:me|this|it)|replace[-_ ]?(?:me|this|with)|(?:insert|put|fill)[-_ ](?:your|the|here|a)|redacted|goes[-_ ]here|not[-_ ]?a[-_ ]?real|fake|sample|todo|ci[-_](?:only|dummy|test)|build[-_]?time)(?![a-z])|x{4,}|\*{3,}|\.{3}|…|0123456789|1234567890|abcdefgh|deadbeef|^(.)\1+$/i
 const DEV = /^(?:(?:my|dev|test|local|db|app|user|admin|postgres)[-_]?)?(?:postgres(?:ql)?|p[a@]ss(?:w[o0]?r?d)?|pwd|root|admin|administrator|test|testing|secret|token|key|user|username|mysql|redis|guest|minio(?:admin)?|supabase|prisma|dev|development|local|docker|app|demo|letmein|qwerty|1234)[\W_]*\d{0,6}[\W_]*$/i
+// Signs that no name, path or address has.
+const SIGNS = /[#$%^*+<>~|\\;,{}]/
 const mixes = v => /\d/.test(v) && /[A-Za-z]/.test(v)
 
 // A piece of a name that a person wrote: a word, camelCase, one short number in or beside it, a
@@ -127,19 +172,21 @@ const isReadable = run => run.split(/[^A-Za-z0-9]+/).every(piece =>
 export function valueKind(value) {
   const v = norm(value)
   if (v === '') return 'empty'
-  if (KNOWN.test(v)) return isSample(v) ? 'placeholder' : 'real'
+  const format = formatOf(v)
+  if (format) return isSampleOf(format, v) ? 'placeholder' : 'real'
   if (PUBLIC.test(v)) return 'public'
+  if (REF.test(v) || (REF_IF_READABLE.test(v) && isReadable(v))) return 'ref'
+  if (/^[\w./@-]*\*$/.test(v) && !mixes(v)) return 'ref' // src/*
   // "${PREFIX}abc": what is left without the references decides.
-  const rest = v.replace(EMBEDDED, '')
-  if (rest !== v) return rest.length >= 12 && !/\s/.test(rest) && mixes(rest) && !isReadable(rest) ? 'real' : 'ref'
-  if (REF.test(v) || (/^(?:~|\.{1,2})?\/|^@/.test(v) && isReadable(v))) return 'ref'
+  const rest = v.replace(EMBEDDED, (all, value = '') => (value === '' && /^\$(?:\w|\{[^{])/.test(all) && !isReadable(all) ? all : value))
+  if (rest !== v && (/\s/.test(v) || !(SIGNS.test(rest) || /["'`()]/.test(rest)))) return isReadable(rest) ? 'ref' : mixes(rest) ? 'real' : 'word'
   if (PLACEHOLDER.test(v)) return 'placeholder'
   if (v.length <= 40 && DEV.test(v)) return 'dev'
   if (/\s/.test(v)) return 'word'
   if (v.length < 20 && /^\d+(?:\.\d+)*$/.test(v)) return 'word'
-  if (v.length < 14 && /^[\w-]*\*/.test(v)) return 'ref'
   if (/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/.test(v) && !/\d\d/.test(v)) return 'word'
   const bits = entropy(v.slice(0, 500))
+  if (v.length >= 12 && bits >= 3 && /[A-Za-z]/.test(v) && (SIGNS.test(v) || /[&=]/.test(v))) return 'real'
   if (bits < 2.3 || (!mixes(v) && (v.length < 20 || bits < 3.8 || isReadable(v)))) return 'word'
   return 'real'
 }
@@ -167,15 +214,39 @@ function isDer(bytes) {
   return bytes[0] === 0x30 && at <= 6 && bytes[at] === 2 && bytes[at + 1] === 1 && bytes[at + 2] <= 1
 }
 
+// The byte that says how a secret OpenPGP key is locked: 0 is not at all. It comes after the public
+// numbers, whose lengths depend on the algorithm. What cannot be read counts as locked.
+function pgpKind(bytes) {
+  const mpi = at => at + 2 + Math.ceil(bytes.readUInt16BE(at) / 8), counted = at => at + 1 + bytes[at]
+  try {
+    const isNew = (bytes[0] & 0x40) !== 0, size = bytes[1]
+    if ((isNew ? bytes[0] & 0x3f : bytes[0] >> 2 & 0xf) !== 5) return 'encrypted'
+    let at = isNew ? (size < 192 ? 2 : size < 224 ? 3 : 6) : [2, 3, 5][bytes[0] & 3]
+    const version = bytes[at]
+    if (!(version >= 3 && version <= 6)) return 'encrypted'
+    at += version === 3 ? 7 : 5
+    const algo = bytes[at++], fixed = { 25: 32, 26: 56, 27: 32, 28: 57 }[algo], numbers = { 1: 2, 2: 2, 3: 2, 16: 3, 17: 4, 20: 3 }[algo]
+    if (version > 4) at += 4 + bytes.readUInt32BE(at)
+    else if (fixed) at += fixed
+    else if (numbers) for (let i = 0; i < numbers; i++) at = mpi(at)
+    else if (algo === 19 || algo === 22) at = mpi(counted(at))
+    else if (algo === 18) at = counted(mpi(counted(at)))
+    else return 'encrypted'
+    return bytes[at] === 0 ? 'real' : 'encrypted'
+  } catch { return 'encrypted' }
+}
+
+const LOCKED = 'Proc-Type: 4,ENCRYPTED'
+// The key in it without headers, comment signs, quotes, `" + "` and white space.
+const bodyOf = text => text.replace(/(?<!\\)\\+[nrt]/g, '\n').replace(/^[ \t]*[#>*]/gm, '').replace(/^[ \t]*[\w-]{1,40}: .*$/gm, '')
+  .replace(/["'`][\s,;+\\]*["'`]/g, '').replace(/["'`,;\s]+/g, '')
+
 function bodyKind(label, block, text) {
-  if (label.includes('ENCRYPTED') || text.includes('Proc-Type: 4,ENCRYPTED')) return 'encrypted'
-  const body = text.replace(/(?<!\\)\\+[nrt]/g, '\n').replace(/^[\w-]{1,40}: .*$/gm, '').replace(/^[ \t]*[#>*]/gm, '')
-    .replace(/["'`][\s,;+\\]*["'`]/g, '').replace(/["'`,;\s]+/g, '')
-  const lead = body.match(/^[A-Za-z0-9+/=]*/)[0]
+  if (label.includes('ENCRYPTED') || text.includes(LOCKED)) return 'encrypted'
+  const body = bodyOf(text), lead = body.match(/^[A-Za-z0-9+/=]*/)[0]
   if (lead.length < 64 || lead.length < body.length * 0.95 || /([A-Za-z0-9+/])\1{23}/.test(lead)) return 'not-a-key'
-  const bytes = Buffer.from(lead.slice(0, 88), 'base64')
-  if (block) return /^[lx]/.test(lead) ? 'real' : 'not-a-key' // the packet of an OpenPGP secret key
-  const magic = 'openssh-key-v1\0'
+  if (block) return /^[lx]/.test(lead) ? pgpKind(Buffer.from(lead.slice(0, 16384), 'base64')) : 'not-a-key'
+  const bytes = Buffer.from(lead.slice(0, 88), 'base64'), magic = 'openssh-key-v1\0'
   if (bytes.toString('latin1', 0, magic.length) === magic) {
     const start = magic.length + 4
     return bytes.toString('latin1', start, start + bytes.readUInt32BE(magic.length)) === 'none' ? 'real' : 'encrypted'
@@ -185,18 +256,30 @@ function bodyKind(label, block, text) {
 
 // Every BEGIN with its own END, or, when that is no key, with the key lines right after it.
 function* pemBlocks(text) {
-  const markers = [...text.matchAll(MARKER)]
+  const markers = text.includes('PRIVATE KEY') ? [...text.matchAll(MARKER)] : []
   for (const [i, m] of markers.entries()) {
     if (m[1] !== 'BEGIN') continue
     const next = markers[i + 1], start = m.index, bodyAt = start + m[0].length
     if (next?.[1] === 'END') {
       const kind = bodyKind(m[2], m[3], text.slice(bodyAt, next.index))
-      if (kind !== 'not-a-key') { yield { start, end: next.index + next[0].length, kind }; continue }
+      if (kind !== 'not-a-key') { yield { start, end: next.index + next[0].length, kind, bodyAt, bodyEnd: next.index }; continue }
     }
     CUT_OFF.lastIndex = bodyAt
     const end = CUT_OFF.test(text) ? CUT_OFF.lastIndex : bodyAt
-    yield { start, end, kind: end > bodyAt ? bodyKind(m[2], m[3], text.slice(bodyAt, end)) : 'not-a-key' }
+    yield { start, end, kind: end > bodyAt ? bodyKind(m[2], m[3], text.slice(bodyAt, end)) : 'not-a-key', bodyAt, bodyEnd: end }
   }
+}
+
+// Each private key in one line, however it was wrapped, indented or quoted.
+function compactKeys(text) {
+  let out = '', at = 0
+  for (const { start, end, kind, bodyAt, bodyEnd } of pemBlocks(text)) {
+    if (kind === 'not-a-key') continue
+    const body = text.slice(bodyAt, bodyEnd)
+    out += text.slice(at, bodyAt) + (body.includes(LOCKED) ? LOCKED + '\n' : '') + bodyOf(body) + text.slice(bodyEnd, end)
+    at = end
+  }
+  return at === 0 ? text : out + text.slice(at)
 }
 
 export function pemKind(text) {
@@ -256,12 +339,14 @@ const nameBefore = (text, at) => {
   return m ? m[1] ?? m[2] : ''
 }
 
-// The value that starts at pos: up to its own closing quote, else up to a space or delimiter.
-// JSON in JSON escapes quotes, so a quote closes only when it has no more backslashes than the first.
+// The value that starts at pos: up to its own closing quote, else up to a space or delimiter. next:
+// what comes after it. JSON in JSON escapes quotes, so a quote closes only when it has no more
+// backslashes than the first.
+const OPEN = /\\{0,4}(["'`])/y
+const PLAIN = /(?:\$\{\{[^{}\n]{0,200}\}\}|\$\{[^{}\s]{0,200}\}|\$\([^()\n]{0,200}\)|[^\s"'`\\&;|,)(<>{}])*/y
+const matchAt = (re, text, pos) => { re.lastIndex = pos; return re.exec(text) }
 function valueAt(text, pos) {
-  const open = /\\{0,4}(["'`])/y
-  open.lastIndex = pos
-  const m = open.exec(text)
+  const m = matchAt(OPEN, text, pos)
   if (m) {
     const start = pos + m[0].length, level = m[0].length - 1
     for (let i = text.indexOf(m[1], start); i !== -1; i = text.indexOf(m[1], i + 1)) {
@@ -269,150 +354,287 @@ function valueAt(text, pos) {
       while (end > start && text[end - 1] === '\\') end--
       if (i - end > level) continue
       if (text.slice(start, end).includes('\n')) break
-      return { start, end, quoted: true }
+      return { start, end, next: i + 1, quoted: true }
     }
     pos = start
   }
-  const plain = /[^\s"'`\\&;|,)(<>{}]*/y
-  plain.lastIndex = pos
-  const value = plain.exec(text)[0]
-  return { start: pos, end: pos + value.length - (value.endsWith(':*') ? 2 : 0), quoted: false }
+  const value = matchAt(PLAIN, text, pos)[0], end = pos + value.length - (value.endsWith(':*') ? 2 : 0)
+  return { start: pos, end, next: end, quoted: false }
 }
 
-// A value for which only its name or its place speaks: [certainty, why].
-function judgePlain(v, isPlace) {
-  const why = valueKind(v)
-  if (why !== 'real' && !(isPlace && why === 'word')) return ['skip', why]
-  return norm(v).length < (isPlace ? 4 : 8) ? ['skip', 'short'] : ['look', why]
+// The value of an env file that starts at pos, in the line that ends at lineEnd.
+function envValueAt(text, pos, lineEnd) {
+  const start = pos + matchAt(/[ \t]*/y, text, pos)[0].length, quote = text[start]
+  if (start < lineEnd && /["'`]/.test(quote)) {
+    let end = text.indexOf(quote, start + 1)
+    for (; quote === '"' && end !== -1; end = text.indexOf(quote, end + 1)) {
+      let slashes = 0
+      while (text[end - 1 - slashes] === '\\') slashes++
+      if (slashes % 2 === 0) break
+    }
+    // With something behind the quote it is a part of the value; with an assignment inside, it is
+    // the quote of another line.
+    if (end !== -1 && matchAt(/[ \t]*(?:(?<=[ \t])#.*)?\r?(?=\n|$)/y, text, end + 1)) {
+      const value = text.slice(start + 1, end)
+      if (!/\n(?:export[ \t]+)?[A-Za-z_]\w*=[^=\s]/.test(value)) return { start: start + 1, end, next: end + 1, quoted: true }
+    }
+  }
+  let value = text.slice(start, lineEnd)
+  const comment = start > pos && value.startsWith('#') ? 0 : value.search(/[ \t]#/)
+  if (comment !== -1) value = value.slice(0, comment)
+  return { start, end: start + value.trimEnd().length, next: lineEnd, quoted: false }
 }
 
-function* knownFormats(text, now) {
+export function envLines(text) {
+  const found = []
+  for (let at = text.startsWith('\ufeff') ? 1 : 0, line = 1; at < text.length; line++) {
+    const eol = text.indexOf('\n', at), lineEnd = eol === -1 ? text.length : eol
+    const m = matchAt(/[ \t]*(?:export[ \t]+)?([A-Za-z_][\w.-]*)[ \t]*=/y, text, at)
+    let next = lineEnd
+    if (m) {
+      const value = envValueAt(text, at + m[0].length, lineEnd)
+      found.push({ name: m[1], value: text.slice(value.start, value.end), line })
+      for (; next < value.next; next = text.indexOf('\n', next + 1), next = next === -1 ? text.length : next) line++
+    }
+    at = next + 1
+  }
+  return found
+}
+
+// What a header or an env value puts in front of the secret.
+const withoutScheme = v => v.replace(/^(?:bearer|basic|token|bot|digest)[ \t]+/i, '')
+
+// A value for which only its name or its place speaks: [certainty, why]. What is known to be
+// harmless in it (an anonymous JWT, an address of this machine) is taken out first.
+function judgePlain(value, isPlace, options) {
+  const v = withoutScheme(norm(value))
+  let rest = v, known
+  if (v.length >= 16) {
+    let at = 0
+    rest = ''
+    for (const hit of [...knownFormats(v, options)].filter(h => h.certainty === 'skip').sort((a, b) => a.start - b.start)) {
+      known = hit.why
+      if (hit.start < at) continue
+      rest += v.slice(at, hit.start)
+      at = hit.end
+    }
+    rest += v.slice(at)
+  }
+  const why = valueKind(rest)
+  if (why !== 'real' && !(isPlace && why === 'word')) return ['skip', known ?? why]
+  return rest.length < (isPlace ? 4 : 8) ? ['skip', 'short'] : ['look', why]
+}
+
+function* knownFormats(text, { now, localDefaults = LOCAL_DEFAULTS } = {}) {
   const hit = (start, value, kind, certainty, why, at = start) => ({ start, end: start + value.length, kind, certainty, why, value, at })
   for (const block of pemBlocks(text)) {
     if (block.kind === 'not-a-key') continue
     yield hit(block.start, text.slice(block.start, block.end), 'private-key', block.kind === 'real' ? 'certain' : 'skip', block.kind)
   }
   for (const m of text.matchAll(AWS)) {
-    if (AWS_VALUE.test(m[2])) yield { ...hit(m.index + m[0].length - 40, m[2], 'aws-secret-key', ...(isSample(m[2]) ? ['skip', 'placeholder'] : ['certain', 'real'])), name: m[1] }
+    if (AWS_VALUE.test(m[2])) yield { ...hit(m.index + m[0].length - 40, m[2], 'aws-secret-key', ...(isSample('aws-secret-key', m[2]) ? ['skip', 'placeholder'] : ['certain', 'real'])), name: m[1] }
   }
-  for (const [kind, certainty, re] of FORMATS) for (const m of text.matchAll(re)) {
-    if (kind !== 'jwt') { yield hit(m.index, m[0], kind, ...(isSample(m[0]) ? ['skip', 'placeholder'] : [certainty, 'real'])); continue }
-    const why = jwtKind(m[0], now)
-    if (why === 'service') yield hit(m.index, m[0], 'jwt-service-role', 'certain', why)
-    else yield hit(m.index, m[0], 'jwt', why === 'other' ? 'look' : 'skip', why)
+  for (const format of FORMATS) for (const m of text.matchAll(format.re)) {
+    const { kind, certainty } = format
+    if (kind === 'jwt') {
+      const why = jwtKind(m[0], now)
+      if (why === 'service') yield hit(m.index, m[0], 'jwt-service-role', 'certain', why)
+      else yield hit(m.index, m[0], 'jwt', why === 'other' ? 'look' : 'skip', why)
+    } else if (isSampleOf(format, m[0])) yield hit(m.index, m[0], kind, 'skip', 'placeholder')
+    else if (kind === 'supabase-token' && localDefaults.includes(createHash('sha256').update(m[0]).digest('hex'))) yield hit(m.index, m[0], kind, 'skip', 'local-default')
+    else yield hit(m.index, m[0], kind, certainty, 'real')
   }
-  yield* urlPasswords(text)
+  yield* urlPasswords(text, { now, localDefaults })
 }
 
 // scheme://user:password@host. The rest of the address is only looked at, not consumed, and ends
-// before the next ://, so each part of the text is read once. A password may hold @ and /.
-function* urlPasswords(text) {
-  const re = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@"'`<>]{0,128}:(?!\d{1,5}(?:[/?#\s"'`]|$))(?=((?:(?!:\/\/)(?:[^\s"'`]|["'`](?=[\w%])))+))/gi
+// before the next ://, so each part of the text is read once.
+function* urlPasswords(text, options) {
+  const re = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}:\/\/([^\s:/@"'`<>]{0,128}):(?=((?:(?!:\/\/)(?:[^\s"'`]|["'`](?=[\w%])))+))/gi
   for (const m of text.matchAll(re)) {
-    const address = m[1].split(/[?#]/, 1)[0], slash = address.indexOf('/')
-    let at = slash === -1 ? -1 : address.lastIndexOf('@', slash)
-    if (at === -1) at = address.lastIndexOf('@')
+    const [, user, address] = m
+    // host:8080/@x and a.dev:80?x=a@b have a port there, not a password.
+    if (/^\d{1,5}(?:\/|$)/.test(address) || (/^\d{1,5}[?#]/.test(address) && /\.|^localhost$/i.test(user))) continue
+    // As browsers do, the last @ before the path. People also leave # ? / in a password as they are:
+    // then the first @ with a host behind it.
+    const slash = address.search(/[/?#]/)
+    let at = (slash === -1 ? address : address.slice(0, slash)).lastIndexOf('@')
+    if (at === -1) at = address.search(/@(?:\[[^\]\s]{0,60}\]|[\w.-]+)(?![\w.@-])/)
     if (at < 1) continue
-    const value = address.slice(0, at), start = m.index + m[0].length, host = address.slice(at + 1).match(/^(?:\[[^\]]*\]|[^:/,]*)/)[0]
-    const [certainty, why] = LOCAL.test(host) ? ['skip', 'local'] : judgePlain(value, true)
-    yield { start, end: start + at, kind: 'password-in-url', certainty, why, value, at: m.index }
+    const value = address.slice(0, at), start = m.index + m[0].length
+    const hosts = address.slice(at + 1).split(/[/?#]/, 1)[0].split(',').filter(Boolean)
+    const [certainty, why] = hosts.length && hosts.every(isLocalHost) ? ['skip', 'local'] : judgePlain(value, true, options)
+    const maskEnd = start + Math.max(at, address.split('/', 1)[0].lastIndexOf('@'))
+    yield { start, end: start + at, maskEnd, kind: 'password-in-url', certainty, why, value, at: m.index }
   }
+}
+
+// The words of a command, up to its end or to the end of the string it stands in.
+function wordsOf(command, pos) {
+  const words = []
+  for (;;) {
+    pos += matchAt(/(?:\s|\\(?=\r?\n))*/y, command, pos)[0].length
+    if (pos >= command.length) return words
+    if (matchAt(OPEN, command, pos)) {
+      const { start, end, next, quoted } = valueAt(command, pos)
+      if (!quoted) return words
+      words.push({ start, end, quoted, text: command.slice(start, end) })
+      if (next < command.length && !/\s/.test(command[next])) return words
+      pos = next
+      continue
+    }
+    const word = matchAt(/(?:[^\s"'`\\]|\\(?![\s"'`\\]))*/y, command, pos)[0]
+    if (word === '') return words
+    words.push({ start: pos, end: pos + word.length, quoted: false, text: word })
+    pos += word.length
+    // -u"a:b" and --user="a:b" go on; behind anything else a quote closes the string around.
+    if (matchAt(OPEN, command, pos) && !/^-[\w-]*=?$/.test(word)) return words
+  }
+}
+
+const CURL_BARE = '#012346aBfgGiIjJklLMnNOpqRsSvZ', CURL_VALUED = 'AbcCdDeEFhHmoPQrtTUwxXyYz'
+const CURL_LONG_BARE = new Set(`silent show-error location fail fail-with-body verbose insecure compressed include head get globoff ipv4 ipv6
+  no-progress-meter progress-bar no-buffer basic digest anyauth http1.0 http1.1 http2 http3 remote-name create-dirs path-as-is`.split(/\s+/))
+const CURL_LONG_VALUED = new Set(`header request data data-raw data-binary data-urlencode data-ascii json form form-string output user-agent referer
+  cookie cookie-jar max-time connect-timeout retry retry-delay retry-max-time proxy proxy-user cacert cert key write-out upload-file range`.split(/\s+/))
+
+// The logins (`-u`) of a curl command, and whether all it talks to is this machine. With an option
+// that is not known here (one may lead elsewhere) or without an address, that is not clear: false.
+function readCurl(words) {
+  const logins = [], targets = []
+  let isClear = true, wants = ''
+  const take = (what, start, end, text) => { if (what === 'login') logins.push({ start, end }); else if (what === 'target') targets.push(text) }
+  for (const { start, end, quoted, text } of words) {
+    if (wants) { take(wants, start, end, text); wants = ''; continue }
+    if (quoted || !text.startsWith('-') || text === '-') {
+      if (!quoted && /^(?:\d|&)?[<>]/.test(text)) { if (/[<>]$/.test(text)) wants = 'other' } else targets.push(text)
+      continue
+    }
+    let what = '', from = text.length // where a value in the same word starts
+    if (text.startsWith('--')) {
+      const [name] = text.slice(2).split('=', 1)
+      if (name.length + 2 < text.length) from = name.length + 3
+      what = name === 'user' ? 'login' : name === 'url' ? 'target' : CURL_LONG_VALUED.has(name) ? 'other' : ''
+      if (!what && !CURL_LONG_BARE.has(name)) isClear = false
+    } else {
+      let i = 1
+      while (i < text.length && CURL_BARE.includes(text[i])) i++
+      if (i < text.length) {
+        what = text[i] === 'u' ? 'login' : CURL_VALUED.includes(text[i]) ? 'other' : ''
+        if (!what) isClear = false
+        from = i + 1
+      }
+    }
+    if (!what) continue
+    if (from < text.length) take(what, start + from, end, text.slice(from))
+    else wants = what
+  }
+  const hostOf = target => target.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/^[^/?#@]*@/, '')
+  return { logins, isLocal: isClear && targets.length > 0 && targets.every(target => isLocalHost(hostOf(target))) }
 }
 
 // `curl -u user:password`, one command at a time.
-function* curlPasswords(text) {
+function* curlPasswords(text, options) {
   let from = 0
-  for (const end of [...[...text.matchAll(/\n|&&|\||;(?=\s)/g)].map(m => m.index), text.length]) {
-    const command = text.slice(from, end), offset = from
+  for (const end of [...[...text.matchAll(/(?<!\\\r?)\n|&&|\||;(?=\s)/g)].map(m => m.index), text.length]) {
+    const command = text.slice(from, end), offset = from, curl = command.search(/\bcurl\b/)
     from = end
-    if (!/\bcurl\b/.test(command)) continue
-    const isLocal = LOCAL_CURL.test(command)
-    for (const m of command.matchAll(/(?<=[\s"'`])(?:--user[= \t]|-[A-Za-z]{0,8}u)[ \t]{0,8}/g)) {
-      const all = valueAt(command, m.index + m[0].length), login = command.slice(all.start, all.end), colon = login.indexOf(':')
+    if (curl === -1) continue
+    const { logins, isLocal } = readCurl(wordsOf(command, curl + 4))
+    for (const { start, end: wordEnd } of logins) {
+      const isQuoted = /["'`]/.test(command[start - 1]), login = command.slice(start, isQuoted ? wordEnd : Math.min(wordEnd, valueAt(command, start).end))
+      const colon = login.indexOf(':')
       if (colon === -1) continue
       // `-u <key>:` has the secret as the user.
       const [a, z] = colon === login.length - 1 ? [0, colon] : [colon + 1, login.length], value = login.slice(a, z)
-      const [certainty, why] = isLocal ? ['skip', 'local'] : judgePlain(value, a > 0)
-      yield { start: offset + all.start + a, end: offset + all.start + z, kind: 'basic-auth', certainty, why, value, name: '' }
+      const [certainty, why] = isLocal ? ['skip', 'local'] : judgePlain(value, a > 0, options)
+      yield { start: offset + start + a, end: offset + start + z, maskEnd: offset + (a > 0 ? wordEnd : start + z), kind: 'basic-auth', certainty, why, value, name: '' }
     }
   }
 }
 
+// To the end of the unbroken word, past a quote that does not end it.
+const WORD = /(?:[^\s"'`\\]|\\+(?!["'`\\])|\\*["'`](?=[^\s,;:)\]}"'`\\]))*/y
+
 // Every value that a format, a place or a name points at, in list order. They may overlap.
 // maskEnd: how far a careful mask goes; maskOnly: too vague to report, but masked.
-function* find(text, now) {
-  yield* knownFormats(text, now)
+function* find(text, options) {
+  yield* knownFormats(text, options)
   let wordStart = 0, wordEnd = 0 // the unbroken word that was measured last, so that it is measured once
+  const wordFrom = pos => {
+    if (pos < wordStart || pos >= wordEnd) [wordStart, wordEnd] = [pos, pos + matchAt(WORD, text, pos)[0].length]
+    return wordEnd
+  }
   const named = (pos, name, isPlace, kind, maskOnly = false) => {
-    SCHEME.lastIndex = pos
-    if (SCHEME.test(text)) pos = SCHEME.lastIndex
-    const { start, end, quoted } = valueAt(text, pos)
-    let maskEnd = end
-    if (!quoted && !text.startsWith('<secret ', start)) {
-      if (start < wordStart || start >= wordEnd) {
-        const word = /[^\s"'`]*/y
-        word.lastIndex = wordStart = start
-        word.test(text)
-        wordEnd = word.lastIndex
-      }
-      maskEnd = Math.max(end, wordEnd)
-    }
-    const value = text.slice(start, end)
-    const [certainty, why] = /^[$`{]/.test(text.slice(start, start + 1)) && !quoted
-      ? judgePlain(text.slice(start, Math.min(maskEnd, start + 200)), isPlace) : judgePlain(value, isPlace)
-    return { start, end, maskEnd, maskOnly: maskOnly || end === start, kind, certainty, why, value, name }
+    pos = matchAt(SCHEME, text, pos) ? SCHEME.lastIndex : pos
+    const { start, end } = valueAt(text, pos)
+    const maskEnd = text.startsWith('<secret ', end) ? end : Math.max(end, wordFrom(end)), value = text.slice(start, end)
+    if (value !== '') return { start, end, maskEnd, maskOnly, kind, ...judged(value, isPlace), value, name }
+    // Nothing that a shell would take: `(`, `{`. Only worth a mask when it is long.
+    return { start, end, maskEnd: maskEnd - start < 4 ? end : maskEnd, maskOnly: true, kind, ...judged(text.slice(start, maskEnd), isPlace), value, name }
+  }
+  const judged = (value, isPlace) => { const [certainty, why] = judgePlain(value, isPlace, options); return { certainty, why } }
+  // A line that is one `NAME=value` as a whole follows the rules of env files, not of a shell.
+  const envLine = (m, kind) => {
+    const before = text.slice(Math.max(0, m.index - 40), m.index).match(/(?:^|\n)(?:export[ \t]+)?$/), pos = m.index + m[1].length + 1
+    if (!before || (m.index > 40 && !before[0].startsWith('\n')) || text[pos - 1] !== '=' || /\s/.test(text[pos] ?? ' ')) return null
+    if (/[a-z]/.test(m[1]) && /[=>]/.test(text[pos])) return null // code: `token == x`, `token => x`
+    const eol = text.indexOf('\n', pos), { start, end, next } = envValueAt(text, pos, eol === -1 ? text.length : eol), value = text.slice(start, end)
+    if (value === '' || /\s/.test(value) || value.startsWith('<secret ') || (/[a-z]/.test(m[1]) && /[\w.]\(.*\);?$/.test(value))) return null
+    return { start, end, maskEnd: next > end + 1 ? end : next, kind, ...judged(value, false), value, name: m[1] }
   }
   let valueEnd = 0, nested = 0
   for (const m of text.matchAll(ASSIGN)) {
-    const isHeader = HEADER.test(m[1]), pos = m.index + m[0].length
+    const isHeader = HEADER.test(m[1]), pos = m.index + m[0].length, kind = isHeader ? 'auth-header' : 'named-secret'
     if (!isHeader && !secretName(m[1])) continue
     // `secret:password=x` is worth a second look, `token=token=token=...` is not read to its end each time.
     nested = m.index < valueEnd ? nested + 1 : 0
     if (nested > 3) continue
     // `password:reset` is a script or a namespace.
     const isTight = !isHeader && m[0].endsWith(':') && !/[\s"'`\\]/.test(text[pos] ?? ' ')
-    const hit = named(pos, m[1], false, isHeader ? 'auth-header' : 'named-secret', isTight)
+    const hit = envLine(m, kind) ?? named(pos, m[1], false, kind, isTight)
     valueEnd = Math.max(valueEnd, hit.end)
     yield hit
   }
   for (const m of text.matchAll(BEARER)) {
-    const [certainty, why] = judgePlain(m[1], false)
-    yield { start: m.index + m[0].length - m[1].length, end: m.index + m[0].length, kind: 'auth-header', certainty, why, value: m[1], at: m.index }
+    yield { start: m.index + m[0].length - m[1].length, end: m.index + m[0].length, kind: 'auth-header', ...judged(m[1], false), value: m[1], at: m.index }
   }
-  yield* curlPasswords(text)
+  yield* curlPasswords(text, options)
   for (const m of text.matchAll(SSHPASS)) yield named(m.index + m[0].length, '', true, 'sshpass')
   for (const m of text.matchAll(FLAG)) if (secretName(m[1])) yield named(m.index + m[0].length, m[1], false, 'named-secret')
 }
 
-export function scanString(text, { now } = {}) {
-  const taken = new Uint8Array(text.length), hits = []
-  for (const { start, end, maskOnly, kind, certainty, why, value, name, at } of find(text, now)) {
-    if (maskOnly || taken.subarray(start, end).includes(1)) continue
+export function scanString(text, options = {}) {
+  const taken = new Uint8Array(text.length), hits = [], found = [...find(text, options)].filter(hit => !hit.maskOnly)
+  // What is skipped comes last, so that it never stands in front of a real one.
+  for (const isSkip of [false, true]) for (const { start, end, kind, certainty, why, value, name, at } of found) {
+    if ((certainty === 'skip') !== isSkip || taken.subarray(start, end).includes(1)) continue
     taken.fill(1, start, end)
     hits.push({ start, end, kind, certainty, why, value, name: name ?? nameBefore(text, at) })
   }
   return hits.sort((a, b) => a.start - b.start)
 }
 
-export function judgeValue(value, { name = '', rule = '', now } = {}) {
+export function judgeValue(value, { name = '', rule = '', ...options } = {}) {
   const v = norm(value)
-  if (AWS_NAME.test(name) && AWS_VALUE.test(v) && !isSample(v)) return { kind: 'aws-secret-key', certainty: 'certain', why: 'real' }
-  const known = [...knownFormats(v, now)]
-  const best = known.find(h => h.certainty === 'certain') ?? known.find(h => h.certainty === 'look') ?? known[0]
-  if (best) return { kind: best.kind, certainty: best.certainty, why: best.why }
-  const isNamed = secretName(name) || HEADER.test(name)
-  const kind = rule || (isNamed ? 'named-secret' : 'unknown')
-  if (pemKind(v) === 'not-a-key') return { kind, certainty: 'skip', why: 'placeholder' }
-  const [certainty, why] = judgePlain(v, PLACES.has(rule))
-  return { kind, certainty: rule || isNamed ? certainty : 'skip', why }
+  if (AWS_NAME.test(name) && AWS_VALUE.test(v) && !isSample('aws-secret-key', v)) return { kind: 'aws-secret-key', certainty: 'certain', why: 'real', value: v }
+  const known = [...knownFormats(v, options)]
+  const best = known.find(h => h.certainty === 'certain') ?? known.find(h => h.certainty === 'look')
+  if (best) return { kind: best.kind, certainty: best.certainty, why: best.why, value: best.value }
+  const isNamed = secretName(name) || HEADER.test(name), kind = rule || (isNamed ? 'named-secret' : 'unknown')
+  if (pemKind(v) === 'not-a-key') return { kind, certainty: 'skip', why: 'placeholder', value: v }
+  const [certainty, why] = judgePlain(v, PLACES.has(rule), options)
+  if (certainty === 'look' && kind !== 'unknown') return { kind, certainty, why, value: withoutScheme(v) }
+  return { kind: known[0]?.kind ?? kind, certainty: 'skip', why, value: known[0]?.value ?? v }
 }
 
 // ---- showing
 
-// A name could repeat its value (`pw_hunter2x: hunter2x`); then it is not shown.
+// A name could repeat its value (`pw_hunter2x: hunter2x`) or be another secret; then it is not shown.
 export function facts({ kind, name = '', value }) {
-  const shown = cleanText(name, 80)
-  for (let i = 0; i + 8 <= shown.length; i++) if (value.includes(shown.slice(i, i + 8))) return { kind, name: '', length: value.length }
+  const shown = cleanText(name, 80), none = { kind, name: '', length: value.length }
+  if (maskText(name) !== name) return none
+  for (let i = 0; i + 8 <= shown.length; i++) if (value.includes(shown.slice(i, i + 8))) return none
   return { kind, name: shown, length: value.length }
 }
 
@@ -443,7 +665,7 @@ const Q = '\\\\{0,4}["\'`]'
 // What cuts a value without ending it: codes and invisible characters, escapes, a backslash at the
 // end of a line, "a" + "b", 'a'"b".
 const CUTS = `${ANSI}|${INVISIBLE}|%([2-7][0-9A-Fa-f])|\\\\{1,4}(?:u00|x)([2-7][0-9A-Fa-f])|\\\\{1,4}(\\/)|\\\\\\r?\\n|${Q}\\s{0,20}[+.]\\s{0,20}${Q}|'"(?!\\s)|"'(?!\\s)|(?<=[\\w+\\/.~\\-])${Q}(?:${Q})?(?=[\\w+\\/.~\\-])`
-const CUT = new RegExp(CUTS, 'gv'), CUT_IN_NAME = new RegExp(`${CUTS}|[ \\t]{0,20}[\\r\\n]+[ \\t]{0,20}`, 'gv')
+const CUT = new RegExp(CUTS, 'gv'), CUT_IN_NAME = new RegExp(`${CUTS}| {0,20}(?:[[\\s\\u0085]--[ ]] {0,20})+`, 'gv')
 
 // The text without its cuts, and for each of its characters where it came from; null without cuts.
 function uncut(text, re) {

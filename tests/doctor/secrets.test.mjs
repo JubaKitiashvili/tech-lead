@@ -3,13 +3,13 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, createHmac, generateKeyPairSync } from 'node:crypto'
 import {
-  cleanText, facts, joinedKeys, judgeValue, jwtKind, maskText, norm, pemKind, scanString, secretHash,
+  cleanText, envLines, facts, joinedKeys, judgeValue, jwtKind, maskText, norm, pemKind, scanString, secretHash,
   secretName, valueKind,
 } from '../../scripts/lib/doctor/secrets.mjs'
 
 // Every value is made here, from a digest, so that no scanner finds a token in this file.
 const HEX = '0123456789abcdef', LOW = '0123456789abcdefghijklmnopqrstuvwxyz'
-const ALNUM = LOW + 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+const ALNUM = LOW + 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', LETTERS = ALNUM.slice(10)
 function made(n, set = ALNUM, seed = '') {
   let out = ''
   for (let i = 0; out.length < n; i++) {
@@ -42,62 +42,58 @@ function openssh(cipher) {
 }
 const RSA = pem('rsa', { modulusLength: 2048 })
 
-const FAKES = {
-  'private-key': RSA,
-  'anthropic-key': 'sk' + '-ant-' + 'api03-' + made(95),
-  'openai-key': 'sk' + '-proj-' + made(120),
-  'openrouter-key': 'sk' + '-or-v1-' + made(64, HEX),
-  'github-token': 'gh' + 'p_' + made(36),
-  'gitlab-token': 'gl' + 'pat-' + made(20),
-  'slack-token': 'xo' + 'xb-' + made(12, '123456789') + '-' + made(24),
-  'slack-webhook': ['https://hooks.slack', '.com/services/T', made(9), '/B', made(9, ALNUM, 'b'), '/', made(24)].join(''),
-  'stripe-live': 'sk' + '_live_' + made(32),
-  'webhook-secret': 'wh' + 'sec_' + made(32),
-  'supabase-token': 'sb' + 'p_' + made(40, HEX),
-  'npm-token': 'np' + 'm_' + made(36),
-  'vercel-token': 'vc' + 'p_' + made(48),
-  'huggingface-token': 'h' + 'f_' + made(34),
-  'replicate-token': 'r' + '8_' + made(37),
-  'groq-key': 'gs' + 'k_' + made(52),
-  'xai-key': 'xa' + 'i-' + made(80),
-  'perplexity-key': 'pp' + 'lx-' + made(48),
-  'resend-key': 'r' + 'e_' + made(8) + '_' + made(24),
-  'sendgrid-key': 'S' + 'G.' + made(22) + '.' + made(43),
-  'firecrawl-key': 'f' + 'c-' + made(32, HEX),
-  'notion-token': 'nt' + 'n_' + made(46),
-  'linear-token': 'li' + 'n_api_' + made(40),
-  'digitalocean-token': 'do' + 'p_v1_' + made(64, HEX),
-  'cloudflare-token': 'cf' + 'ut_' + made(48),
-  'fly-token': 'Fly' + 'V1 fm2_' + made(80),
-  'doppler-token': 'd' + 'p.st.prd.' + made(43),
-  'neon-key': 'na' + 'pi_' + made(60, LOW),
-  'shopify-token': 'sh' + 'pat_' + made(32, HEX),
-  'apify-token': 'ap' + 'ify_api_' + made(36),
-  'sentry-token': 'sn' + 'tryu_' + made(64, HEX),
-  'posthog-key': 'ph' + 'x_' + made(47),
-  'tavily-key': 'tv' + 'ly-dev-' + made(32),
-  'telegram-bot-token': made(10, '123456789') + ':A' + 'A' + made(33),
-  'jwt-service-role': SERVICE_JWT,
+// One maker per form of a kind; x is the seed. The first form of each kind is its FAKES entry.
+const UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', DIGIT = '0123456789', URLSAFE = ALNUM + '-_', PLUS = ALNUM + '+/'
+const MAKE = {
+  'anthropic-key': [x => 'sk' + '-ant-' + 'api03-' + made(93, URLSAFE, x) + 'AA', x => 'sk' + '-ant-' + 'oat01-' + made(93, URLSAFE, x) + 'AA'],
+  'openai-key': [x => 'sk' + '-proj-' + made(74, URLSAFE, x) + 'T3Blbk' + 'FJ' + made(74, URLSAFE, x + 'b'), x => 'sk' + '-svcacct-' + made(80, URLSAFE, x),
+    x => 'sk' + '-admin-' + made(80, URLSAFE, x), x => 'sk' + '-' + made(20, ALNUM, x) + 'T3Blbk' + 'FJ' + made(20, ALNUM, x + 'z')],
+  'openrouter-key': [x => 'sk' + '-or-v1-' + made(64, HEX, x)],
+  'github-token': [x => 'gh' + 'p_' + made(36, ALNUM, x), x => 'gh' + 's_' + made(36, ALNUM, x), x => 'github' + '_pat_' + made(22, ALNUM, x) + '_' + made(59, ALNUM, x),
+    x => 'gh' + 's_' + made(7, DIGIT, x) + '_' + [b64({ alg: 'RS256', typ: 'JWT' }), b64({ iss: x, exp: 1, data: made(180, ALNUM, x) }), made(86, URLSAFE, x)].join('.')],
+  'gitlab-token': [x => 'gl' + 'pat-' + made(20, URLSAFE, x), x => 'gl' + 'rt-' + made(20, URLSAFE, x), x => 'gl' + 'pat-' + made(30, URLSAFE, x) + '.01.' + made(9, LOW, x)],
+  'slack-token': [x => 'xo' + 'xb-' + made(12, DIGIT, x) + '-' + made(13, DIGIT, x) + '-' + made(24, ALNUM, x),
+    x => 'xa' + 'pp-1-A' + made(10, UPPER + DIGIT, x) + '-' + made(13, DIGIT, x) + '-' + made(64, HEX, x),
+    x => 'xo' + 'xd-' + made(30, ALNUM, x) + '%2B' + made(40, ALNUM, x + 'b') + '%2F' + made(40, ALNUM, x + 'c') + '%3D'],
+  'slack-webhook': [x => ['https://hooks.slack', '.com/services/T', made(9, UPPER + DIGIT, x), '/B', made(9, UPPER + DIGIT, x + 'b'), '/', made(24, ALNUM, x)].join('')],
+  'stripe-live': [x => 'sk' + '_live_' + made(32, ALNUM, x), x => 'rk' + '_live_' + made(24, ALNUM, x)],
+  'webhook-secret': [x => 'wh' + 'sec_' + made(32, PLUS, x)],
+  'supabase-token': [x => 'sb' + 'p_' + made(40, HEX, x), x => 'sb' + '_secret_' + made(22, URLSAFE, x) + '_' + made(8, URLSAFE, x), x => 'sb' + 'p_oauth_' + made(40, HEX, x)],
+  'npm-token': [x => 'np' + 'm_' + made(36, ALNUM, x)],
+  'vercel-token': [x => 'vc' + 'p_' + made(48, ALNUM, x), x => 'vc' + 'k_' + made(24, ALNUM, x)],
+  'huggingface-token': [x => 'h' + 'f_' + made(34, LETTERS, x)],
+  'replicate-token': [x => 'r' + '8_' + made(37, ALNUM, x)],
+  'groq-key': [x => 'gs' + 'k_' + made(52, ALNUM, x)],
+  'xai-key': [x => 'xa' + 'i-' + made(80, ALNUM, x)],
+  'perplexity-key': [x => 'pp' + 'lx-' + made(48, ALNUM, x)],
+  'resend-key': [x => 'r' + 'e_' + made(8, ALNUM, x) + '_' + made(24, ALNUM, x)],
+  'sendgrid-key': [x => 'S' + 'G.' + made(22, URLSAFE, x) + '.' + made(43, URLSAFE, x)],
+  'firecrawl-key': [x => 'f' + 'c-' + made(32, HEX, x)],
+  'notion-token': [x => 'nt' + 'n_' + made(11, DIGIT, x) + made(35, ALNUM, x)],
+  'linear-token': [x => 'li' + 'n_api_' + made(40, ALNUM, x), x => 'li' + 'n_oauth_' + made(64, HEX, x)],
+  'digitalocean-token': ['p', 'o', 'r'].map(c => x => `do${c}` + '_v1_' + made(64, HEX, x)),
+  'cloudflare-token': ['ut', 'at', 'k'].map(c => x => `cf${c}` + '_' + made(48, ALNUM, x)),
+  // A Fly token is packed data with zero bytes in it, which are runs of A.
+  'fly-token': [x => 'Fly' + 'V1 fm2_' + made(60, PLUS, x) + 'A'.repeat(4 + x.length % 9) + made(80, PLUS, x + 'b') + '==',
+    x => 'Fly' + 'V1 fm1r_' + made(120, PLUS, x) + ',fm2_' + made(120, PLUS, x + 'b'), x => 'fm' + '1a_' + 'A'.repeat(9) + made(120, PLUS, x)],
+  'doppler-token': [x => 'd' + 'p.st.prd.' + made(43, ALNUM, x), x => 'd' + 'p.st.dev_test.' + made(43, ALNUM, x), x => 'd' + 'p.pt.' + made(43, ALNUM, x)],
+  'neon-key': [x => 'na' + 'pi_' + made(60, LOW, x)],
+  'shopify-token': [x => 'sh' + 'pat_' + made(32, HEX, x)],
+  'apify-token': [x => 'ap' + 'ify_api_' + made(36, ALNUM, x)],
+  'sentry-token': [x => 'sn' + 'tryu_' + made(64, HEX, x), x => 'sn' + 'trys_' + b64({ iat: 1, url: 'https://sentry.example.org', org: x }) + '_' + made(43, PLUS, x)],
+  'posthog-key': [x => 'ph' + 'x_' + made(47, ALNUM, x)],
+  'tavily-key': [x => 'tv' + 'ly-dev-' + made(32, ALNUM, x), x => 'tv' + 'ly-' + made(32, ALNUM, x)],
+  'telegram-bot-token': [x => '7' + made(9, DIGIT, x) + ':A' + 'A' + made(33, URLSAFE, x)],
+  'google-key': [x => 'AI' + 'za' + made(35, URLSAFE, x), x => 'GO' + 'CSPX-' + made(28, URLSAFE, x)],
+  'aws-key-id': [x => 'AK' + 'IA' + made(16, UPPER + '234567', x), x => 'AS' + 'IA' + made(16, UPPER + '234567', x)],
+  'stripe-test-key': [x => 'sk' + '_test_' + made(32, ALNUM, x), x => 'rk' + '_test_' + made(24, ALNUM, x)],
 }
-const MORE_FORMS = {
-  'openai-key': ['sk' + '-svcacct-' + made(80), 'sk' + '-admin-' + made(80), 'sk' + '-' + made(20) + 'T3Blbk' + 'FJ' + made(20, ALNUM, 'z')],
-  'github-token': ['gh' + 's_' + made(36), 'github' + '_pat_' + made(22) + '_' + made(59)],
-  'gitlab-token': ['gl' + 'rt-' + made(20), 'gl' + 'pat-' + made(30) + '.01.' + made(9, LOW)],
-  'slack-token': ['xa' + 'pp-1-' + made(11) + '-' + made(13, '123456789') + '-' + made(64, HEX)],
-  'stripe-live': ['rk' + '_live_' + made(32)],
-  'supabase-token': ['sb' + '_secret_' + made(31), 'sb' + 'p_oauth_' + made(40, HEX)],
-  'linear-token': ['li' + 'n_oauth_' + made(64, HEX)],
-  'digitalocean-token': ['do' + 'o_v1_' + made(64, HEX), 'do' + 'r_v1_' + made(64, HEX)],
-  'cloudflare-token': ['cf' + 'at_' + made(48), 'cf' + 'k_' + made(48)],
-  'sentry-token': ['sn' + 'trys_' + made(90)],
-}
+const ONLY_LOOK = new Set(['google-key', 'aws-key-id', 'stripe-test-key'])
+const all = Object.entries(MAKE).map(([kind, forms]) => [kind, forms.map(form => form(''))])
+const FAKES = { 'private-key': RSA, ...Object.fromEntries(all.filter(([kind]) => !ONLY_LOOK.has(kind)).map(([kind, values]) => [kind, values[0]])), 'jwt-service-role': SERVICE_JWT }
+const MORE_FORMS = Object.fromEntries(all.filter(([kind]) => !ONLY_LOOK.has(kind)).map(([kind, values]) => [kind, values.slice(1)]))
+const LOOKS = { ...Object.fromEntries(all.filter(([kind]) => ONLY_LOOK.has(kind))), jwt: [OTHER_JWT] }
 const AWS_SECRET = made(18) + '/' + made(20, ALNUM, 'y') + '+'
-const LOOKS = {
-  'google-key': ['AI' + 'za' + made(35), 'GO' + 'CSPX-' + made(28)],
-  'aws-key-id': ['AK' + 'IA' + made(16, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'), 'AS' + 'IA' + made(16, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567')],
-  'stripe-test-key': ['sk' + '_test_' + made(32), 'rk' + '_test_' + made(32)],
-  jwt: [OTHER_JWT],
-}
 const PASS = 'Tr' + '0ub4' + 'dor' + 'Kx9'
 const WRAPS = [
   v => `Bash(curl -H "Authorization: Bearer ${v}" https://api.example.com/v1)`,
@@ -124,12 +120,13 @@ test('each certain kind is found inside a permission rule, a JSON string and an 
     for (const value of [first, ...(MORE_FORMS[kind] ?? [])]) for (const wrap of WRAPS) {
       const text = wrap(value), hit = scan(text).find(h => h.certainty === 'certain')
       assert.equal(hit?.kind, kind, `${kind} in ${wrap('…')}`)
-      assert.equal(norm(hit.value), value, kind)
+      assert.equal(norm(hit.value), norm(value), kind)
+      if (kind !== 'private-key') assert.equal(hit.value, value, kind)
       assert.equal(text.slice(hit.start, hit.end), hit.value, kind)
       assert.equal(judgeValue(value, { now: NOW }).certainty, 'certain', kind)
     }
     // Raw JSON has a backslash and an n in front of a line, an address has %3D.
-    for (const before of ['line\\n', 'q%3D', 'გასაღები']) assert.equal(live(scan(before + first))[0]?.kind, kind, before)
+    for (const before of ['line\\n', 'q%3D', 'გასაღები', '\\u0022', 'a\\u003d', '\u001b[31m', '\\u001b[1;31m']) assert.equal(live(scan(before + first))[0]?.kind, kind, before)
   }
 })
 
@@ -162,6 +159,33 @@ test('kinds that are only "look"', () => {
     [`send Bearer ${key} there`, 'auth-header', key, ''],
     [`curl -s "https://a.dev/?a=1&b=2" -u admin:${PASS}`, 'basic-auth', PASS, ''],
     [`curl --user "admin:${PASS}" https://a.dev`, 'basic-auth', PASS, ''],
+    [`curl -u${key}: https://a.dev`, 'basic-auth', key, ''],
+    [`curl -sSu admin:${PASS} https://a.dev`, 'basic-auth', PASS, ''],
+    [`curl -s \\\n  -u admin:${PASS} \\\n  https://a.dev`, 'basic-auth', PASS, ''],
+    // Only the target decides, and only when it is clear.
+    [`curl -H "Origin: http://localhost" -u admin:${PASS} https://a.dev`, 'basic-auth', PASS, ''],
+    [`curl -d http://localhost -u admin:${PASS} https://a.dev`, 'basic-auth', PASS, ''],
+    [`curl -x http://localhost:8888 -u admin:${PASS} https://a.dev`, 'basic-auth', PASS, ''],
+    [`curl -u admin:${PASS} "https://a.dev/?next=http://localhost"`, 'basic-auth', PASS, ''],
+    [`curl -u admin:${PASS} http://localhost https://a.dev`, 'basic-auth', PASS, ''],
+    [`curl -u admin:${PASS} --connect-to a:1:b.dev:2 http://localhost`, 'basic-auth', PASS, ''],
+    [`curl -u admin:${PASS} "http://a.dev?@localhost/"`, 'basic-auth', PASS, ''],
+    [`curl -u admin:${PASS} http://localhost.a.dev`, 'basic-auth', PASS, ''],
+    [`curl -u admin:${PASS} "$URL"`, 'basic-auth', PASS, ''],
+    [`curl -u admin:${PASS} --connect-to=::a.dev:443 http://localhost`, 'basic-auth', PASS, ''],
+    [`curl -u admin:${PASS} -Kmore.cfg http://localhost`, 'basic-auth', PASS, ''],
+    [`curl -u admin:${PASS}`, 'basic-auth', PASS, ''],
+    [`curl -u admin:${PASS} 'http://localhost$REST'`, 'basic-auth', PASS, ''],
+    [`curl -u admin:${PASS} http://localhost%2ea.dev`, 'basic-auth', PASS, ''],
+    [`mongodb://a:${PASS}@localhost:27017,db.host.dev:27017/x`, 'password-in-url', PASS, ''],
+    [`postgres://app:x#${PASS}@db.host.dev/x`, 'password-in-url', `x#${PASS}`, ''],
+    [`postgres://app:${PASS}?q@db.host.dev/x`, 'password-in-url', `${PASS}?q`, ''],
+    [`https://app:${PASS}@a.dev/x?mail=me@b.dev#c@d`, 'password-in-url', PASS, ''],
+    [`const apiKey: string = "${key}"`, 'named-secret', key, 'apiKey'],
+    [`API_KEY = b"${key}"`, 'named-secret', key, 'API_KEY'],
+    [`var apiKey string = "${key}"`, 'named-secret', key, 'apiKey'],
+    [`let token: &str = "${key}";`, 'named-secret', key, 'token'],
+    [`password: ${PASS} foo=bar`, 'named-secret', PASS, 'password'],
     [`sshpass -p '${PASS}' ssh u@h`, 'sshpass', PASS, ''],
     [`db_password: ${PASS}`, 'named-secret', PASS, 'db_password'],
     [`deploy --api-token ${key} --force`, 'named-secret', key, 'api-token'],
@@ -182,7 +206,9 @@ test('look-alikes are not hits', () => {
     'Bearer ${TOKEN}', 'password: changeme', ANON_JWT, EXPIRED_JWT,
     'TOKEN="${GITHUB_TOKEN}"', 'TOKEN=$(gh auth token)', 'TOKEN=op://vault/item/field1', 'const token = process.env.API_TOKEN1',
     `postgres://app:${PASS}@localhost:5432/x`, `postgres://app:${PASS}@127.0.0.1/x`, `redis://:${PASS}@[::1]:6379`, `mysql://a:${PASS}@db/x`,
-    `curl -u admin:${PASS} http://localhost:3000`, 'https://user:password@host.dev', 'https://host.dev:8080/@scope/x1',
+    `curl -u admin:${PASS} http://localhost:3000`, `Bash(curl -s -X POST -H "X: https://a.dev" -u "admin:${PASS}" http://127.0.0.1:3000/x)`,
+    `{"cmd":"curl -sS -u admin:${PASS} localhost:3000", "url": "https://a.dev"}`, `curl http://localhost:1/a [::1]:2/b -uadmin:${PASS}`,
+    `mongodb://a:${PASS}@localhost:27017,127.0.0.1:27018/x`, 'https://user:password@host.dev', 'https://host.dev:8080/@scope/x1',
     'pk' + '_live_' + made(32), 'NEXT_KEY=pk' + '_test_' + made(32), 'API_KEY=sb' + '_publishable_' + made(31), 'POSTHOG_KEY=ph' + 'c_' + made(43),
     'gh' + 'p_' + 'x'.repeat(36), 'sk' + '-ant-' + 'your-key-here-' + 'x'.repeat(20), 'AK' + 'IA' + 'IOSFODNN7' + 'EXAMPLE',
     'max_tokens: 4096abc8', 'token_count = 12345678a', 'tokenizer: cl100k_base9', 'password: string', 'secret: my-app-secret',
@@ -205,7 +231,12 @@ test('one hit never hides another, and hits do not overlap', () => {
 test('values: what is real and what is not', () => {
   for (const [value, kind] of [
     ['', 'empty'], ['  ""  ', 'empty'], ['$TOKEN', 'ref'], ['${TOKEN}', 'ref'], ['$(cat x)', 'ref'], ['op://a/b', 'ref'],
-    ['process.env.TOKEN', 'ref'], ['Bearer ${TOKEN}', 'ref'], ['{{ secrets.TOKEN }}', 'ref'], ['/run/secrets/token1', 'ref'],
+    ['process.env.TOKEN', 'ref'], ['$AWS_S3_KEY', 'ref'], ['$1', 'ref'], ['src/*', 'ref'], ['*', 'ref'], ['${{ secrets.X }}', 'ref'], ['@acme/config.json', 'ref'],
+    // Looks a little like a reference or a pattern, and is a password.
+    ['Abc1*xy' + 'z9', 'real'], ['$ecr' + 'etP4ss', 'real'], ['aB3!$XY' + 'Z9k#w', 'real'], ['${DB_PASSWORD:-' + PASS + '}', 'real'], ['@home' + '4Xk29', 'real'],
+    ['$K9X2' + 'M4QZ7', 'real'], ['env:' + made(20), 'real'],
+    ['@qo,Eu*3l' + '/NIL.CTqa', 'real'], ["CGf_$ANQ__?MG" + "GK'm(@7", 'real'], ['${ab7Kq2' + 'vQ2G)UuA%YZZ;c}', 'real'], ['#m*{Y}SB=' + 'NrAjHixz', 'real'],
+    ['$secret', 'word'], ['$hunterXk', 'word'], ['Bearer ${TOKEN}', 'ref'], ['{{ secrets.TOKEN }}', 'ref'], ['/run/secrets/token1', 'ref'],
     ['your-api-key', 'placeholder'], ['<token>', 'placeholder'], ['xxxxxxxx', 'placeholder'], ['...', 'placeholder'],
     ['changeme', 'placeholder'], ['Password123!', 'dev'], ['postgres', 'dev'], ['pk' + '_live_' + made(20), 'public'],
     ['ph' + 'c_' + made(40), 'public'], ['hello-world', 'word'], ['getAccessTokenSilentlyFromTheProvider', 'word'], ['98765', 'word'],
@@ -256,7 +287,7 @@ test('a private key cut into five strings is found, two unrelated neighbours are
   const lines = RSA.split('\n'), n = Math.ceil(lines.length / 5)
   const five = [0, 1, 2, 3, 4].map(i => lines.slice(i * n, (i + 1) * n).join('\n'))
   assert.deepEqual(joinedKeys(['Bash(ls)', ...five, 'Bash(pwd)']), [{ from: 1, to: 5, value: RSA }])
-  assert.deepEqual(joinedKeys(lines.map(l => `Bash(${l}:*)`)).map(k => [k.from, k.to, norm(k.value)]), [[0, lines.length - 1, RSA]])
+  assert.deepEqual(joinedKeys(lines.map(l => `Bash(${l}:*)`)).map(k => [k.from, k.to, norm(k.value)]), [[0, lines.length - 1, norm(RSA)]])
   assert.deepEqual(joinedKeys([RSA]), [], 'a whole key in one string is for scanString')
   assert.deepEqual(joinedKeys([lines.slice(0, 5).join('\n'), 'Bash(npm test)', lines.slice(5).join('\n')]), [])
   assert.deepEqual(joinedKeys([MARK('BEGIN'), made(200), MARK('END')]), [])
@@ -276,7 +307,9 @@ test('no eight characters of a value survive masking or describing', () => {
 })
 
 test('a password that only its place gives away is masked whole', () => {
-  for (const p of [PASS, 'correct' + 'horse', 'ab&cd;ef(' + 'gh1', 'pa"ss' + "'w9zz", 'x y ' + 'z9 long']) for (const line of [
+  assert.equal(sharesPiece(maskText(`postgres://u:x9#Kq?z${PASS}@h.dev/d`), PASS, 4), false)
+  assert.equal(sharesPiece(maskText('PASSWORD=(' + PASS), PASS, 4), false)
+  for (const p of [PASS, 'Abc1*xy' + 'z9', '$hun' + 'terP4ss', 'correct' + 'horse', 'ab&cd;ef(' + 'gh1', 'pa"ss' + "'w9zz", 'x y ' + 'z9 long']) for (const line of [
     `DB_PASSWORD=${/[\s"']/.test(p) ? JSON.stringify(p) : p}`, `{"password": ${JSON.stringify(p)}}`,
     `postgres://u:${encodeURIComponent(p)}@h.dev/d`, `sshpass -p ${JSON.stringify(p)} ssh h`, `curl -u ${JSON.stringify('me:' + p)} https://h.dev`]) {
     assert.equal(sharesPiece(maskText(line), p, 4), false, maskText(line))
@@ -305,7 +338,8 @@ test('ordinary names and paths are left as they are', () => {
 test('facts: kind, cleaned name and length, nothing else', () => {
   const v = FAKES['github-token'], [hit] = scan(`GITHUB_TOKEN="${v}"`)
   assert.deepEqual(facts(hit), { kind: 'github-token', name: 'GITHUB_TOKEN', length: 40 })
-  assert.equal(facts({ kind: 'x', name: v, value: v }).name.includes(v.slice(4, 12)), false)
+  assert.equal(facts({ kind: 'x', name: v, value: v }).name, '')
+  assert.equal(facts({ kind: 'x', name: FAKES['stripe-live'], value: v }).name, '', 'a name that is another secret')
   assert.equal(facts({ kind: 'x', name: 'pw_' + PASS, value: PASS }).name, '')
   assert.deepEqual(facts({ kind: 'x', value: 'abc' }), { kind: 'x', name: '', length: 3 })
 })
@@ -351,7 +385,9 @@ test('review focus 3: names become one clean line', () => {
   assert.equal(cleanText('a\u2028b\u0085c\ufeffd\u{e0041}e'), 'a b cde')
   assert.equal(cleanText(null), '')
   const v = FAKES['github-token']
-  assert.equal(sharesPiece(cleanText(`${v.slice(0, 14)}\n${v.slice(14, 27)}\r\n${v.slice(27)}`), v, 8), false)
+  for (const cut of ['\n', '\r\n', '\t', '\v', '\f', '\u0085', '\u2028', '\u2029', '\u00a0', ' \n ']) {
+    assert.equal(sharesPiece(cleanText([v.slice(0, 14), v.slice(14, 27), v.slice(27)].join(cut)), v, 8), false, JSON.stringify(cut))
+  }
 })
 
 test('a cut never leaves half of an emoji', () => {
@@ -364,24 +400,150 @@ test('a cut never leaves half of an emoji', () => {
 })
 
 test('time grows with the length, also for hostile text', () => {
-  const size = 128 * 1024 // a pattern that takes quadratic time needs many seconds for this
-  const fill = piece => piece.repeat(Math.ceil(size / piece.length)).slice(0, size)
+  const fill = (piece, size) => piece.repeat(Math.ceil(size / piece.length)).slice(0, size), size = 128 * 1024
   const near = ['a', 'A', '0', '-', '_', '=', '.', '/', '\\', '"', "'", '%', '$', ' ', '\n', '\u200b', '\u001b[', 'a_', 'a.', 'a-', 'aB', 'A1', 'a1', '%41', '\\"', '"+"', '${', '$(', '{{',
     'eyJ', 'eyJaaaaaaaa.', 'a://', 'a://b:', 'a://b:c@', 'https://u:p', '://', 'curl ', 'curl -u ', 'curl -u a:b ', ' -u a:b', 'bearer ', 'token=', 'token="', "token=\\'", 'token= ', 'token=a&', 'token: ',
     'token=1a2b3c4d ', '--token ', 'password', 'sshpass -p ', 'aws_secret_access_key', 'aws_secret_access_key=', 'secret_', 'sk' + '-', 'sk' + '-ant-', 'gh' + 'p_', 'SG' + '.a', 'dp' + '.st.', 'xo' + 'xb-', '1:', '12345678:AA',
-    MARK('BEGIN'), MARK('BEGIN') + '\n', MARK('BEGIN') + '\\n' + made(64), MARK('END'), '-----BEGIN A ', '<secret 1 chars ']
-  const slow = []
-  for (const piece of near) for (const text of [fill(piece), 'token="' + fill(piece), 'admin' + fill(piece) + 'z!']) {
-    for (const [what, run] of [['scanString', () => scan(text)], ['maskText', () => maskText(text)], ['cleanText', () => cleanText(text)],
-      ['judgeValue', () => judgeValue(text, { name: 'TOKEN' })], ['pemKind', () => pemKind(text)], ['secretName', () => secretName(text)], ['norm', () => norm(text)]]) {
-      const start = performance.now()
-      run()
-      const ms = performance.now() - start
-      if (ms > 1500) slow.push(`${what} ${JSON.stringify(piece.slice(0, 24))} ${Math.round(ms)} ms`)
-    }
+    'token==', 'A="', 'A="\\"\n', 'TOKEN=\\\n', 'TOKEN="a\n', 'TOKEN=a\n', "TOKEN='\\'\n", 'gh' + 's_1_eyJ', 'gh' + 's_1_eyJaaaaaaaaaaaa.', 'xo' + 'xd-%2B', 'curl -x a -H "', 'curl -u a: b ', 'curl \\\n', '$A ', '#a:', 'token: string ',
+    MARK('BEGIN', 'PGP ').replace('KEY', 'KEY BLOCK') + '\nlQ', MARK('BEGIN'), MARK('BEGIN') + '\n', MARK('BEGIN') + '\\n' + made(64), MARK('END'), '-----BEGIN A ', '<secret 1 chars ']
+  const runs = { scanString: scan, maskText, cleanText, judgeValue: text => judgeValue(text, { name: 'TOKEN' }), pemKind, secretName, norm, envLines }
+  const forms = [(piece, n) => fill(piece, n), (piece, n) => 'token="' + fill(piece, n), (piece, n) => 'admin' + fill(piece, n) + 'z!']
+  const time = (run, text) => { const start = performance.now(); run(text); return performance.now() - start }
+  for (const piece of near) for (const form of forms) for (const [what, run] of Object.entries(runs)) {
+    const ms = time(run, form(piece, size))
+    // Fast enough here can still be quadratic, so what takes a while is timed at 512 KB, the most a
+    // caller reads: linear code needs up to 0.4 s for that, quadratic code several seconds.
+    const isSlow = ms > 1500 || (ms > 80 && time(run, form(piece, size * 4)) > 1500)
+    assert.ok(!isSlow, `${what} ${JSON.stringify(piece.slice(0, 24))} ${Math.round(ms)} ms`)
   }
-  const start = performance.now()
-  joinedKeys(Array(20000).fill(MARK('BEGIN')))
-  if (performance.now() - start > 1500) slow.push('joinedKeys')
-  assert.deepEqual(slow, [])
+  assert.ok(time(joinedKeys, Array(20000).fill(MARK('BEGIN'))) < 1500, 'joinedKeys')
+})
+
+// ---- fix round 1
+
+test('no random value of a known form is taken for a sample, cut or missed', () => {
+  const wrong = {}
+  for (const [kind, forms] of Object.entries(MAKE)) for (const [f, form] of forms.entries()) for (let i = 0; i < 5000 / forms.length; i++) {
+    const value = form(`${f}.${i}${'x'.repeat(i % 9)}`), [hit, ...more] = scan(`"${value}"`)
+    const got = more.length || !hit ? 'missed' : hit.certainty !== (ONLY_LOOK.has(kind) ? 'look' : 'certain') ? hit.why : hit.kind !== kind ? hit.kind : hit.value !== value ? 'cut' : ''
+    if (got || valueKind(value) !== 'real') wrong[`${kind} ${f} ${got || valueKind(value)}`] = (wrong[`${kind} ${f} ${got || valueKind(value)}`] ?? 0) + 1
+  }
+  assert.deepEqual(wrong, {})
+})
+
+test('samples are not certain, wherever their digits are', () => {
+  for (const s of ['sk' + '-ant-' + 'api03-test-key-for-unit-tests', 'sk' + '-ant-' + 'api03-' + made(40), 'sk' + '-ant-' + 'api03-' + 'fake-'.repeat(20), 'xa' + 'pp-1-test-token-for-unit-tests', 'gl' + 'pat-fake-token-for-tests-1',
+    'gl' + 'pat-0123_sample_key_value1', 'sb' + '_secret_dummy_key_for_the_tests_42', 'sk' + '-proj-' + 'this-is-an-example-key-for-the-documentation-2', 'np' + 'm_' + 'x'.repeat(36),
+    'xo' + 'xb-123-456-test-' + made(20), 'tv' + 'ly-dev-test-' + made(20), 'AK' + 'IA' + 'IOSFODNN7' + 'EXAMPLE', 'sk' + '_live_' + 'abcdefghijklmnopqrstuvwx']) {
+    assert.notEqual(judgeValue(s).certainty, 'certain', s.slice(0, 6) + '…' + s.slice(-9))
+    assert.deepEqual(live(scan(`key "${s}"`)).filter(h => h.certainty === 'certain'), [])
+  }
+})
+
+test('a hit that is skipped never stands in front of a real one', () => {
+  const key = made(24)
+  for (const [text, value] of [
+    [`API_SECRET=postgres://postgres:postgres@localhost/db?key=${key}`, `postgres://postgres:postgres@localhost/db?key=${key}`],
+    [`API_SECRET="${ANON_JWT} ${key}"`, `${ANON_JWT} ${key}`], [`AUTH_TOKEN="${key}.${ANON_JWT}"`, `${key}.${ANON_JWT}`],
+  ]) {
+    const hits = live(scan(text))
+    assert.deepEqual(hits.map(h => [h.kind, h.certainty, h.value]), [['named-secret', 'look', value]])
+    assert.equal(judgeValue(value, { name: 'API_SECRET', now: NOW }).certainty, 'look', 'both ways agree')
+  }
+  // The other way round: what is skipped as a whole is not brought back by its name or its header.
+  for (const text of [`API_SECRET=postgres://app:${PASS}@localhost/db`, `SUPABASE_KEY=${ANON_JWT}`, `Authorization: Bearer ${EXPIRED_JWT}`, `TOKEN="${ANON_JWT}"`]) {
+    assert.deepEqual(live(scan(text)), [])
+  }
+  assert.equal(judgeValue(`postgres://app:${PASS}@localhost/db`, { name: 'API_SECRET' }).certainty, 'skip')
+})
+
+test('the default key of the local Supabase CLI is known by its hash', () => {
+  const v = 'sb' + '_secret_' + made(31), hash = createHash('sha256').update(v).digest('hex')
+  assert.equal(judgeValue(v).certainty, 'certain')
+  assert.deepEqual(judgeValue(v, { localDefaults: [hash] }), { kind: 'supabase-token', certainty: 'skip', why: 'local-default', value: v })
+  assert.deepEqual(scanString(`KEY=${v}`, { localDefaults: [hash] }).map(h => [h.certainty, h.why]), [['skip', 'local-default']])
+})
+
+const SYMBOLS = ALNUM + '!#$%&()*+,-./:;<=>?@[]^_{|}~\\"\''
+test('envLines: names, values and lines of an env file', () => {
+  const text = ['# comment', 'A=1', 'export B = two # why', "C='x # y'", 'D="a\\"b" # c', 'E=a#b', 'F=', '  G=a"b', 'H="a"b', '#I=1', 'not a line', 'J=a=b==', 'K="open',
+    `L="${RSA}"`, 'M=`t`', 'N="x', 'O=y"z', ''].join('\r\n').replace(RSA.replaceAll('\n', '\r\n'), RSA)
+  const got = envLines('\ufeff' + text)
+  assert.deepEqual(got.filter(e => e.name !== 'L').map(e => [e.name, e.value, e.line]), [
+    ['A', '1', 2], ['B', 'two', 3], ['C', 'x # y', 4], ['D', 'a\\"b', 5], ['E', 'a#b', 6], ['F', '', 7], ['G', 'a"b', 8], ['H', '"a"b', 9], ['J', 'a=b==', 12], ['K', '"open', 13],
+    ['M', 't', 15 + RSA.split('\n').length - 1], ['N', '"x', 15 + RSA.split('\n').length], ['O', 'y"z', 16 + RSA.split('\n').length]])
+  assert.equal(norm(got.find(e => e.name === 'L').value), norm(RSA))
+  assert.deepEqual(envLines(''), [])
+  assert.deepEqual(envLines('\ufeffA=1').map(e => e.name), ['A'], 'behind a byte order mark')
+  assert.deepEqual(envLines(`A='3Ak'#kg`).map(e => e.value), ["'3Ak'#kg"], 'no comment without a space')
+  assert.deepEqual(envLines('A="x\nB=y"\nC=1').map(e => [e.name, e.value]), [['A', '"x'], ['B', 'y"'], ['C', '1']], 'a quote left open')
+})
+
+test('an env value with symbols is found whole, with one hash both ways, and masked whole', () => {
+  const key = Buffer.alloc(32, 1)
+  let found = 0, shown = 0
+  for (let i = 0; i < 3000; i++) {
+    const value = made(20, SYMBOLS, String(i)), text = `A=1\nDB_PASSWORD=${value}\nB=2`
+    const [, entry] = envLines(text)
+    if (!/^["']/.test(value)) assert.equal(entry.value, value)
+    const isLook = judgeValue(entry.value, { name: entry.name }).certainty === 'look', hits = live(scan(text))
+    if (isLook) { found++; assert.deepEqual(hits.map(h => secretHash(key, h.value)), [secretHash(key, value)], String(i)) }
+    if (sharesPiece(maskText(text), value, 6)) shown++
+  }
+  assert.ok(found > 2900, `${found} of 3000 found`)
+  assert.equal(shown, 0)
+  // Not one assignment as a whole: the shell's rules.
+  for (const text of [`TOKEN=${PASS};B=2 run`, `run TOKEN=${PASS};x`, `TOKEN=${PASS} run`]) assert.equal(live(scan(text))[0].value, PASS)
+  assert.deepEqual(live(scan('token=getToken(x12);')), [])
+  assert.deepEqual(live(scan('token==loadedToken42x')).map(h => h.value), ['loadedToken42x'], 'a comparison in code')
+  assert.equal(live(scan('export DB_PASSWORD=Xk9;Qw7' + 'Zr2pL4'))[0].value, 'Xk9;Qw7' + 'Zr2pL4')
+  assert.ok(!sharesPiece(maskText('run DB_PASSWORD=Xk9;Qw7' + 'Zr2pL4 now'), 'Qw7' + 'Zr2pL4', 4), 'the mask goes to the end of the word')
+})
+
+test('one value has one hash in every spelling', () => {
+  const key = Buffer.alloc(32, 7), hash = v => secretHash(key, v), json = JSON.stringify
+  for (const v of ['ab"cd' + 'E9x7', 'ab\\cd' + 'E9x7', "ab'cd" + 'E9x7', 'ab/cd' + 'E9x7', 'a&b<c>=' + 'E9x7', 'ab\\"cd' + 'E9x7', PASS]) {
+    const go = json(v).replace(/[<>&]/g, c => '\\u00' + c.charCodeAt(0).toString(16))
+    for (const same of [json(v), json(json(v)), json(json(json(v))), json(v).replaceAll('/', '\\/'), go, `'${v}'`, ` ${v}\r\n`, json(`'${v}'`), `${v}\\n`]) assert.equal(hash(same), hash(v), same.length + ' ' + v.slice(0, 5))
+    assert.equal(hash(norm(v)), hash(v), 'norm of norm')
+    assert.equal(hash(live(scan(json({ password: v })))[0]?.value ?? ''), hash(v), 'from JSON ' + v.slice(0, 5))
+    assert.equal(hash(live(scan(json(json({ password: v }))))[0]?.value ?? ''), hash(v), 'from JSON in JSON ' + v.slice(0, 5))
+  }
+  for (const [a, b] of [['ab\\rcd12', 'abcd12'], ['ab\\ncd12', 'abcd12'], ['a"b', 'ab'], ['ab cd', 'abcd']]) assert.notEqual(hash(a), hash(b))
+
+  const lines = RSA.split('\n'), whole = hash(RSA)
+  for (const [what, same] of [
+    ['json', json(RSA)], ['json twice', json(json(RSA + '\n'))], ['crlf', RSA.replaceAll('\n', '\r\n')], ['escaped crlf', RSA.replaceAll('\n', '\\r\\n')], ['one line', lines.join('')],
+    ['indented', lines.map(l => '    ' + l).join('\n')], ['quoted', `"${RSA}"`], ['concatenated', lines.map(l => `"${l}\\n"`).join(' +\n  ')],
+  ]) assert.equal(hash(same), whole, what)
+  assert.equal(hash(scan(lines.map(l => '# ' + l).join('\n'))[0].value), whole, 'commented')
+  for (const [what, strings] of [
+    ['a line each', lines], ['a newline at each end', lines.map(l => l + '\n')], ['rules', lines.map(l => `Bash(${l}:*)`)],
+    ['cut inside a line', [RSA.slice(0, 200), RSA.slice(200, 777), RSA.slice(777)]],
+  ]) assert.deepEqual(joinedKeys(strings).map(k => hash(k.value)), [whole], what)
+  assert.equal(hash(scan(`key: |\n${lines.map(l => '  ' + l).join('\n')}\n`)[0].value), whole, 'yaml')
+})
+
+// A secret-key packet as RFC 4880 and RFC 9580 write it, up to the byte that tells how it is locked.
+function pgp(usage, { version = 4, algo = 1, isNew = false, tag = 5, longest = 0 } = {}) {
+  const bytes = (n, seed = '') => Buffer.from(made(n, ALNUM, seed + usage)), mpi = n => Buffer.concat([longest ? Buffer.from([255, 255]) : Buffer.from([n * 8 >> 8, n * 8 & 255]), bytes(n)])
+  const oid = Buffer.from([9, ...bytes(9)])
+  const material = Buffer.concat({ 1: [mpi(256), mpi(3)], 17: [mpi(128), mpi(20), mpi(128), mpi(128)], 22: [oid, mpi(33)], 18: [oid, mpi(33), Buffer.from([3, 1, 8, 7])], 27: [bytes(32)] }[algo])
+  const count = Buffer.alloc(4)
+  count.writeUInt32BE(material.length)
+  const body = Buffer.concat([Buffer.from([version]), bytes(version === 3 ? 6 : 4), Buffer.from([algo]), ...(version > 4 ? [count] : []), material, Buffer.from([usage]), bytes(300, 'k')])
+  const size = Buffer.from([body.length >> 8, body.length & 255])
+  const head = isNew ? Buffer.from([0xc0 | tag, (body.length - 192 >> 8) + 192, body.length - 192 & 255]) : Buffer.concat([Buffer.from([0x81 | tag << 2]), size])
+  const mark = what => ['-----', what, ' PGP PRIVATE', ' KEY BLOCK-----'].join('')
+  return [mark('BEGIN'), 'Comment: made up', '', wrap64(Buffer.concat([head, body]).toString('base64')), '=' + made(4), mark('END')].join('\n')
+}
+
+test('OpenPGP secret keys: real only without a passphrase', () => {
+  for (const about of [{}, { algo: 17 }, { algo: 22 }, { algo: 18 }, { algo: 27, version: 6 }, { algo: 27 }, { isNew: true }, { version: 6 }, { version: 3 }]) {
+    assert.equal(pemKind(pgp(0, about)), 'real', JSON.stringify(about))
+    for (const usage of [254, 255, 253, 9]) assert.equal(pemKind(pgp(usage, about)), 'encrypted', JSON.stringify(about) + usage)
+  }
+  for (const about of [{ version: 9 }, { tag: 6, isNew: true }, { longest: 1 }]) assert.equal(pemKind(pgp(0, about)), 'encrypted', 'cannot be read')
+  assert.equal(scan(pgp(254))[0].certainty, 'skip')
+  assert.equal(secretHash(Buffer.alloc(32), pgp(0)), secretHash(Buffer.alloc(32), JSON.stringify(pgp(0))))
 })
