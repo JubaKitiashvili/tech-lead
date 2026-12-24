@@ -574,11 +574,28 @@ your Google AI subscription — no `GEMINI_API_KEY` required.
   1 fps transcode), `video` (local screen recordings), `audio` (local audio
   or `--audio-only` from video), `visual-diff` (before/after or
   Figma-vs-build screenshots), and `doc` (diagram-heavy PDFs).
-- **Locked read-only:** `scripts/gemini-media.mjs` runs `agy` with
-  `permissions.allow: ["read_file(*)"]` and
-  `permissions.deny: ["write_file(*)", "command(*)"]`, enforces a typed JSON
-  schema (`--json-schema`), shifts `--clip` timestamps back to original video
-  time in code, and deletes temporary downloads in `finally`.
+- **Local files are uploaded to Google.** Every file you give it goes to
+  Gemini through `agy`. When you type `/tech-lead:media <file>`, the skill
+  prints one line saying so; when Claude picks the skill from your words, it
+  always asks before sending a local file. With `--audio-only` only the
+  extracted sound track is sent.
+- **What `agy` may do:** `scripts/gemini-media.mjs` puts copies of the inputs
+  in a private folder made for the run and allows `agy` to read that folder
+  only. It denies reads of your home folder and the temp folders, all file
+  writes, shell commands, URLs, browser downloads and MCP tools, also where
+  your saved `agy` settings allow them. One gap: `agy` has no permission rule
+  for its `search_web` tool, so text inside a video or PDF could still make
+  it run a web search.
+- **What stays on disk:** the run's folder is deleted when the script ends,
+  also on a timeout, Ctrl+C or a normal kill; only a `SIGKILL` leaves it
+  behind (`/var/tmp/tech-lead-media-*`). `agy` keeps its own record of every
+  run, with a copy of the media, in
+  `~/.gemini/antigravity-cli/brain/<conversation id>/` and
+  `~/.gemini/antigravity-cli/conversations/`. The script prints the id and
+  never deletes these; `agy conversations clean` is `agy`'s command for it.
+- **Typed report:** the output follows a JSON schema (`--json-schema`), and
+  the script shifts `--clip` timestamps back to the time in the original
+  recording.
 - **Models:** `gemini-4-hydrogen-medium` by default, `gemini-4-neon-medium`
   with `--deep`, or `TECH_LEAD_GEMINI_MODEL` to override.
 - **Verification stays in Claude:** the report separates `artifacts_shown`
@@ -1140,7 +1157,7 @@ See [Items in `STATE.md`](#items-in-statemd) for the format.
 
    ```sh
    pip install skillevaluator==1.0.1
-   for skill in . skills/quick skills/loop skills/panel skills/research; do
+   for skill in . skills/quick skills/loop skills/panel skills/research skills/media; do
      skillevaluator quality-check "$skill" --min-score 90 -r cli -o /tmp/skill-reports
    done
    ```
@@ -1184,6 +1201,7 @@ skills/
   quick/               /tech-lead:quick, the draft-PR lane
   panel/               /tech-lead:panel
   research/            /tech-lead:research
+  media/               /tech-lead:media
   loop/                /tech-lead:loop, plus references/ (bootstrap, spine templates, clone contract,
                        recovery actions, pick rules, level 3, high-stakes, failure path)
 workflows/
@@ -1204,6 +1222,7 @@ scripts/
   lib/, checks/          loader, stub Workflow runtime, the loop's shared helpers, and the check modules
   loop-*.mjs             helpers the loop runs (text neutralizer, start point, Codex job, firing lock, recovery planner, clone)
   reflex-bundle.mjs      recovery bundles: save the clone's work, then reset it
+  gemini-media.mjs       runs agy, yt-dlp and ffmpeg for /tech-lead:media
   loop-review.mjs        your review of loop work: fetch and retire (your terminal only; no skill runs it)
 tests/                   unit tests (node --test "tests/**/*.test.mjs")
 evals/                   behaviour cases for `claude plugin eval` (real model calls; see evals/README.md)
