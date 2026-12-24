@@ -18,7 +18,7 @@ const CONTEXT = `RESEARCH QUESTION: ${A.question}
 WHY WE ARE ASKING (evaluation context): ${A.context || '(none given)'}
 
 RULES
-- Cite a source for EVERY factual claim: a URL, a repo path (clone with \`git clone --depth 50 <url> ${A.scratch}/<name>\`), or a local path:line.
+- Cite a source for every factual claim: a URL, a repo path (clone with \`git clone --depth 50 <url> ${A.scratch}/<name>\`), or a local path:line.
 - Prefer primary sources (the repo itself, official docs, registries, the author's own posts) over summaries. Use \`gh\` for GitHub (repos, issues, dependents, code search). Load WebSearch/WebFetch via ToolSearch when needed.
 - Never invent names, numbers, features, or integrations. What you cannot find goes into open_questions.
 - Scratch directory for clones/notes: ${A.scratch}. Do not write anywhere else.
@@ -51,7 +51,7 @@ for (const l of lanes) {
 const REPORT = {
   type: 'object',
   properties: {
-    summary: { type: 'string', description: '150-350 words' },
+    summary: { type: 'string', description: 'what the lane found and what it means for the evaluation context, complete enough to read without the facts list' },
     facts: { type: 'array', items: { type: 'object', properties: { claim: { type: 'string' }, source: { type: 'string' } }, required: ['claim', 'source'] } },
     ideas: { type: 'array', items: { type: 'string' }, description: 'concrete adoption/borrowing ideas, each with its mechanism' },
     risks: { type: 'array', items: { type: 'string' } },
@@ -63,7 +63,7 @@ const REPORT = {
 const VERDICT = {
   type: 'object',
   properties: {
-    confirmed_facts: { type: 'array', items: { type: 'object', properties: { claim: { type: 'string' }, source: { type: 'string', description: 'the primary source you checked it against' } }, required: ['claim', 'source'] } },
+    confirmed_facts: { type: 'array', description: 'every load-bearing claim that survived your check, one entry each; synthesis sees only your output, so a claim you leave out is lost', items: { type: 'object', properties: { claim: { type: 'string' }, source: { type: 'string', description: 'the primary source you checked it against' } }, required: ['claim', 'source'] } },
     verified_ideas: { type: 'array', items: { type: 'string' }, description: 'the report\'s ideas whose factual premises survived your check, corrected where needed; drop ideas resting on refuted or unverifiable claims' },
     verified_risks: { type: 'array', items: { type: 'string' } },
     refuted: { type: 'array', items: { type: 'object', properties: { claim: { type: 'string' }, why: { type: 'string' } }, required: ['claim', 'why'] } },
@@ -77,11 +77,13 @@ if (A.model && !['opus', 'sonnet', 'haiku'].includes(A.model)) throw new Error('
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 if (A.effort && !EFFORTS.includes(A.effort)) throw new Error(`args.effort must be one of ${EFFORTS.join(', ')}`)
 // Effort is pinned (SKILL.md "Pin effort on delegates"). Lanes are context-heavy search, so they
-// run on Sonnet at high unless args say otherwise; Sonnet above high widens its own scope.
+// run on Sonnet at high unless args say otherwise. Above high Sonnet 5.5 widened its own scope and
+// Sonnet 5.6 is not measured, so a Sonnet lane is refused there.
 // Fact-checkers are the gate: they run on Opus at high, whatever the lanes use. The model is
 // pinned because an unset model inherits the session's, and a Fable session would pay Fable
 // rates for every checker.
 // With `model: 'haiku'` the lanes run on Haiku 5.5 at the given effort.
+if ((A.model || 'sonnet') === 'sonnet' && EFFORTS.indexOf(A.effort) > EFFORTS.indexOf('high')) throw new Error('args.effort: sonnet lanes do not run above high')
 const laneOpt = { model: A.model || 'sonnet', effort: A.effort || 'high' }
 const verifyOpt = { model: 'opus', effort: 'high' }
 

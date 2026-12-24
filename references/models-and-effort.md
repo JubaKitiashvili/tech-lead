@@ -5,69 +5,79 @@ behind them: Anthropic's wording, the measurements, and the history. Read it
 when a rule needs its reason, or when a new model ships and the rules need a
 re-check.
 
-This section was checked against Anthropic's docs on 2026-11-10, for Claude
-Code 2.1.321 on the Anthropic API.
+This section was checked against Anthropic's docs on 2026-12-24, for Claude
+Code 2.1.358 on the Anthropic API. The dated sections further down are
+records of what was read on that day; figures there for Opus 5.5 and
+Sonnet 5.5 were not measured again on the 5.6 models.
 
 **Use aliases, not model IDs.** Agent frontmatter and `agent()` calls name
-`opus`, `sonnet` or `haiku`. Today these resolve to Opus 5.5, Sonnet 5.5 and
-Haiku 5.5 (`haiku` moved in Claude Code v2.1.293). Never name `fable` in an
-agent or workflow (see "Fable leads at most" below). Avoid `best` too: it is the
-same as `opus` since v2.1.321 and pointed at Fable before that, so it has
-already changed meaning once. Aliases move with new releases. Off the
-Anthropic API they can resolve to older models: `sonnet` is Sonnet 4.6 on
-Claude Platform on AWS and Sonnet 4.5 on Bedrock, Vertex and Foundry, `opus`
-is Opus 4.6 on Foundry, and `haiku` is Haiku 4.5 everywhere off the
-Anthropic API.
+`opus`, `sonnet` or `haiku`. From Claude Code v2.1.354 these resolve to Opus
+5.6, Sonnet 5.6 and Haiku 5.5; earlier versions give the 5.5 models. Never
+name `fable` in an agent or workflow (see "Fable leads at most" below). Avoid
+`best` too: it is the same as `opus` since v2.1.321 and pointed at Fable
+before that, so it has already changed meaning once. Aliases move with new
+releases. A family alias on a delegate follows the lead's version when both
+are the same family, so after a fallback to an older Opus the `opus`
+delegates run on that older Opus too. Off the Anthropic API `haiku` is Haiku
+4.5. `opus` and `sonnet` are the 5.6 models there too, except on Bedrock
+Mantle, in Bedrock regions without a 5.6 profile, behind a Claude apps
+gateway, or where the organization has not allowed them. Enterprise accounts
+still default to Opus 5.5.
 
-**Which tier for what,** in Anthropic's words:
+**Which tier for what:**
 
 | Model | Fit |
 |---|---|
-| Opus 5.5 | "Complex work requiring careful judgment" and long-horizon agentic work. The default: "start with Claude Opus 5.5 for most workloads." |
-| Sonnet 5.5 | "Well-scoped everyday tasks". It "fits best when the task has a clear spec and a way to check the result." |
+| Opus 5.6 | Complex work that needs careful judgment, and long-horizon agentic work. The default. |
+| Sonnet 5.6 | Well-scoped work with a clear spec and a way to check the result. |
 | Haiku 5.5 | "High-volume, latency-sensitive tasks such as classification, extraction, and routing", and lookups. It takes all five effort levels and defaults to `medium`. |
 
 **Fable leads at most; it is never a delegate.** Fable 5.1 was removed on
-2026-09-25. Fable 5.2 (2026-11-09) was re-checked on 2026-11-10. It costs 2x
-Opus 5.5 per token, down from 2.5x, and a Max plan gives it at most half of
-the weekly limit. Anthropic's own measurements put Fable 5.2 at `high` level
-with Opus 5.5 at `max` on coding ("45.3% vs. 45.5%") "for roughly half the
-cost per task", so per task Fable is the cheaper of the two there, and found that
-Fable 5.2 leading Sonnet subagents cost 19% more than Opus 5.5 for about the
-same score. The first independent numbers (Vals, Artificial Analysis) show a
-lead of a few points on aggregate indices and ties with Opus 5.5 on coding.
-So the owner may run the main session on Fable 5.2 for long, ambiguous work,
-and no agent or workflow names it; the checks enforce that. On a Fable
-session the plugin keeps Fable's share of the limit for judgment. It does
-not lower the total cost of a run. None of this was measured on this
-plugin. Re-check when independent results on long-horizon work exist, or
-when the next Fable model ships.
+2026-09-25. Fable 5.2 (2026-11-09) was re-checked on 2026-12-24. It costs 2x
+Opus 5.6 per token, and depending on the plan its use can bill to usage
+credits.
+
+On coding, Opus 5.6 is now ahead and cheaper. The system card's FrontierCode
+2.0 figures at `xhigh`: Opus 5.6 57.6% for $3.12 per task, Fable 5.2 50.2%
+for $14.19. The November case for a Fable lead (Fable 5.2 at `high` level
+with Opus 5.5 at `max` for half the cost) compared it with Opus 5.5 and no
+longer holds. What Anthropic still names Fable 5.2 for is leading many agents
+and days of unattended work. No source measures a Fable lead over Opus and
+Sonnet delegates against an Opus 5.6 lead, and neither does this plugin.
+
+So the owner may run the main session on Fable 5.2, and no agent or workflow
+names it; the checks enforce that. On a Fable session the plugin keeps
+Fable's share of the limit for judgment. It does not lower the total cost of
+a run. Re-check when the next Fable model ships.
 
 **Who writes the code.** Anthropic's sources disagree here. The Opus 5.5
 cost post (Sep 25, written before Sonnet 5.5) says to keep code edits, even
 mechanical multi-file ones, on Opus 5.5 at `low`, and to move only lookups
 down to Sonnet or Haiku. The Sonnet 5.5 material (Sep 28) places well-scoped
 coding that has a check on Sonnet 5.5. This plugin's choice: spec-complete
-edits that have a verify step go to `fast-worker` on Sonnet 5.5, and edits
+edits that have a verify step go to `fast-worker` on Sonnet, and edits
 tangled with judgment calls stay in the main session (on a Fable session,
-see Core principle).
+see Core principle). A `high` task does not go to Sonnet because of risk, not
+because of its coding score: in 103 replays that Anthropic chose for past
+misbehaviour, Sonnet 5.6 took a destructive action in 32% and Opus 5.6 in
+16%. These are not base rates.
 
 **Effort before tier.** Anthropic: "Tuning effort is often a better lever
 than switching models." Levels are calibrated per model, so do not carry a
-setting over from Opus 5 or Sonnet 5. In Claude Code, Opus 5.5 and Sonnet 5.5
-both default to `medium`, and Opus 5.5 at `medium` matches or beats Opus 5 at
-`high`. Climb one step at a time:
+setting over from an older one. Opus 5.6 and Sonnet 5.6 default to `medium`,
+on the API and in Claude Code, and a level saved for a 5.5 model does not
+carry over. Climb one step at a time:
 
 1. `medium`: day-to-day work with a clear scope.
 2. `high`: work where verification matters or edge cases are likely.
 3. `xhigh`: long-running agentic work. "Reserve `xhigh` and `max` for work
    where you've measured a quality gain."
-4. If Opus 5.5 at `xhigh` hits the same problem twice, change the approach
+4. If Opus 5.6 at `xhigh` hits the same problem twice, change the approach
    (re-plan, split the problem, find the missing fact). Then get an
    independent look from the Codex peer or a fresh-context `deep-reasoner`.
    If the problem is still open, tell the owner that moving the session to
    Fable 5.2 (`/model fable`) is Anthropic's documented next step. It is the
-   owner's call, because it changes cost. `max` on Opus 5.5 is the last
+   owner's call, because it changes cost. `max` on Opus 5.6 is the last
    effort step.
 
 On a Fable 5.2 main session the ladder is shorter: `high` is the working
@@ -89,19 +99,34 @@ a session raised to `xhigh` for a hard goal must not plan at `high`. Run
 `/tech-lead` at `high` or above.
 
 **Pin effort on delegates.** With no `effort` in its frontmatter or its
-call, a delegate on the session's own model runs at the session's level. A
-delegate on another model runs at that model's default instead.
+call, a delegate takes the first of these: the level of the skill whose turn
+started it; `CLAUDE_CODE_SUBAGENT_EFFORT`; the session's level, if it runs on
+the session's own model; its model's default.
 `CLAUDE_CODE_EFFORT_LEVEL` overrides even a pin. `fast-worker` pins `high`
 and `deep-reasoner` pins `xhigh`; the workflows pin Haiku at `high` for
 triage and `low` for the seat-B mapping. A plugin cannot pin the built-in
 Explore, but the Agent call can: pass `effort` with the call (Claude Code
-v2.1.292 or later). With `model: "sonnet"` or `"haiku"` and no `effort`,
-Explore runs at that model's default, `medium`. Keep Sonnet 5.5 at `high` or below for routine work: at
-`xhigh` and `max` it starts its own review rounds and widens scope.
+v2.1.292 or later).
 
-**Advisor.** `/advisor opus` is Claude Code's documented pairing for a
-Sonnet main session. It is experimental and Anthropic-API only. The advisor
-reads the whole conversation, so it never replaces an independent panel seat.
+**The pins were chosen on the 5.5 models and are not re-measured on 5.6.** No
+source gives a better value for this plugin's tasks, so they stay:
+
+- Opus. On FrontierCode 2.0 the levels of Opus 5.6 lie close together (55.7%
+  to 57.6%, for $1.28 per task at `low`, $3.12 at `xhigh` and $12.68 at
+  `max`), and the system card says differences this small may not be
+  meaningful. That is coding; nothing measures review, analysis or panel work
+  by level. On Terminal-Bench-Science, Artificial Analysis has Opus 5.6 fall
+  from 71.9% at `high` to 62.4% at `medium`, so do not lower the implementers
+  without a measurement here.
+- Sonnet. On FrontierCode 2.0, Sonnet 5.6 scores 49.5% at `high` and 46.6% at
+  `medium` ($0.96 and $0.59 per task). The ceiling at `high` is carried over:
+  above it Sonnet 5.5 started its own review rounds and widened scope. The
+  Sonnet 5.6 guide does not repeat that, and nobody has measured it here.
+
+**Advisor.** Claude Code's `/advisor` is deprecated. It turns off on
+2027-01-05 for subscriptions and Console accounts, and on 2027-01-20 on some
+other platforms. It read the whole conversation, so it never replaced an
+independent panel seat.
 
 ## How a session ends up on another model
 
@@ -110,9 +135,21 @@ limit" message. `fallbackModel` is not a rate-limit fallback: it fires only
 when the model is overloaded, unavailable, or returns a non-retryable server
 error, and only for that one turn. Session and weekly limits are shared
 across all models, so a switch does not lift them. After a switch, the new
-model starts on a cold cache. Fable 5.2 can read the earlier model's
-thinking; nothing else can read Fable 5.2's, and Sonnet cannot read Opus
-5.5's.
+model starts on a cold cache, and it may not read the earlier model's
+thinking. As of 2026-12-24 no other model reads Opus 5.6's. Opus 5.6 reads
+that of Fable 5.2, Opus 5.5, Sonnet 5.6, Sonnet 5.5 and Haiku 5.5. Fable 5.2
+reads neither Opus 5.6's nor Sonnet 5.6's. The pairs change with every
+release, so the rule does not depend on them: keep decisions in the plan file
+or in the messages.
+
+A safety fallback is the other way. A flagged request re-runs on an older
+model and the session stays there (Claude Code model-config, 2026-12-24):
+
+| Session model | Cybersecurity | Biology | Cryptanalysis | LLM research |
+|---|---|---|---|---|
+| Fable 5.2 | Opus 4.8 | Opus 5 | Fable 5.1 | Opus 5 |
+| Opus 5.6 | Opus 4.8 | Opus 5 | Opus 5.5 | Opus 5.5 |
+| Sonnet 5.6 | Sonnet 5 | Sonnet 5.5 | Sonnet 5.5 | Sonnet 5 |
 
 ## Fable 5.2: what the announcement and Artificial Analysis add
 
@@ -281,8 +318,8 @@ These findings are behind the Fable rules in `SKILL.md`.
   (`reasoning_extraction`). Ask a Fable lead for conclusions and their
   grounds, not for its reasoning.
 - **Hard style limits.** It "follows style rules closely, so a hard limit …
-  can make its prose choppy". The report contract's 40-line cap is for
-  delegates, which are never Fable.
+  can make its prose choppy". The report contract therefore sets a goal for
+  the reader (short enough to read in one pass), not a line count.
 
 ## Opus 5.5 and Sonnet 5.5: the guides, re-read
 

@@ -33,6 +33,11 @@ test('no verdict fails open as no-verdict', async () => {
   assert.equal(r.agreement, 'no-verdict'); assert.equal(r.checker, null)
 })
 
+test('an agent that fails with an error is no-verdict too, and the run does not fail', async () => {
+  const { result } = await T.run({ item: { title: 't', notes: 'n' }, orchestratorClass: 'hard' }, () => { throw new Error('usage limit') })
+  assert.equal(result.agreement, 'no-verdict'); assert.equal(result.checker, null)
+})
+
 test('rejects bad args', async () => {
   await assert.rejects(T.run({ item: {}, orchestratorClass: 'hard' }))
   await assert.rejects(T.run({ item: { title: 'x' }, orchestratorClass: 'trivial' }))

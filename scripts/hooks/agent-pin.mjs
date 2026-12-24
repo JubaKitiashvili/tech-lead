@@ -6,13 +6,15 @@
 // call runs a helper at the lead's price, and the written rule alone did not stop it
 // (evals/README.md, 2026-11-23).
 //
-// A GATE, unlike report-check.mjs: the refusal costs the lead one retry, and its reason says
+// A GATE: the refusal costs the lead one retry, and its reason says
 // what to send. It refuses only what it is sure of:
 //   - the lead's own calls (a call inside a subagent carries agent_id and is left alone);
 //   - the built-in types that take the session's model: general-purpose (also the default when
 //     subagent_type is missing), Explore, Plan and claude. A plugin's or the user's own agent
 //     type may pin a model in its definition, which the hook cannot see, so it passes; so does
 //     a fork, which ignores `model`.
+//   - CLAUDE_CODE_SUBAGENT_MODEL, when set to anything but Fable, already gives general-purpose
+//     and claude a model of their own, so they pass; Explore and Plan are still refused.
 //
 // stdin: the hook input JSON (tool_name, tool_input, agent_id). stdout: the deny decision, or
 // nothing. Always exits 0, and prints nothing on input it cannot read: a hook that fails here
@@ -24,18 +26,20 @@ import { fileURLToPath } from 'node:url'
 export const INHERITING = Object.freeze(['general-purpose', 'Explore', 'Plan', 'claude'])
 
 export const REASON = [
-  '[tech-lead] This Agent call has no `model`, so it would run on the session\'s model, the most expensive one on a Fable session.',
+  '[tech-lead] This Agent call has no `model`, so nobody chose its model: it would take the session\'s own, the most expensive one on a Fable session.',
   'Send it again with `model` and `effort`: `sonnet` for running commands or reading files, `haiku` for a lookup, `opus` for work that needs judgment. Never `fable`.',
   'To run commands, `subagent_type: "tech-lead:fast-worker"` is already pinned.',
 ].join(' ')
 
 // The reason to refuse this call, or null to let it through.
-export const refusal = input => {
+export const refusal = (input, env = process.env) => {
   if (!input || input.tool_name !== 'Agent' || input.agent_id) return null
   const ti = input.tool_input
   if (!ti || typeof ti !== 'object') return null
   if (typeof ti.model === 'string' && ti.model.trim()) return null
   const type = ti.subagent_type == null || ti.subagent_type === '' ? 'general-purpose' : ti.subagent_type
+  const preset = String(env.CLAUDE_CODE_SUBAGENT_MODEL || '').trim()
+  if (preset && !/fable|mythos|best|inherit/i.test(preset) && ['general-purpose', 'claude'].includes(type)) return null
   return INHERITING.includes(type) ? REASON : null
 }
 

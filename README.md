@@ -10,7 +10,7 @@ its context or usage:
 - Workflow scripts turn panels, fan-outs, research, and loop triage into
   typed contracts that code enforces.
 
-**Version 1.0.1.** Checked against Claude Code 2.1.321 on the Anthropic API.
+**Version 1.0.1.** Checked against Claude Code 2.1.358 on the Anthropic API.
 
 ## Contents
 
@@ -61,9 +61,12 @@ slash command. For stricter always-on routing, see
 
 ## Requirements
 
-- **Claude Code 2.1.293 or later** (`claude --version`). The model names in
-  this README assume the Anthropic API. On Bedrock, Vertex, Foundry, and
-  Claude Platform on AWS, the model aliases resolve to older models.
+- **Claude Code 2.1.354 or later** (`claude --version`), the first version
+  whose `opus` and `sonnet` aliases mean the 5.6 models. `plugin.json`
+  declares it, so an older Claude Code does not load this release. The model
+  names in this README assume the Anthropic API. Elsewhere `haiku` is Haiku
+  4.5, and Bedrock Mantle, some Bedrock regions and Claude apps gateways keep
+  older Opus and Sonnet versions.
 - **Dynamic workflows.** Workflows are available on paid plans and the API;
   on Pro, turn them on in `/config`. `"disableWorkflows": true` or
   `CLAUDE_CODE_DISABLE_WORKFLOWS=1` switches them off. Without Workflow the
@@ -246,6 +249,8 @@ What to expect and check:
   ```
 
   The header it prints names the model in use.
+- `gpt-6.3-astra` came out after this comparison. OpenAI names it for
+  demanding work; it is not compared here yet.
 - When OpenAI ships a newer model, repeat the comparison before you switch.
   `node scripts/facts-check.mjs stale` lists this recommendation once it is
   45 days old.
@@ -261,18 +266,23 @@ or teammate.
 From a clone:
 
 ```sh
-mkdir -p ~/.claude/rules
-cp ~/.claude/skills/tech-lead/templates/rules-tech-lead.md ~/.claude/rules/tech-lead.md
+rules="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/rules"
+mkdir -p "$rules"
+cp ~/.claude/skills/tech-lead/templates/rules-tech-lead.md "$rules/tech-lead.md"
 ```
 
 From GitHub, which is what you want for a marketplace install, because the
 plugin cache path changes with every version:
 
 ```sh
-mkdir -p ~/.claude/rules
+rules="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/rules"
+mkdir -p "$rules"
 gh api repos/JubaKitiashvili/tech-lead/contents/templates/rules-tech-lead.md \
-  -H "Accept: application/vnd.github.raw" > ~/.claude/rules/tech-lead.md
+  -H "Accept: application/vnd.github.raw" > "$rules/tech-lead.md"
 ```
+
+With `CLAUDE_CONFIG_DIR` set, Claude Code reads rules from that directory
+only, so run the commands with the same value your sessions use.
 
 The rule sends debugging to `superpowers:systematic-debugging` and new
 designs to `superpowers:brainstorming`, so it assumes the superpowers plugin
@@ -294,9 +304,9 @@ is installed.
 
 | Delegate | Model | Effort | Tools | Role |
 |---|---|---|---|---|
-| `Explore` (built-in) | Inherits the main model (capped at Opus). The skill always passes `model: "sonnet"`, or `"haiku"` for pure lookups | Set per call with the Agent tool's `effort`; otherwise the model's default | Built-in, read-only | Search fan-out that returns conclusions, not file dumps |
-| `tech-lead:fast-worker` | `sonnet`: Sonnet 5.5 | `high` | Read, Grep, Glob, Write, Edit, Bash | Complete specs that have a check: repetitive multi-file edits, boilerplate, test and build runs. Stops on judgment calls |
-| `tech-lead:deep-reasoner` | `opus`: Opus 5.5, fresh context | `xhigh` | Read, Grep, Glob | Independent deep analysis of a well-scoped problem; panel seat A |
+| `Explore` (built-in) | Inherits the main model (on a Fable session it runs on Opus with a subscription or a Console account, and stays on Fable on cloud providers). The skill always passes `model: "sonnet"`, or `"haiku"` for pure lookups | Set per call with the Agent tool's `effort`; otherwise the model's default | Built-in, read-only | Search fan-out that returns conclusions, not file dumps |
+| `tech-lead:fast-worker` | `sonnet`: Sonnet 5.6 | `high` | Read, Grep, Glob, Write, Edit, Bash | Complete specs that have a check: repetitive multi-file edits, boilerplate, test and build runs. Stops on judgment calls |
+| `tech-lead:deep-reasoner` | `opus`: Opus 5.6, fresh context | `xhigh` | Read, Grep, Glob | Independent deep analysis of a well-scoped problem; panel seat A |
 | `tech-lead:triage` | `haiku`: Haiku 5.5 | `high`, set by the workflow | Read | The loop's escalate-only second check; runs only through its workflow |
 | Codex (`codex:codex-rescue`) | GPT, from `~/.codex/config.toml` | Set per call (panel: `xhigh`) | Codex CLI | A peer from another model family: panel seat B, and the loop's L3 implementer |
 
@@ -315,10 +325,10 @@ because a fork inherits your context and your leanings.
 
 `SKILL.md` → *Models and effort* has the rules, and
 `references/models-and-effort.md` has the sources, measurements and history
-behind them, checked against Anthropic's documentation on 2026-11-10. In
+behind them, checked against Anthropic's documentation on 2026-12-24. In
 short:
 
-- **The orchestrator is Opus 5.5 by default, or Fable 5.2 when you pick
+- **The orchestrator is Opus 5.6 by default, or Fable 5.2 when you pick
   it** with `/model fable`. On a Fable session, Fable leads and never
   executes: every delegate keeps its own model, and two checks stop an agent
   from inheriting Fable. This keeps Fable's share of your limit for
@@ -328,11 +338,12 @@ short:
   is not a rate-limit fallback: it fires only on overload, unavailability, or
   a server error, and only for one turn. On a Sonnet main session, lean on
   Codex for the heavy reasoning.
-- **Effort comes before tier.** In Claude Code, Opus 5.5 and Sonnet 5.5
-  default to `medium`. Go to `high` when verification matters, and to
+- **Effort comes before tier.** Opus 5.6 and Sonnet 5.6 default to
+  `medium`, and a level you saved for 5.5 does not carry over: set it again
+  with `/effort`. Go to `high` when verification matters, and to
   `xhigh` for long agentic work. Anthropic says to reserve `xhigh` and `max`
   for measured gains, and the Claude Code docs call `max` "prone to
-  overthinking". If Opus 5.5 at `xhigh` hits the same problem twice, change
+  overthinking". If Opus 5.6 at `xhigh` hits the same problem twice, change
   the approach, then bring in the Codex peer or a fresh-context
   deep-reasoner. After that, moving the session to Fable 5.2 is the owner's
   call; `max` is the last effort step.
@@ -481,8 +492,8 @@ typed decisions whose policy lives in code, never in a model's confidence.
 1. **Plan.** Restate the goal, decompose it, and tag each task with who does
    it and with its stakes, `normal` or `high`. A `high` task (auth, billing,
    a migration, concurrency, a public API, a second attempt, or `deep` in
-   your request) raises its Opus delegate from `high` to `xhigh` and never
-   goes to Sonnet. When such a task needs the lead's own judgment and your
+   your request) raises its Opus reviewer from `high` to `xhigh`, leaves the
+   implementer at `high`, and never goes to Sonnet. When such a task needs the lead's own judgment and your
    session is below `xhigh`, the plan ends with a recommendation to switch
    with `/effort xhigh`; the skill cannot switch for you.
    The plan is shown before anything runs, unless you said to just go.
@@ -593,7 +604,7 @@ branches are never touched.
   `Run /tech-lead:loop <abs-path>` with `CronCreate`, in a dedicated session
   opened in the project that stays open. The job runs inside that session,
   with its working directory and settings. Jobs are session-only, and
-  recurring jobs expire after 7 days, so re-arm them.
+  recurring jobs expire after 30 days, so re-arm them.
 - **Scheduled by the OS.** Run
   `cd <abs-path> && CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=3600000 claude -p 'Run /tech-lead:loop <abs-path>'`
   from cron or launchd.

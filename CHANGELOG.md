@@ -27,6 +27,38 @@ scripts and their output, the loop's work area under `~/.cache/tech-lead/`,
 the checks, the tests and the evals. A higher minimum Claude Code version is
 a minor release, named in its entry.
 
+## Unreleased
+
+Needs Claude Code 2.1.354 or later; `plugin.json` now declares it, so an
+older Claude Code does not load this release.
+
+- Text and facts brought up to Opus 5.6 and Sonnet 5.6: model names, default
+  effort, aliases off the Anthropic API, which model reads whose thinking,
+  the four safety-fallback categories, 30-day recurring jobs, and the
+  coding figures behind a Fable lead. The fact table was re-read on
+  2026-12-24 and has three new rows. Effort pins are unchanged and marked as
+  not re-measured on 5.6. The Advisor advice is gone: Claude Code turns the
+  feature off in January 2027.
+- `tech-lead:panel-seats`: a seat that fails with an error now goes on to the
+  Sonnet fallback, or becomes an empty seat with its reason; before, the
+  other seat could be left without its error. A failure of the last helper
+  step no longer loses both finished answers. Results carry `error` for
+  seat A.
+- `tech-lead:triage`: an agent that cannot run is `no-verdict`, not a failed
+  run.
+- Sonnet above `high` is refused in `tech-lead:panel-seats` and
+  `tech-lead:research-lanes` too, as it already was in the plan file.
+- The model-switch notice says on every switch that earlier thinking may not
+  be readable, and after an automatic switch to an Opus that `opus` delegates
+  run on that version too.
+- An unpinned general-purpose Agent call passes when
+  `CLAUDE_CODE_SUBAGENT_MODEL` names a model; Explore and Plan are still
+  refused.
+- The report-check hook is removed. It only recorded, and nothing was
+  recorded since 2026-11-18. `report-checks.jsonl` files are left in place.
+- README: a `high` task raises the reviewer only; the routing rule is
+  installed where `CLAUDE_CONFIG_DIR` points.
+
 ## 1.0.1 — 2026-11-24
 
 - The loop skill loads less on every firing. `skills/loop/SKILL.md` went

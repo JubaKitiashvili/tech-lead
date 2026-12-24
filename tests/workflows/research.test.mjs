@@ -47,6 +47,15 @@ test('lanes run on sonnet at high and fact-checkers on opus at high; model and e
   assert.deepEqual(uniq(opts(o.calls)).map(x => x.map(v => v ?? null)), [['research', 'opus', 'medium'], ['verify', 'opus', 'high']])
 })
 
+test('a sonnet lane is refused above high; an opus lane is not', async () => {
+  for (const effort of ['xhigh', 'max']) {
+    await assert.rejects(R.run({ question: 'q', scratch: '/tmp/s', effort }), /sonnet lanes do not run above high/)
+    await assert.rejects(R.run({ question: 'q', scratch: '/tmp/s', model: 'sonnet', effort }), /above high/)
+  }
+  const { calls } = await R.run({ question: 'q', scratch: '/tmp/s', model: 'opus', effort: 'xhigh' }, ok)
+  assert.equal(calls[0].opts.effort, 'xhigh')
+})
+
 test('rejects an effort outside low, medium, high, xhigh and max', async () => {
   await assert.rejects(R.run({ question: 'q', scratch: '/tmp/s', effort: 'ultra' }), /args\.effort must be one of low, medium, high, xhigh, max/)
 })

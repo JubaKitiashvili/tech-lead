@@ -8,10 +8,13 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { ROOT } from '../helpers.mjs'
-import { INHERITING, REASON, refusal } from '../../scripts/hooks/agent-pin.mjs'
+import { INHERITING, REASON, refusal as refusalIn } from '../../scripts/hooks/agent-pin.mjs'
 
 const SCRIPT = path.join(ROOT, 'scripts', 'hooks', 'agent-pin.mjs')
-const run = stdin => spawnSync(process.execPath, [SCRIPT], { input: stdin, encoding: 'utf8' })
+// The machine that runs the tests may have the variable set, so every call names its environment.
+const { CLAUDE_CODE_SUBAGENT_MODEL: _, ...CLEAN } = process.env
+const run = (stdin, env = {}) => spawnSync(process.execPath, [SCRIPT], { input: stdin, encoding: 'utf8', env: { ...CLEAN, ...env } })
+const refusal = (input, env = {}) => refusalIn(input, env)
 const call = (tool_input, extra = {}) => ({ hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input, ...extra })
 
 test('a call that would inherit the session model is refused: no model, on a built-in type or none', () => {
@@ -30,6 +33,17 @@ test('an agent type that may pin its own model passes without one, and so does a
   for (const subagent_type of ['tech-lead:fast-worker', 'tech-lead:deep-reasoner', 'codex:codex-rescue', 'my-own-agent', 'fork']) {
     assert.equal(refusal(call({ subagent_type })), null, subagent_type)
   }
+})
+
+test('CLAUDE_CODE_SUBAGENT_MODEL covers general-purpose and claude, never Explore or Plan', () => {
+  const env = { CLAUDE_CODE_SUBAGENT_MODEL: 'opus' }
+  for (const subagent_type of ['general-purpose', 'claude', undefined]) assert.equal(refusal(call({ subagent_type }), env), null, String(subagent_type))
+  for (const subagent_type of ['Explore', 'Plan']) assert.equal(refusal(call({ subagent_type }), env), REASON, subagent_type)
+  // `inherit` is the same as unset, and a delegate never runs on Fable.
+  for (const model of ['', ' ', 'inherit', 'fable', 'claude-fable-5-2', 'best']) {
+    assert.equal(refusal(call({ subagent_type: 'general-purpose' }), { CLAUDE_CODE_SUBAGENT_MODEL: model }), REASON, model)
+  }
+  assert.equal(run(JSON.stringify(call({ prompt: 'x' })), env).stdout, '')
 })
 
 test('a call inside a subagent, another tool, and input without tool_input are left alone', () => {

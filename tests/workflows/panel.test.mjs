@@ -54,3 +54,45 @@ test('rejects bad args', async () => {
 test('panel rejects a non-alias seat model such as fable', async () => {
   await assert.rejects(P.run({ briefPath: '/b.md', options, seatModel: 'fable' }), /seatModel must be opus or sonnet/)
 })
+
+// agent() rejects when an agent cannot run (a usage limit, a spent budget, an API error).
+const down = msg => () => { throw new Error(msg) }
+
+test('seat A that fails with an error falls back to sonnet and keeps the error', async () => {
+  const { result } = await panel(o => (o.model === 'opus' ? down('overloaded')() : V('a')), '', null)
+  assert.equal(result.seatA.model, 'sonnet'); assert.equal(result.seatA.fallback, true)
+  assert.equal(result.seatA.verdict.recommendation, 'a')
+  assert.match(result.seatA.error, /overloaded/)
+})
+
+test('seat A down on both models leaves seat B its verdict and names the errors', async () => {
+  const { result } = await panel(down('no capacity'), 'long analysis', { empty: false, verdict: V('b') })
+  assert.equal(result.agreement, 'single-seat')
+  assert.equal(result.seatA.verdict, null); assert.match(result.seatA.error, /no capacity/)
+  assert.equal(result.seatB.verdict.recommendation, 'b')
+})
+
+const withB = (seatB, normalize) => P.run({ briefPath: '/tmp/b.md', options }, (p, o) =>
+  o.agentType === 'tech-lead:deep-reasoner' ? V('a') : o.agentType === 'codex:codex-rescue' ? seatB() : normalize())
+
+test('seat B that fails with an error is an empty seat with that reason; seat A stays', async () => {
+  const { result } = await withB(down('codex crashed'), () => null)
+  assert.equal(result.agreement, 'single-seat')
+  assert.equal(result.seatA.verdict.recommendation, 'a')
+  assert.equal(result.seatB.empty, true); assert.match(result.seatB.empty_reason, /codex crashed/)
+})
+
+test('a normalizer that fails or returns nothing keeps both answers: seat A typed, seat B raw', async () => {
+  for (const [normalize, why] of [[down('haiku limit'), /normalizer failed: haiku limit/], [() => null, /normalizer returned nothing/]]) {
+    const { result } = await withB(() => 'RECOMMENDATION: b', normalize)
+    assert.equal(result.seatA.verdict.recommendation, 'a')
+    assert.equal(result.seatB.raw, 'RECOMMENDATION: b')
+    assert.match(result.seatB.empty_reason, why)
+  }
+})
+
+test('a sonnet seat runs at high by default and refuses more', async () => {
+  const { calls } = await panel(V('a'), '', null, { seatModel: 'sonnet' })
+  assert.equal(calls[0].opts.effort, 'high')
+  await assert.rejects(P.run({ briefPath: '/b.md', options, seatModel: 'sonnet', seatEffort: 'xhigh' }), /above high/)
+})

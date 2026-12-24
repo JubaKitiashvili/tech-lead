@@ -17,11 +17,6 @@ hooks:
       hooks:
         - type: command
           command: "node \"${CLAUDE_PLUGIN_ROOT}/scripts/hooks/agent-pin.mjs\""
-  SubagentStop:
-    - matcher: "tech-lead:fast-worker|tech-lead:deep-reasoner|general-purpose|Explore"
-      hooks:
-        - type: command
-          command: "node \"${CLAUDE_PLUGIN_ROOT}/scripts/hooks/report-check.mjs\""
 metadata:
   author: Juba Kitiashvili
   tags: [orchestration, delegation, multi-agent, model-selection]
@@ -38,27 +33,26 @@ with arguments, treat them as the goal to orchestrate.
 
 ## Core principle
 
-The orchestrator is the main-session model. By default that is Opus 5.5:
-the `default` model on Pro, Max, Ultra, Team, Enterprise and the Anthropic API,
-and the target of the `opus` alias from Claude Code v2.1.280. It can also be
-Fable 5.2, which is a default nowhere: it runs only when the owner picks it
-with `/model fable`.
+The orchestrator is the main-session model. By default that is Opus 5.6: the
+`default` model on Pro, Max, Ultra, Team and the Anthropic API, and the target
+of the `opus` alias from Claude Code v2.1.354 (Enterprise still defaults to
+Opus 5.5). It can also be Fable 5.2, which is a default nowhere: it runs only
+when the owner picks it with `/model fable`.
 
 - It keeps all substantive reasoning: architecture calls, iterative debugging,
   tradeoff decisions, synthesis, and final review.
 - It is always a Claude model. GPT (Codex) is only ever a delegate or peer.
-- **When the main session runs on Sonnet 5.5,** lean harder on the Codex peer
-  for the heavy reasoning, and send it `--effort xhigh`. Anthropic positions
-  Sonnet 5.5 for well-scoped work: "For the hardest long-horizon work, an
-  Opus model is the better choice."
-- **After a model switch,** such as `/model sonnet` after a limit message,
-  the new model starts on a cold cache and, unless it is Fable 5.2, cannot
-  read the earlier model's thinking. Keep decisions in plain text or a plan
-  file. A switch does not lift session or weekly limits. Before a switch
-  you choose, run `/compact`: the new model pays the cache-write price on
-  the whole conversation. Once this skill
-  has run in a session, a hook tells you when the session model changes,
-  an automatic fallback included: a `[tech-lead] The session model changed`
+- **When the main session runs on Sonnet 5.6,** lean harder on the Codex peer
+  for the heavy reasoning, and send it `--effort xhigh`. Sonnet fits
+  well-scoped work, not the hardest long-horizon work.
+- **After a model switch,** such as `/model sonnet` after a limit message, the
+  new model starts on a cold cache and may not be able to read the earlier
+  model's thinking: nothing else reads Opus 5.6's, Fable 5.2 included. Keep
+  decisions in plain text or a plan file. A switch does not lift session or
+  weekly limits. Before a switch you choose, run `/compact`: the new model
+  pays the cache-write price on the whole conversation. Once this skill has
+  run in a session, a hook tells you when the session model changes, an
+  automatic fallback included: a `[tech-lead] The session model changed`
   notice arrives with your next request. Act on it.
 - **Codex settings.** Never hardcode a GPT model name: Codex takes its model
   from `~/.codex/config.toml`. Valid Codex efforts are
@@ -70,12 +64,12 @@ reviews and synthesizes, and no delegate runs on Fable.
 | Session model | Use it for |
 |---|---|
 | Fable 5.2 | `/tech-lead` on a long or ambiguous multi-part goal; a `/tech-lead:loop` run over many items; root-cause work across subsystems; synthesis after a panel or a research run. |
-| Opus 5.5 | `/tech-lead:quick`; one well-scoped item; anything security-shaped; and the rest of the week once Fable has used its share of the plan's limit. |
+| Opus 5.6 | `/tech-lead:quick`; one well-scoped item; anything security-shaped; and the rest of the week once Fable has used its plan limit or credits. |
 
-- **No agent inherits the session model.** Every delegate keeps its own
-  alias, so the bench costs the same as on an Opus session. On an Agent
-  call, always pass `model`; never pass `"fable"`. For the workflows and the
-  bench, `node scripts/check.mjs` enforces both.
+- **No agent inherits the session model.** Every delegate keeps its own alias,
+  so the bench costs the same as on an Opus session. On an Agent call, always
+  pass `model` (`tech-lead:` agents pin their own); never pass `"fable"`. For
+  the workflows and the bench, `node scripts/check.mjs` enforces both.
 - **A fork is not delegation.** It copies the lead's context onto the lead's
   model, so it costs what the main session costs. Never fork work a bench
   agent could do.
@@ -96,10 +90,11 @@ reviews and synthesizes, and no delegate runs on Fable.
   subagents to review its own work, and the panel and the Codex peer already
   do that review. Go above `high` only for a turn that needs it, such as
   reconciling a split panel.
-- **Security work.** A request flagged for cybersecurity or biology re-runs
-  on an older Opus model, and the session then stays on it. Give a security
-  audit an Opus executor from the first step and read its reports only.
-  Check `/model` after a security task.
+- **Security work.** A request flagged for cybersecurity, biology,
+  cryptanalysis or LLM research re-runs on an older model, on an Opus lead
+  too, and the session then stays on it. Give a security audit an Opus
+  executor from the first step and read its reports only. Check `/model` after
+  a security task.
 - **A declined task** is re-run unchanged on another tier. Never reword it
   to get it through.
 - **Rules you write down.** Fable 5.2 applies a written rule to the letter,
@@ -129,14 +124,13 @@ context terms anyway. There are two exceptions:
 
 | Delegate | Model | Use for |
 |----------|-------|---------|
-| `Explore` (built-in) | Inherits the main model (capped at Opus) unless you pass `model`. Always pass `model: "sonnet"`, or `"haiku"` for pure lookups. A plugin cannot override the built-in. | Codebase search and read-only fan-out. Returns conclusions, not file dumps. |
-| `tech-lead:fast-worker` | Sonnet 5.5, `effort: high` | Repetitive multi-file edits, boilerplate from a spec, running tests/builds and reporting. Needs a complete spec and a check (see "Who writes the code" below). |
-| `tech-lead:deep-reasoner` | Opus 5.5, `effort: xhigh`, in a fresh context (sees only the brief) | Independent deep analysis of a well-scoped problem. Seat A of the panel. |
+| `Explore` (built-in) | Inherits the main model (on a Fable session, Opus with a subscription or Console account) unless you pass `model`. Always pass `model: "sonnet"`, or `"haiku"` for pure lookups. A plugin cannot override the built-in. | Codebase search and read-only fan-out. Returns conclusions, not file dumps. |
+| `tech-lead:fast-worker` | Sonnet 5.6, `effort: high` | Repetitive multi-file edits, boilerplate from a spec, running tests/builds and reporting. Needs a complete spec and a check (see "Who writes the code" below). |
+| `tech-lead:deep-reasoner` | Opus 5.6, `effort: xhigh`, in a fresh context (sees only the brief) | Independent deep analysis of a well-scoped problem. Seat A of the panel. |
 | `tech-lead:triage` | Haiku 5.5, `effort: high` set by the workflow, Read-only, schema-enforced via `tech-lead:triage` workflow | The loop's §4 second-check only (see `/tech-lead:loop`). |
 | Codex (`codex:codex-rescue`) | GPT, via the Codex CLI config | Peer engineer from a different model family. Seat B of the panel. |
 
-Model names assume the Anthropic API and Claude Code v2.1.293 or later
-(v2.1.321 for a Fable 5.2 main session). See
+Model names assume the Anthropic API and Claude Code v2.1.354 or later. See
 Models and effort below.
 
 **Codex prompts.**
@@ -161,50 +155,51 @@ value is independence. A fork inherits your context and your leanings.
 
 ## Models and effort
 
-Checked against Anthropic's docs on 2026-11-10, for Claude Code 2.1.321 on
-the Anthropic API. Sources, measurements and history are in
+Checked against Anthropic's docs on 2026-12-24, for Claude Code 2.1.358 on the
+Anthropic API. Sources, measurements and history are in
 `references/models-and-effort.md`.
 
 **Use aliases, not model IDs.** Agent frontmatter and `agent()` calls name
-`opus`, `sonnet` or `haiku`: today Opus 5.5, Sonnet 5.5 and Haiku 5.5. Never
-name `fable` or `best` in an agent or workflow. Off the Anthropic API the
-aliases resolve to older models.
+`opus`, `sonnet` or `haiku`: today Opus 5.6, Sonnet 5.6 and Haiku 5.5. Never
+name `fable` or `best` in an agent or workflow. An `opus` delegate of an Opus
+lead runs on the lead's version. Off the Anthropic API `haiku` is Haiku 4.5.
 
 **Which tier for what:**
 
 | Model | Fit |
 |---|---|
-| Opus 5.5 | Complex work that needs careful judgment, and long-horizon agentic work. |
-| Sonnet 5.5 | Well-scoped work with a clear spec and a way to check the result. |
+| Opus 5.6 | Complex work that needs careful judgment, and long-horizon agentic work. |
+| Sonnet 5.6 | Well-scoped work with a clear spec and a way to check the result. |
 | Haiku 5.5 | Classification, extraction, routing and lookups. It takes effort and defaults to `medium`. |
 
 **Fable leads at most; it is never a delegate.** The owner may run the main
 session on Fable 5.2 for long, ambiguous work (rules in Core principle). No
 agent or workflow names it, and the checks enforce that. Fable costs 2x Opus
-5.5 per token. On a Fable session the plugin keeps Fable's share of the
-limit for judgment; it does not lower the total cost of a run. Re-check when
-the next Fable model ships.
+5.6 per token. On a Fable session the plugin keeps Fable's share of the limit
+for judgment; it does not lower the total cost of a run. Re-check when the
+next Fable model ships.
 
 **Who writes the code.** Spec-complete edits that have a verify step go to
-`fast-worker` on Sonnet 5.5. Edits tangled with judgment calls stay in the
-main session on Opus 5.5; on a Fable session "Fable decides, Opus writes"
-in Core principle applies.
+`fast-worker` on Sonnet 5.6. Edits tangled with judgment calls stay in the
+main session on Opus 5.6; on a Fable session "Fable decides, Opus writes" in
+Core principle applies.
 
 **Effort before tier.** Levels are calibrated per model, so do not carry a
-setting over from an older model. Before you raise anything, check that the
-delegate can verify its own work (a test, a build, a script): that is often
-cheaper than more effort. Then climb one step at a time:
+setting over from an older model. Opus 5.6 and Sonnet 5.6 start at `medium`,
+also when a higher level was saved for 5.5: set it again with `/effort`.
+Before you raise anything, check that the delegate can verify its own work (a
+test, a build, a script): that is often cheaper than more effort. Then climb
+one step at a time:
 
 1. `medium`: day-to-day work with a clear scope.
 2. `high`: work where verification matters or edge cases are likely.
 3. `xhigh`: long-running agentic work, and where a gain was measured.
-4. If Opus 5.5 at `xhigh` hits the same problem twice, change the approach
+4. If Opus 5.6 at `xhigh` hits the same problem twice, change the approach
    (re-plan, split the problem, find the missing fact). Then get an
-   independent look from the Codex peer or a fresh-context `deep-reasoner`.
-   If the problem is still open, tell the owner that moving the session to
-   Fable 5.2 (`/model fable`) is Anthropic's documented next step. It is the
-   owner's call, because it changes cost. `max` on Opus 5.5 is the last
-   effort step.
+   independent look from the Codex peer or a fresh-context `deep-reasoner`. If
+   the problem is still open, tell the owner that moving the session to Fable
+   5.2 (`/model fable`) is Anthropic's documented next step. It is the owner's
+   call, because it changes cost. `max` on Opus 5.6 is the last effort step.
 
 On a Fable 5.2 main session the ladder is shorter: `high` is the working
 level. If Fable 5.2 at `high` hits the same problem twice, change the
@@ -220,19 +215,15 @@ holds for the invoking turn and replaces the session level in both
 directions. `/tech-lead` sets none, so that a session raised to `xhigh` does
 not plan at `high`. Run `/tech-lead` at `high` or above.
 
-**Pin effort on delegates.** With no `effort` in its frontmatter or its
-call, a delegate on the session's own model runs at the session's level, and
-a delegate on another model runs at that model's default.
-`CLAUDE_CODE_EFFORT_LEVEL` overrides even a pin. `fast-worker` pins `high`
-and `deep-reasoner` pins `xhigh`; the workflows pin Haiku at `high` for
-triage and `low` for the seat-B mapping. Pass `effort` with an Explore call;
-without it, Explore runs at its model's default, `medium`. Keep Sonnet 5.5
-at `high` or below: at `xhigh` and `max` it starts its own review rounds and
-widens scope.
-
-**Advisor.** `/advisor opus` is Claude Code's documented pairing for a
-Sonnet main session. It is experimental and Anthropic-API only. The advisor
-reads the whole conversation, so it never replaces an independent panel seat.
+**Pin effort on delegates.** With no `effort` in its frontmatter or its call,
+a delegate takes the invoking skill's level, then
+`CLAUDE_CODE_SUBAGENT_EFFORT`, then the session's level on the session's own
+model or the default on another. `CLAUDE_CODE_EFFORT_LEVEL` overrides even a
+pin. `fast-worker` pins `high` and `deep-reasoner` pins `xhigh`; the workflows
+pin Haiku at `high` for triage and `low` for the seat-B mapping. Pass `effort`
+with an Explore call; without it, nothing sets the level you meant. Keep
+Sonnet at `high` or below: above it Sonnet 5.5 started its own review rounds
+and widened scope, and Sonnet 5.6 is not measured there.
 
 ## Process
 
@@ -278,9 +269,11 @@ reads the whole conversation, so it never replaces an independent panel seat.
      per agent.
    - Give an agent a `name` when you may need to follow up with it:
      `SendMessage` continues it with its context intact.
-   - Every Agent call carries `model` and `effort`, also a one-off helper
-     that only runs a few commands or reads a file for you: without `model`
-     it runs on the session's model, and a hook refuses it.
+   - Every Agent call carries `model` and `effort`, also a one-off helper that
+     only runs a few commands or reads a file for you: without `model` a
+     built-in type runs on the session's model, and a hook refuses it. Only
+     `tech-lead:` agents may go without: their files pin both (`triage` takes
+     its effort from the workflow).
    - With a plan file, dispatch the `wave` that `next` prints, with each
      task's `model` and `effort` from the plan, and mark each task `running`.
 4. **Verify against ground truth.** Treat a subagent's "done" as a claim,
@@ -559,16 +552,11 @@ model is fixed by its agent file or by the row.
   follow-ups.
 - **`references/decision-contracts.md`**: the reflex rules and the JSON
   contracts used by the workflows and the triage agent.
-- **`scripts/hooks/report-check.mjs`**: a hook that checks each delegate's
-  final report against the report contract and only records what it finds
-  (sizes and problem names, never the text). It blocks nothing. `node
-  ${CLAUDE_PLUGIN_ROOT}/scripts/hooks/report-check.mjs summary` prints the
-  counts per agent type.
 - **`workflows/`**: `panel.js`, `fanout.js`, `research.js`, `triage.js` (registered as `tech-lead:panel-seats`, `tech-lead:fanout`, `tech-lead:research-lanes` and `tech-lead:triage`; the panel and research workflows carry their own names so they never shadow the `/tech-lead:panel` and `/tech-lead:research` skills).
 
 ## Prerequisites
 
-- Claude Code 2.1.293 or later, `git`, and `gh` logged in.
+- Claude Code 2.1.354 or later, `git`, and `gh` logged in.
 - Optional: the Workflow tool, and the Codex plugin for panel seat B.
 
 ## Limitations
@@ -576,8 +564,8 @@ model is fixed by its agent file or by the row.
 - Only the top-level session runs this skill. A subagent, workflow agent or
   teammate does not.
 - A delegate starts with a fresh context and knows only its brief.
-- The model names assume the Anthropic API. On Bedrock, Vertex and Foundry
-  the aliases resolve to older models.
+- The model names assume the Anthropic API. Elsewhere `haiku` is Haiku 4.5,
+  and some Bedrock setups and gateways keep older Opus and Sonnet versions.
 
 ## Troubleshooting
 
