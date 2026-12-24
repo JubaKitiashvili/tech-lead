@@ -404,7 +404,7 @@ test('time grows with the length, also for hostile text', () => {
   const near = ['a', 'A', '0', '-', '_', '=', '.', '/', '\\', '"', "'", '%', '$', ' ', '\n', '\u200b', '\u001b[', 'a_', 'a.', 'a-', 'aB', 'A1', 'a1', '%41', '\\"', '"+"', '${', '$(', '{{',
     'eyJ', 'eyJaaaaaaaa.', 'a://', 'a://b:', 'a://b:c@', 'https://u:p', '://', 'curl ', 'curl -u ', 'curl -u a:b ', ' -u a:b', 'bearer ', 'token=', 'token="', "token=\\'", 'token= ', 'token=a&', 'token: ',
     'token=1a2b3c4d ', '--token ', 'password', 'sshpass -p ', 'aws_secret_access_key', 'aws_secret_access_key=', 'secret_', 'sk' + '-', 'sk' + '-ant-', 'gh' + 'p_', 'SG' + '.a', 'dp' + '.st.', 'xo' + 'xb-', '1:', '12345678:AA',
-    'token==', 'A="', 'A="\\"\n', 'TOKEN=\\\n', 'TOKEN="a\n', 'TOKEN=a\n', "TOKEN='\\'\n", 'gh' + 's_1_eyJ', 'gh' + 's_1_eyJaaaaaaaaaaaa.', 'xo' + 'xd-%2B', 'curl -x a -H "', 'curl -u a: b ', 'curl \\\n', '$A ', '#a:', 'token: string ',
+    'token==', 'A="', 'A="\\"\n', 'TOKEN=\\\n', 'TOKEN="a\n', 'TOKEN=a\n', "TOKEN='\\'\n", 'gh' + 's_1_eyJ', 'gh' + 's_1_eyJaaaaaaaaaaaa.', 'xo' + 'xd-%2B', 'curl -x a -H "', 'curl -u a: b ', 'curl \\\n', '$A ', '#a:', 'curl "', "curl '\n", 'curl a"b"', 'curl $(', 'curl $(a(', 'curl ${', 'curl a\\ b', 'curl -u"a:b"', 'curl `', 'curl "\\"\n', '"\'`', 'TOKEN=a"b,', 'TOKEN=a",\'; ', '"TOKEN=a"b', '\\\\"', 'TOKEN="\\\\"', '--token a" ', 'a(', 'token: string ',
     MARK('BEGIN', 'PGP ').replace('KEY', 'KEY BLOCK') + '\nlQ', MARK('BEGIN'), MARK('BEGIN') + '\n', MARK('BEGIN') + '\\n' + made(64), MARK('END'), '-----BEGIN A ', '<secret 1 chars ']
   const runs = { scanString: scan, maskText, cleanText, judgeValue: text => judgeValue(text, { name: 'TOKEN' }), pemKind, secretName, norm, envLines }
   const forms = [(piece, n) => fill(piece, n), (piece, n) => 'token="' + fill(piece, n), (piece, n) => 'admin' + fill(piece, n) + 'z!']
@@ -546,4 +546,79 @@ test('OpenPGP secret keys: real only without a passphrase', () => {
   for (const about of [{ version: 9 }, { tag: 6, isNew: true }, { longest: 1 }]) assert.equal(pemKind(pgp(0, about)), 'encrypted', 'cannot be read')
   assert.equal(scan(pgp(254))[0].certainty, 'skip')
   assert.equal(secretHash(Buffer.alloc(32), pgp(0)), secretHash(Buffer.alloc(32), JSON.stringify(pgp(0))))
+})
+
+// ---- fix round 2
+
+test('curl: the login is found wherever it stands, and half a command is never local', () => {
+  for (const text of [
+    `curl "$BASE"/api -u me:${PASS}`, `curl https://a.dev/"$ID" -u me:${PASS}`, `curl -X POST -d '{"id":"'"$ID"'"}' -u me:${PASS} https://a.dev`,
+    `curl -o out\\ file -u me:${PASS} https://a.dev`, `Bash(curl "$BASE"/x -u me:${PASS}:*)`, `curl -u a:${PASS} http://localhost -H "A: b"'c' https://a.dev`,
+    JSON.stringify({ cmd: `curl "$BASE"/api -u me:${PASS}` }), `bash -c "curl "$BASE"/api -u me:${PASS}"`, `{"a":"curl $BASE -u me:${PASS}","b":"http://localhost"}`,
+    // A quote that is not closed, and what a shell puts in.
+    `curl "https://a.dev -u me:${PASS}`, `curl -H "A: b -u me:${PASS} http://localhost`, `curl -H "A: b" http://localhost 'x -u me:${PASS}`,
+    `curl -H "T: $(date +%s -u)" -u me:${PASS} https://a.dev`, `curl https://a.dev/$(date +%s "-u") -u me:${PASS}`, `curl https://a.dev/\`date +%s\` -u me:${PASS}`,
+    `curl $(host of it -u me:${PASS}`, `curl \${BASE:-a b}/x -u me:${PASS}`, `curl -u me:${PASS} \`localhost\``, `curl -u me:${PASS} $(echo localhost)`,
+    // Lines that go on, and more than one command.
+    `curl \\\n  "$BASE"/x \\\n  -u me:${PASS}`, `curl -s \\\r\n  -u me:${PASS} http://localhost \\\r\n  https://a.dev`, `curl http://localhost && curl -u me:${PASS} https://a.dev`,
+    `curl http://localhost; curl -u me:${PASS} https://a.dev`, `curl -d 'a | b && c; d' -u me:${PASS} https://a.dev`, `curl -d 'a | b' -u me:${PASS} http://localhost https://a.dev`,
+    `curl "-u" "me:${PASS}" https://a.dev`, `curl -u"me:${PASS}" https://a.dev`, `curl --user=me:"${PASS}" https://a.dev`, `curl -u me':'${PASS} https://a.dev`,
+    `curl -u 'me:${PASS.slice(0, 5)}'"${PASS.slice(5)}" https://a.dev`, `don't run curl "$BASE"/x -u me:${PASS}`,
+    `curl -H "Ab -u me:${PASS} http://localhost`, `curl -H $(host -u me:${PASS} http://localhost`,
+    // Which quotes are open where the command starts.
+    `don't run curl -H ' a' -u me:${PASS} https://a.dev`, `"x\ncurl -H " a" -u me:${PASS} https://a.dev`, `"a 'b" curl -H " a" -u me:${PASS} https://a.dev`,
+  ]) {
+    const shown = text.replaceAll(PASS, '…')
+    assert.deepEqual(live(scan(text)).map(h => [h.kind, h.certainty, h.value]), [['basic-auth', 'look', PASS]], shown)
+    assert.equal(sharesPiece(maskText(text), PASS, 4), false, shown)
+  }
+  const cut = `curl -u me:${PASS.slice(0, 5)}\\\n${PASS.slice(5)} https://a.dev`
+  assert.deepEqual(live(scan(cut)).map(h => h.value), [PASS], 'a line cut in a word')
+  assert.equal(maskText(cut), 'curl -u me:<secret 14 chars lower+upper+digits+symbols> https://a.dev')
+  for (const text of [
+    `curl http://localhost/"$ID" -u me:${PASS}`, `curl -d '{"id":"'"$ID"'"}' -u me:${PASS} http://localhost`, `curl -o out\\ file -u me:${PASS} http://localhost`,
+    `curl -u me:${PASS} http://localhost && curl https://a.dev`, `curl -u me:${PASS} http://localhost/$(date +%s)`, `{"a":"curl -u me:${PASS} http://localhost","b":"https://a.dev"}`,
+    `curl -s \\\n  -u me:${PASS} \\\n  http://localhost`, `'curl -u me:${PASS} http://localhost', 'https://a.dev'`, `curl -u "me:$PASS" https://a.dev`, `curl -u "me:$(pass show x)" https://a.dev`,
+    `curl -u me:\`pass show x1\` https://a.dev`,
+  ]) assert.deepEqual(live(scan(text)), [], text.replaceAll(PASS, '…'))
+})
+
+test('an unquoted value is masked past its inner quotes, and what follows a string stays', () => {
+  for (const v of ['x9K"),Qw7' + 'Zr2pL4', "x9K',Qw7" + 'Zr2pL4', 'x9K"\'Qw7' + 'Zr2pL4', 'x9K`:Qw7' + 'Zr2pL4']) {
+    for (const text of [`run DB_PASSWORD=${v} now`, `it's DB_PASSWORD=${v} now`]) assert.equal(maskText(text), text.replace(v, maskText('TOKEN=' + v).slice(6)), v.slice(3, 6))
+    assert.ok(!sharesPiece(maskText(`run DB_PASSWORD=${v} now`), v, 4))
+  }
+  let shown = 0
+  for (let i = 0; i < 3000; i++) {
+    const v = made(20, SYMBOLS, 'm' + i)
+    if (!/^["'`\\]/.test(v) && valueKind(v) === 'real' && sharesPiece(maskText(`run DB_PASSWORD=${v} now`), v, 8)) shown++
+  }
+  assert.equal(shown, 0)
+  const m = maskText('TOKEN=' + PASS).slice(6)
+  for (const text of [`{"a":"TOKEN=${PASS}","b":"see"}`, `{"token":"${PASS}","b":"see"}`, `['run TOKEN=${PASS}','b']`, `{\\"a\\":\\"TOKEN=${PASS}\\",\\"b\\":1}`, `it's "TOKEN=${PASS}","b"`, `"TOKEN="${PASS}","b":1`]) {
+    assert.equal(maskText(text), text.replace(PASS, m))
+  }
+})
+
+test('facts keep a name with digits and both cases', () => {
+  for (const name of ['oauth2ClientSecret', 'apiV2AccessToken', 'K8S_SA_TOKEN_PROD1']) assert.equal(facts({ kind: 'x', name, value: PASS }).name, name)
+  const token = FAKES['stripe-live']
+  for (const name of [token, `a_${token}`, `see ${token}`, token.slice(0, 12) + '\u200b' + token.slice(12), token.slice(0, 12) + '\t' + token.slice(12), `x${'y'.repeat(90)} ${token}`, PASS + '_1', `p_${PASS.slice(0, 6)}\u200b${PASS.slice(6)}`]) {
+    assert.equal(facts({ kind: 'x', name, value: PASS }).name, '', name.slice(0, 3))
+  }
+})
+
+test('a value that ends in backslashes ends at its quote', () => {
+  const key = Buffer.alloc(32, 7), json = JSON.stringify
+  for (const v of [PASS + '\\', PASS + '\\\\', PASS + '\\"', PASS + '"\\', PASS + '\\"x\\']) for (const [what, text] of [
+    ['json', json({ password: v, b: 'see' })], ['json in json', json(json({ password: v, b: 'see' }))], ['json in json in json', json(json(json({ password: v, b: 'see' })))],
+  ]) {
+    const where = `${what} ${v.slice(PASS.length)}`, [hit, ...more] = live(scan(text))
+    assert.equal(more.length, 0, where)
+    assert.equal(secretHash(key, hit.value), secretHash(key, v), where)
+    assert.ok(maskText(text).includes('see'), where)
+  }
+  for (const v of [PASS + '\\', PASS + '\\\\']) for (const same of [json(v), json(json(v))]) assert.equal(secretHash(key, same), secretHash(key, v))
+  assert.equal(scan(`"token: \\"${PASS}"`)[0].value, PASS, 'ended by the string around')
+  assert.equal(scan(`{\\\\"token\\\\": \\\\"${PASS}\\\\"}`)[0].value, PASS, 'escaped twice in a script')
 })
