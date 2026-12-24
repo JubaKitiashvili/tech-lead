@@ -40,7 +40,7 @@ test('CLAUDE_CODE_SUBAGENT_MODEL covers general-purpose and claude, never Explor
   for (const subagent_type of ['general-purpose', 'claude', undefined]) assert.equal(refusal(call({ subagent_type }), env), null, String(subagent_type))
   for (const subagent_type of ['Explore', 'Plan']) assert.equal(refusal(call({ subagent_type }), env), REASON, subagent_type)
   // `inherit` is the same as unset, and a delegate never runs on Fable.
-  for (const model of ['', ' ', 'inherit', 'fable', 'claude-fable-5-2', 'claude-mythos-5-2', 'best']) {
+  for (const model of ['', ' ', 'inherit', 'fable', 'claude-fable-5-2', 'claude-mythos-5-2']) {
     assert.equal(refusal(call({ subagent_type: 'general-purpose' }), { CLAUDE_CODE_SUBAGENT_MODEL: model }), REASON, model)
   }
   assert.equal(run(JSON.stringify(call({ prompt: 'x' })), env).stdout, '')
@@ -61,7 +61,9 @@ test('a forced model that is Fable or the session\'s own passes with a note, any
     const r = run(JSON.stringify(call({ subagent_type: 'Plan', prompt: 'x' })), env)
     assert.deepEqual(JSON.parse(r.stdout), { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: FORCED_NOTE } }, String(model))
   }
-  assert.equal(run(JSON.stringify(call({ prompt: 'x' })), { ...FORCE, CLAUDE_CODE_SUBAGENT_MODEL: 'opus' }).stdout, '')
+  // `best` is the same model as `opus` from Claude Code 2.1.321.
+  for (const model of ['opus', 'best']) assert.equal(run(JSON.stringify(call({ prompt: 'x' })), { ...FORCE, CLAUDE_CODE_SUBAGENT_MODEL: model }).stdout, '', model)
+  assert.equal(run('{"tool_name":"Agent","tool_input":7}', FORCE).stdout, '')
   assert.equal(forcedNote(call({ prompt: 'x' }), {}), null)
   assert.equal(forcedNote(call({ prompt: 'x' }, { agent_id: 'a1' }), FORCE), null)
   assert.equal(forcedNote({ tool_name: 'Bash', tool_input: {} }, FORCE), null)

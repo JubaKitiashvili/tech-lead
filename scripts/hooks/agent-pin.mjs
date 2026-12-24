@@ -38,7 +38,7 @@ export const REASON = [
 ].join(' ')
 
 export const FORCED_NOTE = [
-  '[tech-lead] CLAUDE_CODE_SUBAGENT_MODEL_FORCE is on and names no model below Fable, so a delegate runs on the session\'s model or on Fable, and you cannot pass another.',
+  '[tech-lead] CLAUDE_CODE_SUBAGENT_MODEL_FORCE is on and names no model below Fable, so this delegate can run on the session\'s model or on Fable, and you cannot pass another.',
   'If that model is Fable, tell the user once: set CLAUDE_CODE_SUBAGENT_MODEL to `opus` or `sonnet`, or turn the force off. Do not change the setting yourself.',
 ].join(' ')
 
@@ -46,12 +46,13 @@ const forced = env => /^(1|true|yes|on)$/i.test(String(env.CLAUDE_CODE_SUBAGENT_
 // The model the owner set for delegates, or '' when it is none, the session's own, or Fable.
 const presetBelowFable = env => {
   const preset = String(env.CLAUDE_CODE_SUBAGENT_MODEL || '').trim()
-  return /fable|mythos|best|inherit/i.test(preset) ? '' : preset
+  return /fable|mythos|inherit/i.test(preset) ? '' : preset
 }
 
 // The note for a call that passes only because the model is forced, or null.
 export const forcedNote = (input, env = process.env) => {
-  if (!input || input.tool_name !== 'Agent' || input.agent_id || !input.tool_input) return null
+  if (!input || input.tool_name !== 'Agent' || input.agent_id) return null
+  if (!input.tool_input || typeof input.tool_input !== 'object') return null
   return forced(env) && !presetBelowFable(env) ? FORCED_NOTE : null
 }
 

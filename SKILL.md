@@ -91,7 +91,7 @@ reviews and synthesizes, and no delegate runs on Fable.
   do that review. Go above `high` only for a turn that needs it, such as
   reconciling a split panel.
 - **Security work.** A request flagged for cybersecurity, biology,
-  cryptanalysis or LLM research re-runs on an older model, on an Opus lead
+  cryptanalysis or LLM research can re-run on an older model, on an Opus lead
   too, and the session usually stays on it. Give a security audit an Opus
   executor from the first step and read its reports only. Check `/model` after
   a security task.
