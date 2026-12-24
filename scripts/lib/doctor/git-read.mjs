@@ -11,8 +11,8 @@
 // readGit(cwd, args, {input, onStdout, buffer, env, vars, timeoutMs = 10000}) -> Promise<string |
 //   Buffer>: stdout, as text without its one trailing newline. env is the owner's environment
 //   (default process.env), of which git sees what childEnv keeps. vars are variables for this
-//   call, only those in VAR_NAMES. Only the commands and options in COMMANDS are run, and only
-//   ones that read; anything else is a TypeError. `commit-tree` needs a GIT_OBJECT_DIRECTORY of
+//   call, only those in VAR_NAMES. Only the commands and options in COMMANDS (both in
+//   git-commands.mjs) are run, and only ones that read; anything else is a TypeError. `commit-tree` needs a GIT_OBJECT_DIRECTORY of
 //   its own in vars. The working folder is the one that holds the .git, whatever core.worktree
 //   says. Throws with code TIMEOUT, UNSAFE_CONFIG (a filter or hook that cannot be switched off,
 //   or a folder that is not confirmed, see below), NO_GIT (none outside the project), OLD_GIT
@@ -23,6 +23,10 @@
 //   detail 'worktree-moved' (moved by hand: `git worktree repair` helps) or 'separate-git-dir'
 //   (made with --separate-git-dir, which leaves no way back: refused, unless its core.worktree is
 //   set to the folder), or none.
+//   What git reads there must be the repository's own too: a link out of the git folder (in its
+//   refs, logs, objects, HEAD, index or worktree records), refs kept in another folder and a
+//   commondir of another repository are UNSAFE_CONFIG. objects/info/alternates is accepted. So is
+//   a bare repository, by readGit and readBlobs; for openRepo it is NOT_A_REPO.
 // readBlobs(cwd, oids, onBlob, {deadline, env}) -> Promise<void>: onBlob(oid, Buffer) for each
 //   full object id, in the given order, one at a time; the Buffer is null for an object that this
 //   clone does not hold or that is over 64 MB. oids is a sync or async iterable. Throws TIMEOUT
@@ -43,6 +47,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { childEnv, findTool, isInside, tool } from './exec.mjs'
+import { checkedArgs } from './git-commands.mjs'
 import { listInside, readInside } from './read.mjs'
 import { hasPlainRefs, isOffsite, samePlace } from './remote.mjs'
 
@@ -52,6 +57,8 @@ const OLDEST_GIT = [2, 40]
 const OLDEST_FOR_PARTIAL = [2, 45] // the first with GIT_NO_LAZY_FETCH
 const MAX_BLOB = 64 * 1024 * 1024
 const OIDS_PER_WRITE = 500
+const MAX_FOLDERS = 50000 // and links, in one git folder
+const LINKS_MS = 3000
 
 // LC_ALL: "dubious ownership" is recognised by its text. The two ASKPASS programs only fail.
 const VARS = Object.freeze({
@@ -69,101 +76,23 @@ const CONFIG = Object.freeze([
   ['status.submoduleSummary', 'false'], ['diff.submodule', 'short'],
 ])
 
-// The variables one call may add. None of them can name a program or undo a setting above.
-const VAR_NAMES = /^GIT_(?:(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL|DATE)|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES)$/
-
-// A format of our own: not empty, it holds a % or starts with format:, so that git does not look
-// the name up in the project's settings. No signature (starts gpg) and no description (starts git).
-const FORMAT = String.raw`(?:|(?=t?format:|[\s\S]*%)(?![\s\S]*%[-+ ]?(?:G|\(describe))[\s\S]*)`
-const REF_FORMAT = String.raw`=(?![\s\S]*(?:signature|describe))[\s\S]*`
-const RANGE = '--all|--not|--stdin|--(?:branches|remotes|tags|glob|exclude)(?:=.*)?|--reflog|-\\d+|-n|--max-count=\\d+|--(?:since|until|after|before)=.*'
-  + '|--(?:no-)?merges|--first-parent|--no-walk|--reverse|--(?:topo|date|author-date)-order|--boundary'
-const only = (...options) => new RegExp(`^(?:${options.join('|')})$`)
-
-// Each command the doctor runs: `options`, every option it may get, spelled out, because git also
-// takes any clear beginning of one; `first`, what goes in front; `check`, what else must hold.
-// An option that starts a program of the project, prints a patch or writes does not belong here.
-const COMMANDS = {
-  // Without dirty, git starts a second git in each submodule.
-  status: {
-    options: only(
-      '--porcelain(?:=(?:v?[12]))?', '-z', '--branch', '--untracked-files=(?:all|normal|no)', '--no-renames',
-      '--ignored(?:=\\w+)?', '--ignore-submodules=(?:dirty|all)',
-    ),
-    first: ['--ignore-submodules=dirty'],
-    check: ({ options }) => options.some(o => o.startsWith('--porcelain')),
-  },
-  // The format in front replaces the project's format.pretty; the caller's own comes later and wins.
-  log: {
-    options: only(
-      RANGE, '--raw', '--name-only', '--name-status', '-z', '-c', '-m', '--root', '--no-renames', '--no-abbrev',
-      '--diff-filter=\\w+', '--ignore-submodules=\\w+', `--(?:format|pretty)=${FORMAT}`,
-    ),
-    first: ['--no-ext-diff', '--no-textconv', '--format=medium'],
-    // Alone, -c and -m ask for a patch.
-    check: ({ options }) => !options.some(o => o === '-c' || o === '-m') || options.some(o => /^--(?:raw|name-only|name-status)$/.test(o)),
-  },
-  'rev-list': { options: only(
-    RANGE, '--objects', '--missing=print', '--parents', '--children', '--timestamp', '--count', '--walk-reflogs',
-    '-g', '--no-object-names', '--left-right',
-  ) },
-  'rev-parse': { options: only(
-    '--verify', '--quiet', '-q', '--short(?:=\\d+)?', '--is-[a-z-]+', '--absolute-git-dir', '--git-dir',
-    '--git-common-dir', '--git-path', '--show-(?:toplevel|prefix|cdup|object-format)', '--path-format=\\w+',
-    '--abbrev-ref', '--symbolic-full-name',
-  ) },
-  'cat-file': { options: only('-[ptse]', '--batch(?:-check)?(?:=.*)?', '--buffer', '--unordered', '-[zZ]') },
-  'ls-files': { options: only(
-    '-[sztcoivu]',
-    '--(?:stage|cached|others|ignored|deleted|unmerged|exclude-standard|full-name|directory|no-empty-directory|error-unmatch)',
-  ) },
-  'ls-tree': { options: only('-[zrtdl]', '--(?:long|name-only|object-only|full-tree|full-name)') },
-  'for-each-ref': { options: only(
-    `--format${REF_FORMAT}`, `--sort${REF_FORMAT}`, '--count=\\d+', '--(?:no-)?(?:contains|merged)(?:=.*)?',
-    '--points-at=.*', '--exclude=.*',
-  ) },
-  'merge-base': { options: only('--is-ancestor', '--all', '-a', '--octopus') },
-  'check-attr': { options: only('-z', '--stdin', '-a', '--all', '--cached') },
-  cherry: { options: only('-v') },
-  // Only staged and saved versions, so that no file is opened. No O (a pager) and no f (a file).
-  grep: {
-    options: only(
-      '--cached', '--no-textconv', '-[zoawEFGPinlLhHcqvI]+', '-e',
-      '--(?:and|or|not|all-match|full-name|line-number|column|only-matching|null|text|ignore-case|word-regexp|name-only|count)',
-    ),
-    values: ['-e'],
-    first: ['--no-textconv'],
-    check: ({ options }) => options.includes('--cached'),
-  },
-  config: {
-    options: only(
-      '--(?:get|get-all|get-regexp|list)', '-l', '-z', '--null', '--name-only', '--show-(?:origin|scope)',
-      '--type=(?:bool|int|bool-or-int|path)', '--bool', '--local', '--worktree',
-    ),
-    check: ({ options }) => options.some(o => /^(?:--get.*|--list|-l)$/.test(o)),
-  },
-  remote: {
-    options: only('--push', '--all'),
-    check: ({ words, args }) => args.length === 0 || (args[0] === 'get-url' && words.length === 2),
-  },
-  worktree: { options: only('--porcelain', '-z'), check: ({ args }) => args[0] === 'list' },
-  'symbolic-ref': { options: only('--quiet', '-q', '--short'), check: ({ words }) => words.length === 1 },
-  // Writes one object, so never into the project.
-  'commit-tree': { options: only('-p', '-m'), values: ['-p', '-m'], check: ({ vars }) => Boolean(vars?.GIT_OBJECT_DIRECTORY) },
-}
-
 const fail = (code, message, detail) => Object.assign(new Error(message), detail ? { code, detail } : { code })
 
 // ---------------------------------------------------------------- the file system, before git
 
 const realPath = file => { try { return fs.realpathSync.native(file) } catch { return null } }
+// A path that a git folder names, resolved as git and the system do it. path.resolve would take
+// `link/..` for the folder that holds the link; it is the one above the link's target.
+const realFrom = (base, named) => realPath(path.isAbsolute(named) ? named : `${base}/${named}`)
+
+const isLink = file => { try { return fs.lstatSync(file).isSymbolicLink() } catch { return false } }
 
 // A small file of a git folder, or null when it is not there. git follows links here, so they are
 // resolved first. One that we cannot read may still mean something to git, so it is no null.
 function readMeta(file) {
   const real = realPath(file)
-  if (real === null) return null
-  const r = readInside(path.dirname(real), path.basename(real), { max: 64 * 1024 })
+  if (real === null && !isLink(file)) return null
+  const r = real === null ? { ok: false } : readInside(path.dirname(real), path.basename(real), { max: 64 * 1024 })
   if (!r.ok) throw fail('UNSAFE_CONFIG', 'a file of the git folder cannot be read')
   return r.text.replace(/[\r\n]+$/, '')
 }
@@ -174,12 +103,16 @@ function gitDirAt(folder) {
   if (dot === null) return null
   if (fs.statSync(dot).isDirectory()) return dot
   const named = readMeta(dot)?.match(/^gitdir: ([\s\S]+)$/)
-  return named ? realPath(path.resolve(folder, named[1])) : null
+  return named ? realFrom(folder, named[1]) : null
 }
 
+// The folder with the refs and objects: gitDir itself, or what its commondir names.
 function commonOf(gitDir) {
   const named = readMeta(path.join(gitDir, 'commondir'))
-  return (named && realPath(path.resolve(gitDir, named))) || gitDir
+  if (named === null) return gitDir
+  const common = realFrom(gitDir, named)
+  if (common === null) throw fail('UNSAFE_CONFIG', 'the commondir of the git folder leads nowhere')
+  return common
 }
 
 const upFrom = dir => { const up = path.dirname(dir); return up === dir ? [dir] : [dir, ...upFrom(up)] }
@@ -188,7 +121,71 @@ const holdersOf = dir => upFrom(dir).filter(p => fs.existsSync(path.join(p, '.gi
 // The folder that a worktree record names; null when it is gone.
 function recordedFolder(record) {
   const dotGit = readMeta(path.join(record, 'gitdir'))
-  return dotGit && realPath(path.dirname(path.resolve(record, dotGit)))
+  return dotGit && realFrom(record, dotGit.replace(/\/\.git$/, '') || '/')
+}
+
+// What decides which files, refs, commits and history git shows, and how many levels of folders to
+// open in each. A link there could show another repository's. objects/info/alternates may name one:
+// ordinary shared clones do that. Links of config, hooks and info are left alone.
+const OWN = Object.entries({ HEAD: 0, index: 0, 'packed-refs': 0, objects: 1, refs: Infinity, logs: Infinity, reftable: Infinity })
+
+// Throws UNSAFE_CONFIG when something in OWN, in the common folder or in a worktree record, is or
+// holds a link that leads out of the common folder, or when a record names another common folder.
+// Folders and links are counted; a file costs next to nothing.
+function checkLinks(common) {
+  const refuse = why => { throw fail('UNSAFE_CONFIG', why) }
+  const until = Date.now() + LINKS_MS, seen = new Set()
+  let left = MAX_FOLDERS
+  // file, or where the link leads; null when there is nothing. The folder of file is resolved.
+  const follow = file => {
+    if (!isLink(file)) return fs.existsSync(file) ? file : null
+    const real = realPath(file)
+    if (real === null) {
+      // An old form of a symbolic ref is a link that only git can follow. Any other error could be
+      // one that git does not get.
+      try { fs.statSync(file) } catch (e) { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return null }
+      refuse('a link in the git folder cannot be followed')
+    }
+    if (!isInside(real, [common])) refuse('a link leads out of the git folder')
+    return real
+  }
+  const inTime = () => { if (left < 0 || Date.now() > until) refuse('the git folder is too large to look through') }
+  const look = (file, levels, plain = false) => {
+    left--
+    inTime()
+    const real = plain ? file : follow(file) // plain: known to be a folder and no link
+    if (real === null || levels === 0 || seen.has(`${levels} ${real}`)) return
+    seen.add(`${levels} ${real}`)
+    const inner = []
+    let folder
+    try {
+      folder = fs.opendirSync(real)
+      for (let entry; (entry = folder.readSync());) {
+        inTime()
+        if (entry.isDirectory() || entry.isSymbolicLink()) inner.push(entry)
+      }
+    } catch (e) {
+      if (e.code === 'ENOTDIR') return
+      if (e.code === 'UNSAFE_CONFIG') throw e
+      refuse('a folder of the git folder cannot be read')
+    } finally { folder?.closeSync() }
+    for (const entry of inner) {
+      const file = path.join(real, entry.name), plain = entry.isDirectory()
+      // A name that is not valid text reaches us changed, and we would look past the link.
+      if (!plain && !isLink(file)) refuse('a link in the git folder cannot be followed')
+      look(file, levels - 1, plain)
+    }
+  }
+  const lookAt = gitDir => { for (const [name, levels] of OWN) look(path.join(gitDir, name), levels) }
+
+  lookAt(common)
+  const records = follow(path.join(common, 'worktrees'))
+  for (const name of (records && listInside(records).names) || []) {
+    const record = follow(path.join(records, name))
+    if (record === null) refuse('a worktree record cannot be read')
+    if (![record, common].includes(commonOf(record))) refuse('a worktree record belongs to another repository')
+    lookAt(record)
+  }
 }
 
 export function findRoots(dir, { env = process.env } = {}) {
@@ -229,10 +226,10 @@ export function findRoots(dir, { env = process.env } = {}) {
 
 // ---------------------------------------------------------------- one git call
 
-// What the calls of one repository share: {env, roots, deadline, execPath?, places: Map}. places
-// holds a promise of placeOf per folder.
+// What the calls of one repository share: {env, roots, deadline, execPath?, places: Map, looked:
+// Set}. places holds a promise of placeOf per folder, looked the common folders checkLinks passed.
 function newSession(dir, env = process.env, deadline = Infinity) {
-  return { env, roots: findRoots(dir, { env }), deadline, places: new Map() }
+  return { env, roots: findRoots(dir, { env }), deadline, places: new Map(), looked: new Set() }
 }
 
 function baseEnv({ env, roots, execPath }) {
@@ -292,19 +289,27 @@ async function readVersion(session, end) {
 // {config, partial}: the settings that empty every filter driver and switch off every hook git
 // knows in this folder, and whether any setting speaks of a partial clone. A linked worktree can
 // have some of its own. core.hooksPath does not reach hooks in the settings.
-const PROGRAMS = '^(filter[.]|hook[.]|extensions[.]partialclone$|remote[.].*[.](promisor|partialclonefilter)$)'
+const PROGRAMS = '^(filter[.]|hook[.]|extensions[.](partialclone|refstorage)$|remote[.].*[.](promisor|partialclonefilter)$)'
 async function readPrograms(session, at, end) {
   let out
   try {
-    out = await spawnGit(session, ['config', '-z', '--name-only', '--get-regexp', PROGRAMS], { ...at, end, buffer: true })
+    out = await spawnGit(session, ['config', '-z', '--get-regexp', PROGRAMS], { ...at, end, buffer: true })
   } catch (e) {
     if (e.code === 1) return { config: [], partial: false }
     throw e
   }
-  if (!isUtf8(out)) throw fail('UNSAFE_CONFIG', 'the name of a filter or hook is not valid text')
   const names = new Set()
   let partial = false
-  for (const key of out.toString('utf8').split('\0').filter(Boolean)) {
+  // "<key>\n<value>", or "<key>" alone. A key holds no newline; a value need not be valid text.
+  for (const entry of out.toString('latin1').split('\0').filter(Boolean)) {
+    const [latin, value = ''] = entry.split(/\n([\s\S]*)/)
+    const bytes = Buffer.from(latin, 'latin1'), key = bytes.toString('utf8')
+    if (!isUtf8(bytes)) throw fail('UNSAFE_CONFIG', 'the name of a filter or hook is not valid text')
+    if (key === 'extensions.refstorage') {
+      // <format>://<folder> takes the refs from any folder.
+      if (value.includes(':')) throw fail('UNSAFE_CONFIG', 'the refs are kept outside the git folder')
+      continue
+    }
     if (/^(?:extensions|remote)\./.test(key)) { partial = true; continue }
     // <section>.<name>.<variable>; the name may be empty and may hold dots.
     const last = key.lastIndexOf('.')
@@ -330,32 +335,51 @@ function placeOf(session, folder, end) {
 
 async function lookAround(session, folder, end) {
   const version = await readVersion(session, end)
-  // Without a work tree of ours: with one given, git calls no repository bare. The path is last
-  // because it may hold a newline.
-  const [out, { config, partial }] = await Promise.all([
+  // Without a work tree of ours: with one given, git calls no repository bare. A path is last, and
+  // alone, because it may hold a newline.
+  const [out, commonDir, { config, partial }] = await Promise.all([
     spawnGit(session, ['rev-parse', '--is-bare-repository', '--is-inside-git-dir', '--is-shallow-repository', '--absolute-git-dir'], { folder, end }),
+    spawnGit(session, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { folder, end }),
     readPrograms(session, { folder }, end),
   ])
   if (partial && !atLeast(version, OLDEST_FOR_PARTIAL)) throw fail('OLD_GIT', 'a partial clone needs git 2.45')
   const [bare, inGitDir, shallow, ...rest] = out.split('\n')
   const gitDir = realPath(rest.join('\n'))
-  const facts = { gitDir, config, shallow: shallow === 'true', noWork: bare === 'true' || inGitDir === 'true' }
-  // git's own answer decides which .git counts, and the file system which folder that is:
-  // core.worktree could name any folder of the owner's.
-  const workTree = holdersOf(folder).find(p => gitDirAt(p) === gitDir)
-  if (!workTree) {
-    if (bare === 'true') return { ...facts, workTree: folder }
-    throw fail('UNSAFE_CONFIG', 'git reads a repository that no .git here names')
+  try {
+    const workTree = await confirm(session, { folder, gitDir, common: realPath(commonDir), bare: bare === 'true' }, end)
+    return { workTree, gitDir, config, shallow: shallow === 'true', noWork: bare === 'true' || inGitDir === 'true' }
+  } catch (e) {
+    if (bare === 'true') e.bare = true // openRepo has another answer then
+    throw e
   }
-  await confirm(session, workTree, gitDir, end)
-  return { ...facts, workTree }
 }
 
+// The folder that git has to take for the working folder; in a bare repository, the one we are in.
 // A .git file, a link or a commondir can name the git folder of any other repository, and the scan
-// would list that one. So the git folder has to point back at the working folder.
-async function confirm(session, workTree, gitDir, end) {
+// would list that one. So the git folder has to point back at the working folder, and nothing that
+// git reads in it may lead out of it.
+async function confirm(session, { folder, gitDir, common, bare }, end) {
   const refuse = detail => { throw fail('UNSAFE_CONFIG', 'the git folder does not belong to this folder', detail) }
-  const common = commonOf(gitDir)
+  if (gitDir === null || commonOf(gitDir) !== common) refuse()
+  let workTree
+  if (bare && upFrom(folder).includes(gitDir)) {
+    if (common !== gitDir) refuse()
+    workTree = folder
+  } else {
+    // git's own answer decides which .git counts, and the file system which folder that is:
+    // core.worktree could name any folder of the owner's.
+    workTree = holdersOf(folder).find(p => gitDirAt(p) === gitDir)
+    if (!workTree) refuse()
+    await confirmBack(session, { workTree, gitDir, common, refuse }, end)
+  }
+  if (!session.looked.has(common)) {
+    checkLinks(common)
+    session.looked.add(common)
+  }
+  return workTree
+}
+
+async function confirmBack(session, { workTree, gitDir, common, refuse }, end) {
   if (common !== gitDir) {
     if (path.dirname(gitDir) !== path.join(common, 'worktrees')) refuse()
     const recorded = recordedFolder(gitDir)
@@ -373,29 +397,12 @@ async function confirm(session, workTree, gitDir, end) {
     if (e.code !== 1) throw e
     refuse('separate-git-dir')
   }
-  if (realPath(path.resolve(gitDir, named)) !== workTree) refuse()
-}
-
-// The arguments for git, or a TypeError for what COMMANDS does not know.
-function guarded([command, ...args], vars) {
-  const known = Object.hasOwn(COMMANDS, command ?? '') ? COMMANDS[command] : null
-  if (!known) throw new TypeError(`git ${command}: not a command the doctor may run`)
-  const options = [], words = []
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--') { words.push(...args.slice(i + 1)); break }
-    if (!args[i].startsWith('-')) { words.push(args[i]); continue }
-    if (!known.options.test(args[i])) throw new TypeError(`git ${command}: an option the doctor may not use: ${args[i]}`)
-    options.push(args[i])
-    if (known.values?.includes(args[i])) i++
-  }
-  if (known.check && !known.check({ options, words, args, vars })) throw new TypeError(`git ${command}: not a form the doctor may use`)
-  return [command, ...(known.first ?? []), ...args]
+  if (realFrom(gitDir, named) !== workTree) refuse()
 }
 
 async function run(session, cwd, args, { timeoutMs = CALL_MS, env, vars, input, onStdout, buffer } = {}) {
   if (env !== undefined) throw new TypeError('git: use vars, not env, for the variables of one call')
-  for (const name of Object.keys(vars ?? {})) if (!VAR_NAMES.test(name)) throw new TypeError(`git: ${name} may not be set`)
-  const safe = guarded(args, vars)
+  const safe = checkedArgs(args, vars)
   const end = Math.min(Date.now() + timeoutMs, session.deadline)
   const folder = realPath(cwd) ?? path.resolve(cwd)
   const { workTree, config } = await placeOf(session, folder, end)
@@ -504,6 +511,8 @@ async function firstLook(session, here) {
   try {
     place = await placeOf(session, here, Math.min(Date.now() + CALL_MS, session.deadline))
   } catch (e) {
+    // A bare repository, or the folder around one.
+    if (e.bare && e.code === 'UNSAFE_CONFIG') throw fail('NOT_A_REPO', 'no working folder here')
     if (typeof e.code !== 'number') throw e
     if (e.stderr.includes('dubious ownership')) throw fail('NOT_OWNED', 'the repository belongs to another user')
     if (e.stderr.includes('not a git repository')) throw fail('NOT_A_REPO', 'not a git repository')
