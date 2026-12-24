@@ -8,7 +8,8 @@
 //           depends_on?, verify?, needs_decision?}]}; the omitted keys default to null, 'normal',
 //           [], [], null, null
 //   plan    {v:1, run_id, project, goal, session_model, created_at, updated_at, tasks:[{...the
-//           draft keys, status, attempts, result, started_at, finished_at}]}, every key present
+//           draft keys, status, attempts, result, started_at, finished_at}]}, every key present;
+//           session_id is the one optional key
 //   problem {task: id|null, kind: <kebab-case slug>, detail: <one sentence>}; a validator
 //           collects every problem, it never stops at the first
 //   validateDraft(draft) -> problem[]           validatePlan(plan) -> problem[]
@@ -47,6 +48,9 @@ export const MAX_TASKS = 500
 
 const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/
 const PLAN_KEYS = ['v', 'run_id', 'project', 'goal', 'session_model', 'created_at', 'updated_at', 'tasks']
+// session_id: the Claude Code session that created the plan or last changed it. Optional: a plan
+// from before 1.1.0, or one made outside a session, has none.
+const PLAN_OPTIONAL = ['session_id']
 const DRAFT_KEYS = ['goal', 'session_model', 'tasks']
 const DRAFT_TASK_KEYS = ['id', 'title', 'executor', 'model', 'effort', 'stakes', 'files', 'depends_on', 'verify', 'needs_decision']
 const STATE_KEYS = ['status', 'attempts', 'result', 'started_at', 'finished_at']
@@ -290,11 +294,12 @@ export function validateDraft(draft) {
 
 export function validatePlan(plan) {
   if (!isObject(plan)) return [{ task: null, kind: 'not-an-object', detail: 'the plan is not a JSON object' }]
-  const out = headProblems(plan, PLAN_KEYS, PLAN_KEYS, 'plan')
+  const out = headProblems(plan, [...PLAN_KEYS, ...PLAN_OPTIONAL], PLAN_KEYS, 'plan')
   const bad = (kind, detail) => out.push({ task: null, kind, detail })
   if (Object.hasOwn(plan, 'v') && plan.v !== 1) bad('bad-version', `v must be 1, not ${json(plan.v)}`)
   if (Object.hasOwn(plan, 'run_id') && !(typeof plan.run_id === 'string' && RUN_ID_RE.test(plan.run_id))) bad('bad-run-id', `run_id ${json(plan.run_id)} does not match ${RUN_ID_RE}`)
   if (Object.hasOwn(plan, 'project') && !(typeof plan.project === 'string' && plan.project.startsWith('/'))) bad('bad-project', 'project must be an absolute path')
+  if (Object.hasOwn(plan, 'session_id') && !isText(plan.session_id, 200)) bad('bad-session-id', 'session_id must be a string of 1..200 characters')
   for (const k of ['created_at', 'updated_at']) if (Object.hasOwn(plan, k) && !isIso(plan[k])) bad(`bad-${k.replace('_', '-')}`, `${k} must be an ISO-8601 UTC timestamp`)
   return Object.hasOwn(plan, 'tasks') ? [...out, ...tasksProblems(plan.tasks, { plan: true })] : out
 }

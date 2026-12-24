@@ -21,20 +21,15 @@ const tmp = (t, prefix) => {
 const project = t => {
   const P = tmp(t, 'tl-resume-')
   execFileSync('git', ['init', '-q', P])
-  return { t, P, env: { ...process.env, TECH_LEAD_STATE: '', TECH_LEAD_CACHE: tmp(t, 'tl-resume-cache-') } }
+  return { t, P, env: { ...process.env, CLAUDE_CODE_SESSION_ID: '', TECH_LEAD_STATE: '', TECH_LEAD_CACHE: tmp(t, 'tl-resume-cache-') } }
 }
-const cli = (fx, args) => {
-  const out = JSON.parse(spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', env: fx.env }).stdout)
-  if (out.state === 'created') (fx.runs ||= []).push(out.run_id)
-  return out
-}
-// The hook's input. Unless the case gives a transcript, it is one in which /tech-lead was started
-// and which names every run the case created.
+const cli = (fx, args) => JSON.parse(spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', env: fx.env }).stdout)
+// The hook's input, with a transcript in which /tech-lead was started unless the case gives one.
 const hook = (fx, input) => {
   let stdin = input
   try {
     const j = JSON.parse(input)
-    if (j.cwd && !('transcript_path' in j)) stdin = JSON.stringify({ ...j, transcript_path: transcript(fx.t, 'command', fx.runs) })
+    if (j.cwd && !('transcript_path' in j)) stdin = JSON.stringify({ ...j, transcript_path: transcript(fx.t) })
   } catch { /* unusable input goes in as it is */ }
   return spawnSync(process.execPath, [SCRIPT], { input: stdin, encoding: 'utf8', env: fx.env })
 }
@@ -63,15 +58,29 @@ test('with an unfinished plan the hook names the goal, the progress, the open ta
   }
 })
 
-test('one session owns a run: another session\'s plan is not announced, and the own one is, also when it is older', t => {
+test('one session owns a run: another session\'s plan is not announced, the own one is, also when it is older', t => {
   const fx = project(t)
-  const own = cli(fx, ['create', fx.P, '--json', DRAFT]).run_id
-  const later = { ...fx, env: { ...fx.env, TECH_LEAD_NOW: '2099-01-01T00:00:00Z' } }
-  const other = cli(later, ['create', fx.P, '--json', DRAFT]).run_id
-  const at = runs => hook(fx, JSON.stringify({ cwd: fx.P, transcript_path: transcript(t, 'command', runs) }))
-  assert.deepEqual([at([]).status, at([]).stdout], [0, ''])
-  assert.ok(at([own]).stdout.includes(`--run ${own}\n`))
-  assert.ok(at([own, other]).stdout.includes(`--run ${other}\n`), 'the newest of its own')
+  const as = (sid, now) => ({ ...fx, env: { ...fx.env, CLAUDE_CODE_SESSION_ID: sid, TECH_LEAD_NOW: now } })
+  const own = cli(as('s-own', '2026-12-01T00:00:00Z'), ['create', fx.P, '--json', DRAFT]).run_id
+  cli(as('s-other', '2026-12-02T00:00:00Z'), ['create', fx.P, '--json', DRAFT])
+  const at = session_id => hook(fx, JSON.stringify({ cwd: fx.P, session_id }))
+  const r = at('s-own')
+  assert.ok(r.stdout.includes(` --run ${own}\n`))
+  assert.ok(r.stdout.includes(`Pass --run ${own} to every later`))
+  for (const sid of ['s-new', undefined]) assert.deepEqual([at(sid).status, at(sid).stdout], [0, ''], String(sid))
+})
+
+test('a plan of this session at a workspace folder is found past another session\'s plan and an unreadable one', t => {
+  const fx = workspace(t)
+  const as = sid => ({ ...fx, env: { ...fx.env, CLAUDE_CODE_SESSION_ID: sid } })
+  const own = cli(as('s-own'), ['create', fx.P, '--json', WS_DRAFT]).run_id
+  const api = path.join(fx.P, 'api')
+  const other = cli(as('s-other'), ['create', api, '--json', DRAFT])
+  const at = session_id => hook(fx, JSON.stringify({ cwd: api, session_id })).stdout
+  assert.ok(at('s-own').includes(` --run ${own}\n`))
+  fs.writeFileSync(other.file, 'not json')
+  assert.ok(at('s-own').includes(` --run ${own}\n`))
+  assert.equal(at('s-new'), '')
 })
 
 test('silent, exit 0: no plan, a finished plan, a folder that is no git project, and unusable input', t => {
@@ -110,7 +119,7 @@ test('hooks.json registers the hook on SessionStart for compact and resume, by a
 const workspace = t => {
   const W = tmp(t, 'tl-resume-ws-')
   for (const r of ['api', 'web']) execFileSync('git', ['init', '-q', path.join(W, r)])
-  return { t, P: W, env: { ...process.env, TECH_LEAD_STATE: '', TECH_LEAD_CACHE: tmp(t, 'tl-resume-ws-cache-') } }
+  return { t, P: W, env: { ...process.env, CLAUDE_CODE_SESSION_ID: '', TECH_LEAD_STATE: '', TECH_LEAD_CACHE: tmp(t, 'tl-resume-ws-cache-') } }
 }
 const WS_DRAFT = JSON.stringify({ goal: 'cross-repo', tasks: [{ id: 'a', title: 't', executor: 'main', files: ['api/src/', 'web/src/'] }] })
 

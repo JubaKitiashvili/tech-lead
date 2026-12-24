@@ -256,7 +256,7 @@ brief file):
 - Never touch `<W>/.git`.
 - Ignore the clone's own stale committed `.tech-lead/` copy, if it has one.
   A change under it is out of scope.
-- No state-changing git commands. The loop owns git.
+- No git commands in the clone, a `git diff` included. The loop owns git.
 - Do not run write-mode formatters or `--fix` linters on files outside the
   task.
 - Stop and report any judgment call instead of guessing.

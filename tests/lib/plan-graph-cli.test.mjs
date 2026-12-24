@@ -34,7 +34,7 @@ function project(t) {
 function run(fx, args, { now = NOW } = {}) {
   const r = spawnSync(process.execPath, [SCRIPT, ...args], {
     encoding: 'utf8', cwd: os.tmpdir(), timeout: 60000,
-    env: { ...process.env, TECH_LEAD_STATE: '', TECH_LEAD_CACHE: fx.cache, TECH_LEAD_NOW: now },
+    env: { ...process.env, CLAUDE_CODE_SESSION_ID: '', TECH_LEAD_STATE: '', TECH_LEAD_CACHE: fx.cache, TECH_LEAD_NOW: now },
   })
   assert.equal(r.error, undefined, String(r.error))
   const lines = r.stdout.split('\n')
@@ -332,10 +332,10 @@ test('a workspace folder holding two repositories: create at the folder, files b
 test('state root: create writes under TECH_LEAD_STATE; an old plan under the cache root is still found and changed in place', t => {
   const fx = project(t)
   const state = tmp(t, 'tl-plan-state-')
-  const both = (args, now = NOW) => {
+  const both = (args, now = NOW, extra = {}) => {
     const r = spawnSync(process.execPath, [SCRIPT, ...args], {
       encoding: 'utf8', cwd: os.tmpdir(), timeout: 60000,
-      env: { ...process.env, TECH_LEAD_CACHE: fx.cache, TECH_LEAD_STATE: state, TECH_LEAD_NOW: now },
+      env: { ...process.env, CLAUDE_CODE_SESSION_ID: '', TECH_LEAD_CACHE: fx.cache, TECH_LEAD_STATE: state, TECH_LEAD_NOW: now, ...extra },
     })
     return { code: r.status, out: JSON.parse(r.stdout) }
   }
@@ -352,15 +352,48 @@ test('state root: create writes under TECH_LEAD_STATE; an old plan under the cac
   assert.deepEqual(both(['list', fx.P]).out.runs.map(r => r.run_id), [fresh.run_id, old.run_id], 'newest first, over both places')
   assert.equal(both(['status', fx.P]).out.run_id, fresh.run_id)
 
-  // A broken old place does not block the plans in the new one, and is named where it matters.
+  // With a broken old place the run meant may be the one that cannot be seen: only --run or the
+  // session's own plan is taken, and nothing is written elsewhere.
   fs.writeFileSync(old.file, 'not json')
-  assert.equal(both(['status', fx.P]).out.run_id, fresh.run_id)
+  for (const args of [['status', fx.P], ['mark', fx.P, '--task', 'lib', '--status', 'running']]) assert.equal(both(args).out.error, 'corrupt-plan')
+  assert.equal(both(['mark', fx.P, '--run', fresh.run_id, '--task', 'lib', '--status', 'running'], later, { CLAUDE_CODE_SESSION_ID: 's1' }).code, 0)
+  assert.equal(both(['status', fx.P], later, { CLAUDE_CODE_SESSION_ID: 's1' }).out.run_id, fresh.run_id)
   assert.equal(both(['status', fx.P, '--run', fresh.run_id]).code, 0)
   const list = both(['list', fx.P]).out
   assert.deepEqual([list.runs.map(r => r.run_id), /not a JSON object/.test(list.old_store_error)], [[fresh.run_id], true])
   assert.equal(both(['status', fx.P, '--run', old.run_id]).out.error, 'corrupt-plan')
-  fs.rmSync(fresh.file)
-  assert.equal(both(['status', fx.P]).out.error, 'corrupt-plan', 'nothing open in the new place: the failure is the answer')
+})
+
+test('session: create, mark and add record it, and without --run a session gets its own open plan before a newer one', t => {
+  const fx = project(t)
+  const as = (sid, args, now = NOW) => {
+    const r = spawnSync(process.execPath, [SCRIPT, ...args], {
+      encoding: 'utf8', cwd: os.tmpdir(), timeout: 60000,
+      env: { ...process.env, TECH_LEAD_STATE: '', TECH_LEAD_CACHE: fx.cache, TECH_LEAD_NOW: now, CLAUDE_CODE_SESSION_ID: sid },
+    })
+    return JSON.parse(r.stdout)
+  }
+  const stored = f => JSON.parse(fs.readFileSync(f, 'utf8'))
+  const later = new Date(Date.parse(NOW) + 60000).toISOString()
+  const a = as('s-a', ['create', fx.P, '--file', input(fx, DRAFT)])
+  const b = as('s-b', ['create', fx.P, '--file', input(fx, DRAFT)], later)
+  assert.deepEqual([stored(a.file).session_id, stored(b.file).session_id], ['s-a', 's-b'])
+  for (const cmd of ['status', 'next']) assert.deepEqual([as('s-a', [cmd, fx.P]).run_id, as('s-b', [cmd, fx.P]).run_id], [a.run_id, b.run_id], cmd)
+  assert.equal(as('s-a', ['mark', fx.P, '--task', 'lib', '--status', 'running']).run_id, a.run_id)
+  assert.equal(as('s-a', ['add', fx.P, '--json', JSON.stringify(main('extra'))]).run_id, a.run_id)
+  assert.equal(as('s-c', ['status', fx.P]).run_id, b.run_id, 'a session without a plan gets the newest')
+  assert.equal(stored(b.file).session_id, 's-b', 'reading takes nothing over')
+  // A new session that goes on with a plan takes it over; outside a session nothing changes.
+  as('s-c', ['mark', fx.P, '--run', a.run_id, '--task', 'lib', '--status', 'done'])
+  assert.equal(stored(a.file).session_id, 's-c')
+  as('', ['mark', fx.P, '--run', a.run_id, '--task', 'cli', '--status', 'running'])
+  assert.equal(stored(a.file).session_id, 's-c')
+  // A plan from before 1.1.0 has no session and stays valid.
+  const { session_id: _, ...plain } = stored(b.file)
+  fs.writeFileSync(b.file, JSON.stringify(plain))
+  assert.equal(as('s-b', ['status', fx.P]).session_id, null)
+  fs.writeFileSync(b.file, JSON.stringify({ ...plain, session_id: 7 }))
+  assert.equal(as('s-b', ['status', fx.P, '--run', b.run_id]).error, 'corrupt-plan')
 })
 
 test('state root: a relative one is refused; without either variable plans go to ~/.local/state', t => {

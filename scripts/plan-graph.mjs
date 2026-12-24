@@ -44,13 +44,16 @@
 //                                                --force starts it anyway), result-too-long,
 //                                                no-open-decision
 //   add <P> --file <task.json> [--run <id>]   -> {state:'added', run_id, task: id}
-//   status <P> [--run <id>]                   -> {state:'ok', run_id, file, goal, session_model, counts,
-//                                                total, finished, tasks:[{id, title, executor, model,
+//   status <P> [--run <id>]                   -> {state:'ok', run_id, file, goal, session_model,
+//                                                session_id, counts, total, finished, tasks:[{id, title, executor, model,
 //                                                status, attempts, result}]}
 //   list <P>                                  -> {state:'ok', runs:[{run_id, file, goal, created_at,
 //                                                finished, counts}]} newest first
-// Without --run a command takes the newest plan that is not finished (run_ids sort by time);
-// none: exit 3 refused no-open-run; more than one: the newest, with other_open_runs: <n others>.
+// Without --run a command takes the unfinished plan of the calling session (session_id, from
+// CLAUDE_CODE_SESSION_ID; create, mark and add record it), else the newest plan that is not
+// finished (run_ids sort by time); none: exit 3 refused no-open-run; more than one open:
+// other_open_runs: <n others>. With plans in the old place that cannot be read, only the
+// session's own plan is taken without --run; list names them in old_store_error.
 // validate, create and add take the draft from --file <path> or inline from --json <text>, exactly
 // one of the two (inline needs no file and no shell redirection).
 // A --run naming no plan: exit 3 refused no-such-run. An unreadable or non-JSON input file: exit
@@ -200,9 +203,15 @@ function allPlans(paths) {
 
 const isFinished = plan => nextWave(plan.tasks).finished
 
-// The run a command acts on: --run, else the newest unfinished plan. {file, plan, other}. When the
-// new store has no answer and the old one cannot be read, that failure is the answer.
-function selectRun(paths, run) {
+// The session that runs this command, as Claude Code names it in the environment, or null.
+const sessionOf = env => (typeof env.CLAUDE_CODE_SESSION_ID === 'string' && env.CLAUDE_CODE_SESSION_ID.slice(0, 200)) || null
+// Every change records its session, so the plan belongs to the session that worked on it last.
+const owned = (plan, env) => (sessionOf(env) ? { ...plan, session_id: sessionOf(env) } : plan)
+
+// The run a command acts on: --run, else this session's newest unfinished plan, else the newest
+// unfinished one. {file, plan, other}. When the old store cannot be read and the session has no plan
+// of its own, that failure is the answer: the run meant may be the one that cannot be seen.
+function selectRun(paths, run, env) {
   if (run !== undefined) {
     let got = null
     for (const store of stores(paths)) {
@@ -214,9 +223,10 @@ function selectRun(paths, run) {
   }
   const { plans, failed } = allPlans(paths)
   const open = plans.filter(p => !isFinished(p.plan))
-  if (open.length === 0 && failed) throw failed
+  const mine = sessionOf(env) && open.find(p => p.plan.session_id === sessionOf(env))
+  if (!mine && failed) throw failed
   if (open.length === 0) throw refuse('no-open-run', `no unfinished plan for ${paths.R}; pass --run <id> to read a finished one`)
-  return { ...open[0], other: open.length - 1 }
+  return { ...(mine || open[0]), other: open.length - 1 }
 }
 
 const others = n => (n > 0 ? { other_open_runs: n } : {})
@@ -259,7 +269,7 @@ const COMMANDS = {
     const now = clock(env)
     for (let i = 0; i < CREATE_ATTEMPTS; i++) {
       const runId = runIdOf(now, crypto.randomBytes(2).toString('hex'))
-      const plan = freshPlan(draft, { runId, project: paths.R, now })
+      const plan = checked(owned(freshPlan(draft, { runId, project: paths.R, now }), env))
       const file = path.join(dir, `${runId}.json`)
       if (createExclusive(file, plan)) return { state: 'created', run_id: runId, file, tasks: plan.tasks.length, waves: schedule(plan.tasks) }
     }
@@ -267,32 +277,32 @@ const COMMANDS = {
   },
 
   next(P, { run }, env) {
-    const { file, plan, other } = selectRun(openWorkspace(P, env), run)
+    const { file, plan, other } = selectRun(openWorkspace(P, env), run, env)
     return { state: 'ok', run_id: plan.run_id, file, ...nextWave(plan.tasks), ...others(other) }
   },
 
   mark(P, { task, status, result, force, decided, run }, env) {
-    const { file, plan, other } = selectRun(openWorkspace(P, env), run)
+    const { file, plan, other } = selectRun(openWorkspace(P, env), run, env)
     const now = clock(env)
     const next = changed(decided ? decide(plan, task, { now, result }) : transition(plan, task, status, { now, result, force: Boolean(force) }))
-    save(file, next)
+    save(file, owned(next, env))
     const t = next.tasks.find(x => x.id === task)
     return { state: 'marked', run_id: next.run_id, task: { id: t.id, status: t.status, attempts: t.attempts }, finished: isFinished(next), ...others(other) }
   },
 
   add(P, opts, env) {
-    const { file, plan, other } = selectRun(openWorkspace(P, env), opts.run)
+    const { file, plan, other } = selectRun(openWorkspace(P, env), opts.run, env)
     const draftTask = readInput(opts)
     const next = changed(addTask(plan, draftTask, { now: clock(env) }))
-    save(file, next)
+    save(file, owned(next, env))
     return { state: 'added', run_id: next.run_id, task: draftTask.id, ...others(other) }
   },
 
   status(P, { run }, env) {
-    const { file, plan, other } = selectRun(openWorkspace(P, env), run)
+    const { file, plan, other } = selectRun(openWorkspace(P, env), run, env)
     const { counts, total, finished } = nextWave(plan.tasks)
     return {
-      state: 'ok', run_id: plan.run_id, file, goal: plan.goal, session_model: plan.session_model, counts, total, finished,
+      state: 'ok', run_id: plan.run_id, file, goal: plan.goal, session_model: plan.session_model, session_id: plan.session_id ?? null, counts, total, finished,
       tasks: plan.tasks.map(({ id, title, executor, model, status, attempts, result }) => ({ id, title, executor, model, status, attempts, result })),
       ...others(other),
     }

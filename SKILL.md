@@ -118,12 +118,12 @@ the user decides.
 | Moment | Use |
 |---|---|
 | One review pass over a finished diff | `/code-review high <base>..<head>` (not on a Fable session, see Review) |
-| The final diff touches auth, permissions, tenant scoping or secrets | `/security-review`, once. It needs `origin/HEAD`; if it cannot run, report it as skipped |
+| The final diff touches auth, permissions, tenant scoping or secrets | `/security-review`, once; on a Fable session an Opus reviewer instead. It needs `origin/HEAD`; if it cannot run, report it as skipped |
 | Seeing a change work | The repo's own `verify` skill, else `/verify` or `/run` |
 | One large mechanical change over many files | `/batch` (it asks for approval and opens a PR per unit) |
 | A simple unattended run to one end state | `/goal` with the plan's `Done when:` line |
 | Watching a PR after it is open | `/steward <PR>`, in a terminal session that stays open, not in plan or bypass mode |
-| A web question with no adoption decision | `/deep-research` |
+| A web question with no adoption decision | `/deep-research`; on a Fable session print it |
 
 ## Models and effort
 
@@ -217,8 +217,8 @@ measured there on this plugin's tasks.
      also after it finished.
    - Every Agent call carries `model` and `effort`, also a one-off helper that
      only runs a few commands or reads a file: without `model` a built-in type
-     can take the session's, and a hook refuses most such calls. Agents whose own file
-     pins a model may go without: the `tech-lead:` ones and
+     can take the session's, and a hook refuses most such calls. Agents whose
+     own file pins a model may go without: the `tech-lead:` ones and
      `codex:codex-rescue`.
    - With a plan file, dispatch the `wave` that `next` prints, with each
      task's `model` and `effort` from the plan, and mark each task `running`.
@@ -254,7 +254,7 @@ reviews the whole branch, without a level the last one the user typed. If it
 finds something Important, fix it and run it again on `<reviewed head>..HEAD`.
 Where a second round is likely (a `high` task, a large diff), and always on a
 Fable session, where `/code-review` can run on Fable, start one reviewer. The
-rules below hold for both:
+rules on the commit, on stopping and on reporting hold for both:
 
 - **One reviewer, more rounds.** Do not fan one diff out over several
   reviewers or lenses, and do not stack a costlier reviewer on the first: a
@@ -317,7 +317,8 @@ Never pick `max` for a delegate; the one exception is panel seat A, in
 **Effort recommendation.** The session's effort when this skill loaded:
 `${CLAUDE_EFFORT}`. If that is below `xhigh` and a `high` task needs your own
 judgment (reconciling a split panel, an ambiguous long goal, a second attempt
-after a failure), end the plan with these lines; otherwise print nothing. If it
+after a failure), end the plan with these lines; otherwise print nothing. On a Fable session
+name the one turn, not the run. If it
 shows a placeholder, not a level, add "if you are not on it already". When the
 run ends, remind the user in one line to go back.
 

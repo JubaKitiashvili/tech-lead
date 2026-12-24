@@ -4,22 +4,22 @@
 // a session where /tech-lead was started (scripts/lib/skill-used.mjs); it is not in the skill's
 // frontmatter, because those hooks do not come back when a session is resumed. After a compaction
 // the lead has only a summary of the run, and after a resume the run may be days old. If the
-// project has an unfinished plan file (scripts/plan-graph.mjs) that this session worked on, this
-// prints a short notice that Claude Code adds to the lead's context: where the plan is, how far it
-// got, and the command that restores it. The plan file is the record; the summary is not.
+// project has an unfinished plan file (scripts/plan-graph.mjs) of this session, this prints a
+// short notice that Claude Code adds to the lead's context: where the plan is, how far it got, and
+// the command that restores it. The plan file is the record; the summary is not.
 //
-// One session owns a run (references/plan-graph.md), so a plan whose run id the transcript never
-// names belongs to another session and is not announced.
+// One session owns a run: the plan's `session_id` is the session that changed it last, and
+// another session's plan is not announced. A plan that names no session (from before 1.1.0) is.
 //
 // The project is the first of these with such a plan: the git top level of cwd (when cwd
 // is in a working tree), cwd itself, then each ancestor of cwd, at most MAX_UP levels up and
 // never the home directory or the filesystem root or above them. A plan can sit at a workspace
 // folder holding several repositories, so a session started in one of them finds it. A
 // candidate the CLI refuses (a folder below a repository's top level is not-toplevel) is
-// skipped; one whose plans cannot be read ends the search, since a plan further up is then not
-// known to be the right one. Every child has a timeout and the whole search a deadline (BUDGET_MS).
+// skipped; after one whose plans cannot be read, only a plan that names this session counts, since
+// the unreadable one may be the run meant. Every child has a timeout and the whole search a deadline (BUDGET_MS).
 //
-// stdin: the hook input JSON (cwd, transcript_path). stdout: the notice, or nothing
+// stdin: the hook input JSON (cwd, transcript_path, session_id). stdout: the notice, or nothing
 // when no candidate has such a plan, or anything fails. Always exits 0: a hook that fails here must never get in
 // the way of the session.
 import fs from 'node:fs'
@@ -27,7 +27,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { leadRuns } from '../lib/skill-used.mjs'
+import { leadUsed } from '../lib/skill-used.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const CLI = path.join(HERE, '..', 'plan-graph.mjs')
@@ -54,26 +54,25 @@ const candidates = (cwd, top, home) => {
   return [...new Set(out.filter(Boolean))]
 }
 
-// The newest open run of the project for cwd whose id is in `ours`, as `plan-graph.mjs status`
-// reports it; null when none.
-export const openRun = (cwd, ours, env = process.env) => {
+// This session's open run of the project for cwd, as `plan-graph.mjs status` reports it; null when
+// none. `status` itself prefers the plan of the session in CLAUDE_CODE_SESSION_ID.
+export const openRun = (cwd, session, env = process.env) => {
   if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return null
   const deadline = Date.now() + BUDGET_MS
   const left = cap => Math.min(cap, deadline - Date.now())
   const top = toplevel(cwd, left(5000))
+  let unread = false
   for (const P of candidates(path.resolve(cwd), top, env.HOME || os.homedir())) {
-    const ask = args => {
-      const timeout = left(10000)
-      if (timeout <= 0) return null
-      try { return JSON.parse(spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', timeout, env }).stdout) } catch { return null }
+    const timeout = left(10000)
+    if (timeout <= 0) return null
+    const r = spawnSync(process.execPath, [CLI, 'status', P], { encoding: 'utf8', timeout, env: { ...env, CLAUDE_CODE_SESSION_ID: session || '' } })
+    let out
+    try { out = JSON.parse(r.stdout) } catch { out = null }
+    if (out && out.state === 'ok' && out.finished === false) {
+      if (out.session_id ? out.session_id === session : !unread) return { P, ...out }
+    } else if (!out || (out.state === 'error' && out.error !== 'not-toplevel')) {
+      unread = true
     }
-    const all = ask(['list', P])
-    if (all && all.error === 'not-toplevel') continue
-    if (!all || all.state !== 'ok') return null
-    const run = all.runs.find(r => !r.finished && ours.has(r.run_id))
-    if (!run) continue
-    const out = ask(['status', P, '--run', run.run_id])
-    return out && out.state === 'ok' && out.finished === false ? { P, ...out } : null
   }
   return null
 }
@@ -92,6 +91,7 @@ export const notice = run => {
   lines.push(
     'The plan file is the record of this run; the conversation summary is not. Before you dispatch or mark anything, restore it:',
     `node "${CLI}" status "${run.P}" --run ${run.run_id}`,
+    `Pass --run ${run.run_id} to every later plan-graph command of this run too.`,
     'A task marked running may have finished or died since: check its result before you mark it.',
   )
   return lines.join('\n')
@@ -102,9 +102,8 @@ const main = async () => {
   for await (const chunk of process.stdin) raw += chunk
   let input
   try { input = JSON.parse(raw) } catch { return }
-  const ours = input && await leadRuns(input.transcript_path)
-  if (!ours || !ours.size) return
-  const text = notice(openRun(input.cwd, ours))
+  if (!input || !await leadUsed(input.transcript_path)) return
+  const text = notice(openRun(input.cwd, typeof input.session_id === 'string' ? input.session_id : ''))
   if (text) process.stdout.write(text + '\n')
 }
 

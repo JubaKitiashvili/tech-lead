@@ -429,7 +429,7 @@ that asks for a model.
 
 **Resume notice.** The second plugin hook (`SessionStart`, matcher
 `compact|resume`) runs after a compaction and on a resume. If the project has
-an unfinished plan file that this session worked on, the lead is told where it
+an unfinished plan file of this session, the lead is told where it
 is, how far the run got, and the command that restores it. A plan of another
 session is not announced. The script is `scripts/hooks/resume.mjs`.
 

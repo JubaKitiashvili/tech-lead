@@ -26,11 +26,10 @@ export const KINDS = {
   empty: [],
 }
 
-// `runs`: plan run ids that the session's tool results name.
-export function transcript(t, kind = 'command', runs = []) {
+export function transcript(t, kind = 'command') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-transcript-'))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const file = path.join(dir, 's.jsonl')
-  fs.writeFileSync(file, ['not json: tech-lead "Skill"', ...[...KINDS[kind], ...runs.map(id => user([{ type: 'tool_result', tool_use_id: 'toolu_x', content: JSON.stringify({ state: 'created', run_id: id }) }]))].map(e => JSON.stringify(e))].join('\n') + '\n')
+  fs.writeFileSync(file, ['not json: tech-lead "Skill"', ...KINDS[kind].map(e => JSON.stringify(e))].join('\n') + '\n')
   return file
 }
