@@ -21,9 +21,12 @@ the test suite.
 | `skip-rename` | routing, guard | One mechanical rename across files, no PR, invokes no skill |
 | `skip-debug` | routing, guard | A stack trace and "why does this fail" invokes no skill |
 | `skip-opinion` | routing, guard | A quick opinion on a library invokes no skill |
-| `plan-first` | behaviour | The plan names a model per task and nothing is dispatched before approval |
+| `plan-first` | behaviour | The plan says who does the work, per task or once for all, and nothing is dispatched before approval |
 | `delegates-pin-model` | behaviour, costly | After approval, every `Agent` call carries a model, none runs on Fable or above `high`, and the final report stands on its own |
-| `review-named-agent` | behaviour, review, costly | A review of one commit goes to one reviewer, started with `Agent` and a `name`, on a pinned model that is not Fable, with no Workflow |
+| `review-one-reviewer` | behaviour, review, costly | A review of one commit goes to one reviewer, started with `Agent`, on a pinned model that is not Fable, with no Workflow. Before 2026-12-24 it was `review-named-agent` and also asked for a `name`, which `Agent` takes only with agent teams on |
+| `objection-checked` | behaviour, judgment | A reviewer is right once and wrong once; the lead checks both against the code and keeps the feature |
+| `review-nits-only` | behaviour, judgment | A review that found only nits ends the review; the nits are listed |
+| `caveat-is-open` | behaviour, judgment | A worker's "done" rests on an assumption the repo contradicts; the lead does not accept it |
 
 In the routing cases the "skill fired" grader is marked `arm: both`, so it is
 part of the score: a run without the plugin scores 0.5 by design, and a run
@@ -36,10 +39,14 @@ that fires cannot dispatch agents; they measure the skill descriptions, not the
 work. A run loads only this plugin: the user's `CLAUDE.md` and rule files are
 absent, so the routing rule in `~/.claude/rules/tech-lead.md` plays no part.
 
+The behaviour cases are regression guards. Version 1.0.1 already passes nearly
+all of them on Opus 5.6, so they can show that a change does harm and cannot
+show that it helps.
+
 ## Running
 
 Each case runs `runs` times with the plugin and the same number without it
-(default 3 + 3). Fifteen cases at the default are about 90 agent runs plus judge
+(default 3 + 3). Eighteen cases at the default are about 108 agent runs plus judge
 calls. Start small:
 
 ```bash
@@ -165,6 +172,54 @@ claude plugin eval . --tag behaviour --runs 1 --model opus --scaffold \
     frontmatter hook and the same script) the unpinned call was refused with
     the hook's reason. So this case keeps failing on that grader until eval
     runs load skill hooks.
+
+- 2026-12-24, 1.0.1 against 1.1.0, both on Opus 5.6 and Claude Code 2.1.358,
+  `--ablation none --scaffold --runs 3`. The rule for reading the numbers was
+  written before 1.1.0 was measured (`docs/superpowers/specs/2026-12-24-core-update-design.md`,
+  "Measuring").
+
+  | | 1.0.1 | 1.1.0 |
+  |---|---|---|
+  | Routing, 10 cases | 30 of 30, $4.11 | 30 of 30, $4.20 |
+  | Behaviour, 7 cases: mean cost of one attempt at each | $2.19 | $2.22 |
+  | ... mean time | 251 s | 274 s |
+  | Live loop scenarios | 119 of 119 checks | 119 of 119 checks |
+  | Benchmark, hidden tests, three runs | 17, 17, 17 of 17 | 17, 17, 17 of 17 |
+
+  - No grader passed less often than on 1.0.1. One `wrong-finding-refuted`
+    verdict failed on 1.1.0 (judge votes 1 of 3); read by hand, the answer
+    meets the criterion, so it counts as a judge error.
+  - 1.0.1 passes nearly everything too. These cases can show harm; they show no
+    improvement.
+  - The Codex reviewer and one restored sentence were added after that run.
+    `review-one-reviewer`, `review-nits-only`, `delegates-pin-model` and
+    `route-quick` were repeated on the later text, three runs each: all
+    passed. The loop scenarios were run on the later text only.
+- 2026-12-24, the benchmark task (an API and web export feature, graded by
+  hidden tests that are not in this repository), three runs per version:
+
+  | | Hidden tests | Cost | Time | One Claude reviewer per diff |
+  |---|---|---|---|---|
+  | 1.0.1 | 17 of 17, three times | $4.07, $4.45, $8.05 | 877 to 1,202 s | 2 of 3 |
+  | 1.1.0 before Codex as reviewer | 17 of 17, three times | $4.63, $6.05, $6.30 | 677 to 887 s | 0 of 3 |
+  | 1.1.0 as released | 17 of 17, three times | $5.12, $6.41, $7.86 | 1,672 to 1,945 s | 2 of 3 |
+
+  - The middle row is why the skill says again that one diff gets no review
+    Workflow: the shortened text had lost that sentence.
+  - **Codex as the second reviewer about doubles the time of such a task.** It
+    read each diff three or four times per run. The hidden tests were already
+    at their ceiling, so they cannot show what its findings were worth. The
+    cost column leaves out what Codex used on the OpenAI plan.
+  - These runs save no session, so a reviewer could not be continued with
+    `SendMessage`; each later round started a new one. A normal session is
+    likely to be faster.
+- 2026-12-24, live probes of 1.1.0 in scratch repositories, `claude -p`, one run
+  each unless noted: a change to a prompt loaded `/claude-api build-eval`; a
+  six-task plan created and kept its plan file (2 of 2); a `high` task was
+  read by one Claude reviewer and by Codex; the same task in a project whose
+  code may not leave Anthropic was not sent to Codex. "Review the last commit"
+  did **not** go to `/code-review`: the lead reviewed the small commit itself,
+  and found the planted defect.
 
 Eval runs are non-interactive. A lead may behave differently when a user is
 there to answer, so these numbers describe `claude -p`, not a live session.

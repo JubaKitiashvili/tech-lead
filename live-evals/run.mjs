@@ -47,7 +47,7 @@ function runClaude(P, run, { model, budget }) {
     ], {
       cwd: P,
       stdio: ['ignore', out, err],
-      env: { ...process.env, TECH_LEAD_CACHE: path.join(run, 'cache'), CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: '3600000' },
+      env: { ...process.env, TECH_LEAD_STATE: '', TECH_LEAD_CACHE: path.join(run, 'cache'), CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: '3600000' },
     })
     const timer = setTimeout(() => child.kill('SIGTERM'), TIMEOUT_MS)
     child.on('close', code => { clearTimeout(timer); fs.closeSync(out); fs.closeSync(err); resolve(code) })

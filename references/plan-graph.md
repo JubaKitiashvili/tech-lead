@@ -51,7 +51,7 @@ Per task:
 | `id` | Lower-case letters, digits and `-`; unique. |
 | `executor` | `main`, `fast-worker`, `deep-reasoner`, `codex`, `explore`, `general-purpose`, `panel` or `research`. |
 | `model` | Left out for `main`. Required on every delegate: `opus`, `sonnet`, `haiku` or `codex`. Never `fable`. `fast-worker` is `sonnet`, `deep-reasoner` is `opus`. |
-| `effort` | Optional: `low` to `max`. Not `xhigh` or `max` on `sonnet`. |
+| `effort` | Optional: `low` to `max`. Not `xhigh` or `max` on `sonnet`. For `codex`: `none` or `minimal` to `xhigh`, not `max`. |
 | `stakes` | `normal` (default) or `high`. A `high` task cannot go to `fast-worker`. |
 | `files` | Repo-relative paths the task may change; a path ending in `/` is a directory. Required for `fast-worker`. Two tasks whose files overlap never run together. |
 | `depends_on` | Ids that must be `done` first. No cycles. |
@@ -78,16 +78,18 @@ node <T>/scripts/plan-graph.mjs mark <P> --task api --status done --result "endp
 2. Mark a task `running` when you dispatch it.
 3. When a task comes back, verify it (Process step 4), then mark it `done` or
    `failed` with a one-line `--result`. A report alone is not `done`.
-4. Run `next` again. Repeat until it prints `"finished": true`.
+4. Run `next` again. Repeat until the last `mark` prints `"finished": true`.
 
 Other moves:
 
 - **A decision:** `mark <P> --task <id> --decided --result "<what you decided>"`
-  clears `needs_decision`.
+  clears `needs_decision`. The answer stays with the task as `decision`, and
+  `next` and `status` print it. A task that is done or skipped takes none.
 - **A retry:** `mark … --status pending` on a `failed` task, then start it
   again. `attempts` counts the starts.
 - **A task you drop:** `mark … --status skipped`. Tasks that depend on it stay
-  blocked until you skip them too or add a replacement.
+  blocked: skip each of them too, and `add` a replacement for what is still
+  wanted.
 - **A new task:** `add <P> --json '{…}'` with one task object.
 - `done` is final. A refused `mark` names the reason; `--force` starts a task
   the script holds back, and is for the rare case where you know better.
@@ -100,19 +102,30 @@ After compaction, or in a new session on the same project:
 node <T>/scripts/plan-graph.mjs status <P>
 ```
 
-After a compaction, once `/tech-lead` has run in the session, a hook prints a
-notice with this command when the project has an unfinished plan. In a new
-session nothing reminds you: run it yourself.
+Once `/tech-lead` has run in a session, a hook prints a notice with this
+command after a compaction and when that session is resumed, if the project
+has an unfinished plan of that session (not one from before 1.1.0, which names
+no session). Follow it, and pass the `--run <id>` it gives to every later
+command of the run. In a new session nothing reminds you: run `status`
+yourself.
 
 It prints the goal, every task with its status and result, and the file path.
 Continue from `next`. `list <P>` shows every run, finished ones included.
-Without `--run <id>` the commands use the newest unfinished plan.
+Without `--run <id>` the commands use this session's own unfinished plan, else
+the newest one. When this session's newest plan is finished and an older one or
+another session's is not, `next`, `mark` and `add` refuse and name it, so pass
+`--run <id>` also for a retry or a replacement in a finished plan; `status`
+still shows an older open plan of this session. When a plan file in the old
+folder (`~/.cache`) cannot be read, `next`, `mark` and `add` need `--run <id>`. `mark` and `add` make the plan this session's, so before the
+first `mark` or `add` on a plan you did not start, check that its session is
+over, and pass the run id that `status` printed. Pass `--run <id>` when `other_open_runs` is printed.
 
 ## Limits
 
 - One session owns a run. Two sessions writing the same plan at the same
   moment can lose an update.
 - The file lives outside the project folder, under
-  `~/.cache/tech-lead/<project>/plans/` (or `TECH_LEAD_CACHE`). It is on this
+  `~/.local/state/tech-lead/<project>/plans/` (`TECH_LEAD_STATE` moves it; without it, `TECH_LEAD_CACHE` does). A
+  plan from before 1.1.0 is still read from `~/.cache/tech-lead`. It is on this
   machine only. `<P>` must be a repository's top level or a folder in no
   repository; a repository's subfolder is `not-toplevel`.

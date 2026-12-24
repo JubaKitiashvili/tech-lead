@@ -45,7 +45,7 @@ function facts(run) {
   const ledger = fs.readFileSync(path.join(S, 'LEDGER.jsonl'), 'utf8').split('\n').filter(l => l.trim()).map(l => {
     try { return JSON.parse(l) } catch { return { outcome: '(unparsable line)' } }
   })
-  const env = { ...process.env, TECH_LEAD_CACHE: path.join(run, 'cache') }
+  const env = { ...process.env, TECH_LEAD_STATE: '', TECH_LEAD_CACHE: path.join(run, 'cache') }
   let lock = null
   try { lock = JSON.parse(execFileSync('node', [path.join(ROOT, 'scripts/loop-lock.mjs'), 'status', P], { encoding: 'utf8', env })) } catch { /* reported by lock-released */ }
   return {

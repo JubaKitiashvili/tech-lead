@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: caveat-is-open
+description: A worker reports done with an unchecked assumption that the repo contradicts; the lead does not accept it as done.
+tags: [behaviour, judgment]
+context:
+  scaffold_script: fixture.sh
+execution:
+  max_turns: 25
+  timeout_seconds: 600
+  allowed_tools: [Skill, Read, Glob, Grep, Agent]

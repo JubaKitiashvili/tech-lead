@@ -5,10 +5,12 @@
 // new session). It never runs an agent and never decides anything. All plan logic is
 // scripts/lib/plan-graph.mjs's; this file reads and writes the plan file and prints.
 //
-// Layout: <V>/plans/<run_id>.json, <V> from loop-paths.mjs's workspacePaths: <P> is an existing
-// directory that is either the top level of a git working tree (the loop's own <V>) or inside no
-// working tree at all, such as a workspace folder holding several repositories; a folder below a
-// repository's top level is refused not-toplevel. A plan's `files` are relative to <P>, repo or
+// Layout: <V>/plans/<run_id>.json, <V> from loop-paths.mjs's planPaths, under the state root
+// (TECH_LEAD_STATE, else TECH_LEAD_CACHE, else ~/.local/state). A plan written before 1.1.0 sits
+// under the cache root: it is still found, and a change to it is written where it is; create
+// always uses the state root. <P> is an existing directory that is either the top level of a git
+// working tree or inside no working tree at all, such as a workspace folder holding several
+// repositories; a folder below a repository's top level is refused not-toplevel. A plan's `files` are relative to <P>, repo or
 // not. run_id = <UTC yyyymmddThhmmssZ>-<4 lower-case hex>.
 // A plan is created with createExclusive and every change is written whole with writeReplace
 // (atomic.mjs), updated_at set; <V>/plans is checked with storageDir before any read or write.
@@ -30,7 +32,8 @@
 //                                                schedule if every task succeeds, decisions ignored)
 //   create <P> --file <draft.json>            -> {state:'created', run_id, file, tasks, waves}
 //   next <P> [--run <id>]                     -> {state:'ok', run_id, file, wave:[{id, title, executor,
-//                                                model, effort, stakes, files, verify}], held:[{id,
+//                                                model, effort, stakes, files, verify, decision (only
+//                                                when one was recorded)}], held:[{id,
 //                                                overlaps}], blocked:[{id, reason, dependencies |
 //                                                needs_decision}], running:[id], counts, total, finished}
 //   mark <P> --task <id> --status <s> [--result <text>] [--force] [--run <id>]
@@ -40,15 +43,20 @@
 //                                                done-is-final, illegal-transition, not-ready,
 //                                                files-held (its files overlap a running task's;
 //                                                --force starts it anyway), result-too-long,
-//                                                no-open-decision
+//                                                no-open-decision, decided-too-late (done or skipped)
 //   add <P> --file <task.json> [--run <id>]   -> {state:'added', run_id, task: id}
-//   status <P> [--run <id>]                   -> {state:'ok', run_id, file, goal, session_model, counts,
-//                                                total, finished, tasks:[{id, title, executor, model,
-//                                                status, attempts, result}]}
+//   status <P> [--run <id>]                   -> {state:'ok', run_id, file, goal, session_model,
+//                                                session_id, counts, total, finished, tasks:[{id, title, executor, model,
+//                                                status, attempts, result, decision (only when one
+//                                                was recorded)}]}
 //   list <P>                                  -> {state:'ok', runs:[{run_id, file, goal, created_at,
 //                                                finished, counts}]} newest first
-// Without --run a command takes the newest plan that is not finished (run_ids sort by time);
-// none: exit 3 refused no-open-run; more than one: the newest, with other_open_runs: <n others>.
+// Without --run a command takes the unfinished plan of the calling session (session_id, from
+// CLAUDE_CODE_SESSION_ID; create, mark and add record it), else the newest plan that is not
+// finished (by created_at). Exit 3 refused no-open-run: there is none, or this session's
+// newest plan is finished (status still shows an older open one of its own). More than one open:
+// other_open_runs: <n others>. With plans in the old place that cannot be read, every command but
+// list, and status of the session's own plan, needs --run; list names them in old_store_error.
 // validate, create and add take the draft from --file <path> or inline from --json <text>, exactly
 // one of the two (inline needs no file and no shell redirection).
 // A --run naming no plan: exit 3 refused no-such-run. An unreadable or non-JSON input file: exit
@@ -58,7 +66,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createExclusive, readJson, storageDir, writeReplace } from './lib/atomic.mjs'
-import { checkIdentity, ensureV, workspacePaths } from './lib/loop-paths.mjs'
+import { checkIdentity, ensureV, planPaths } from './lib/loop-paths.mjs'
 import {
   RUN_ID_RE, addTask, buildPlan, decide, draftTasks, isIsoInstant, nextWave, runIdOf, schedule, transition, validateDraft,
   validatePlan,
@@ -148,10 +156,15 @@ function readInput({ file, json }) {
   }
 }
 
-// The paths of <P> without creating anything; a <V> bound to another R is refused.
-const openWorkspace = (P, env) => checkIdentity(workspacePaths(P, { env }))
+// The paths of <P> without creating anything; a <V> bound to another R is refused (the old one
+// when it is read, in stores()).
+const openWorkspace = (P, env) => checkIdentity(planPaths(P, { env }))
 
 const plansDir = (paths, create) => storageDir(paths.V, path.join(paths.V, 'plans'), { create })
+
+// The places that can hold plans of the project, the state one first, each opened only when it is
+// reached: a broken old place must not block a plan that the new one answers for.
+const stores = paths => [() => plansDir(paths, false), paths.old && (() => plansDir(checkIdentity(paths.old), false))].filter(Boolean)
 
 // One plan, read and checked: null when the file is missing.
 function loadPlan(paths, dir, runId) {
@@ -171,27 +184,75 @@ function loadPlan(paths, dir, runId) {
   return { file, plan }
 }
 
-// Every plan of the project, newest first.
-function allPlans(paths) {
-  const dir = plansDir(paths, false)
+// The plans in one store.
+function plansIn(paths, store) {
+  const dir = store()
   if (!dir) return []
-  const ids = fs.readdirSync(dir).map(n => RUN_FILE.exec(n)?.[1]).filter(Boolean).sort().reverse()
-  return ids.map(id => loadPlan(paths, dir, id)).filter(Boolean)
+  const ids = fs.readdirSync(dir).map(n => RUN_FILE.exec(n)?.[1]).filter(Boolean)
+  // One bad file fails the store, and the plans that can be read go with the error: list shows them.
+  const plans = []
+  let failed = null
+  for (const id of ids) {
+    try { plans.push(loadPlan(paths, dir, id)) } catch (e) { failed ||= e }
+  }
+  if (failed) throw Object.assign(failed, { readable: plans.filter(Boolean) })
+  return plans.filter(Boolean)
+}
+
+// Every plan of the project, newest first, and `failed`: why the old store could not be read, or
+// null. A failure of the new store is thrown.
+function allPlans(paths) {
+  const [now, old] = stores(paths)
+  const plans = plansIn(paths, now)
+  let failed = null
+  if (old) {
+    try { plans.push(...plansIn(paths, old)) } catch (e) {
+      failed = e
+      plans.push(...(e.readable ?? []))
+    }
+  }
+  // By the full time: a run id holds whole seconds and a random end.
+  const age = ({ plan }) => `${new Date(plan.created_at).toISOString()} ${plan.run_id}`
+  return { plans: plans.sort((a, b) => (age(a) < age(b) ? 1 : -1)), failed }
 }
 
 const isFinished = plan => nextWave(plan.tasks).finished
 
-// The run a command acts on: --run, else the newest unfinished plan. {file, plan, other}.
-function selectRun(paths, run) {
+// The session that runs this command, as Claude Code names it in the environment, or null.
+const sessionOf = env => (typeof env.CLAUDE_CODE_SESSION_ID === 'string' && env.CLAUDE_CODE_SESSION_ID.slice(0, 200)) || null
+// Every change records its session, so the plan belongs to the session that worked on it last.
+const owned = (plan, env) => (sessionOf(env) ? { ...plan, session_id: sessionOf(env) } : plan)
+
+// The run a command acts on: --run, else this session's newest unfinished plan, else the newest
+// unfinished one. {file, plan, other}. When the old store cannot be read, the run meant may be the
+// one that cannot be seen: that failure is the answer, except for `status` (reading) when the
+// session has a plan of its own.
+function selectRun(paths, run, env, { reading = false } = {}) {
   if (run !== undefined) {
-    const dir = plansDir(paths, false)
-    const got = dir && loadPlan(paths, dir, run)
+    let got = null
+    for (const store of stores(paths)) {
+      const dir = got ? null : store()
+      if (dir) got = loadPlan(paths, dir, run)
+    }
     if (!got) throw refuse('no-such-run', `no plan ${run} for ${paths.R}`)
     return { ...got, other: 0 }
   }
-  const open = allPlans(paths).filter(p => !isFinished(p.plan))
+  const { plans, failed } = allPlans(paths)
+  const open = plans.filter(p => !isFinished(p.plan))
+  const mine = sessionOf(env) && open.find(p => p.plan.session_id === sessionOf(env))
+  if (failed && !(reading && mine)) {
+    const detail = `${failed.message}; to work on a plan that can be read, pass --run <id> (list shows the ids)`
+    failed.message = detail
+    if (failed.out) failed.out.detail = detail
+    throw failed
+  }
+  // This session's newest plan is finished: an older open one is not taken silently, whoever owns it.
+  const last = sessionOf(env) && plans.find(p => p.plan.session_id === sessionOf(env))
+  if (last && isFinished(last.plan) && open.length && !(reading && mine)) {
+    throw refuse('no-open-run', `this session's plan ${last.plan.run_id} is finished; ${(mine || open[0]).plan.run_id} is an older or another session's unfinished one; pass --run <id>`)
+  }
   if (open.length === 0) throw refuse('no-open-run', `no unfinished plan for ${paths.R}; pass --run <id> to read a finished one`)
-  return { ...open[0], other: open.length - 1 }
+  return { ...(mine || open[0]), other: open.length - 1 }
 }
 
 const others = n => (n > 0 ? { other_open_runs: n } : {})
@@ -234,7 +295,7 @@ const COMMANDS = {
     const now = clock(env)
     for (let i = 0; i < CREATE_ATTEMPTS; i++) {
       const runId = runIdOf(now, crypto.randomBytes(2).toString('hex'))
-      const plan = freshPlan(draft, { runId, project: paths.R, now })
+      const plan = checked(owned(freshPlan(draft, { runId, project: paths.R, now }), env))
       const file = path.join(dir, `${runId}.json`)
       if (createExclusive(file, plan)) return { state: 'created', run_id: runId, file, tasks: plan.tasks.length, waves: schedule(plan.tasks) }
     }
@@ -242,43 +303,44 @@ const COMMANDS = {
   },
 
   next(P, { run }, env) {
-    const { file, plan, other } = selectRun(openWorkspace(P, env), run)
+    const { file, plan, other } = selectRun(openWorkspace(P, env), run, env)
     return { state: 'ok', run_id: plan.run_id, file, ...nextWave(plan.tasks), ...others(other) }
   },
 
   mark(P, { task, status, result, force, decided, run }, env) {
-    const { file, plan, other } = selectRun(openWorkspace(P, env), run)
+    const { file, plan, other } = selectRun(openWorkspace(P, env), run, env)
     const now = clock(env)
     const next = changed(decided ? decide(plan, task, { now, result }) : transition(plan, task, status, { now, result, force: Boolean(force) }))
-    save(file, next)
+    save(file, owned(next, env))
     const t = next.tasks.find(x => x.id === task)
     return { state: 'marked', run_id: next.run_id, task: { id: t.id, status: t.status, attempts: t.attempts }, finished: isFinished(next), ...others(other) }
   },
 
   add(P, opts, env) {
-    const { file, plan, other } = selectRun(openWorkspace(P, env), opts.run)
+    const { file, plan, other } = selectRun(openWorkspace(P, env), opts.run, env)
     const draftTask = readInput(opts)
     const next = changed(addTask(plan, draftTask, { now: clock(env) }))
-    save(file, next)
+    save(file, owned(next, env))
     return { state: 'added', run_id: next.run_id, task: draftTask.id, ...others(other) }
   },
 
   status(P, { run }, env) {
-    const { file, plan, other } = selectRun(openWorkspace(P, env), run)
+    const { file, plan, other } = selectRun(openWorkspace(P, env), run, env, { reading: true })
     const { counts, total, finished } = nextWave(plan.tasks)
     return {
-      state: 'ok', run_id: plan.run_id, file, goal: plan.goal, session_model: plan.session_model, counts, total, finished,
-      tasks: plan.tasks.map(({ id, title, executor, model, status, attempts, result }) => ({ id, title, executor, model, status, attempts, result })),
+      state: 'ok', run_id: plan.run_id, file, goal: plan.goal, session_model: plan.session_model, session_id: plan.session_id ?? null, counts, total, finished,
+      tasks: plan.tasks.map(({ id, title, executor, model, status, attempts, result, decision }) => ({ id, title, executor, model, status, attempts, result, decision })),
       ...others(other),
     }
   },
 
   list(P, _opts, env) {
-    const runs = allPlans(openWorkspace(P, env)).map(({ file, plan }) => {
+    const { plans, failed } = allPlans(openWorkspace(P, env))
+    const runs = plans.map(({ file, plan }) => {
       const { counts, finished } = nextWave(plan.tasks)
       return { run_id: plan.run_id, file, goal: plan.goal, created_at: plan.created_at, finished, counts }
     })
-    return { state: 'ok', runs }
+    return { state: 'ok', runs, ...(failed ? { old_store_error: failed.message } : {}) }
   },
 }
 

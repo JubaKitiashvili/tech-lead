@@ -1,17 +1,19 @@
 #!/usr/bin/env node
 // scripts/hooks/model-switch.mjs
-// PostModelSwitch hook, registered by the tech-lead skill's frontmatter once the skill has been
-// invoked in a session. Claude Code delivers this script's stdout to the lead with its next
+// PostModelSwitch hook, registered in hooks/hooks.json. It speaks only in a session where
+// /tech-lead was started (scripts/lib/skill-used.mjs); it is not in the skill's frontmatter,
+// because those hooks do not come back when a session is resumed. Claude Code delivers this script's stdout to the lead with its next
 // request, so the lead learns that the session model changed: without it a fallback (for
 // example Opus 5.6 to Opus 4.8 after a flagged request) is invisible to the model, and the lead
 // keeps applying the rules of a model it no longer runs on.
 //
-// stdin: the hook input JSON (from_model, to_model, source). stdout: one short notice, or
+// stdin: the hook input JSON (from_model, to_model, source, transcript_path). stdout: one short notice, or
 // nothing when the input cannot be read or the model did not change. Always exits 0: a hook
 // that fails here must never get in the way of the session.
 
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { leadUsed } from '../lib/skill-used.mjs'
 
 const family = id => {
   const m = /(fable|mythos|opus|sonnet|haiku)/i.exec(String(id || ''))
@@ -61,7 +63,7 @@ const main = async () => {
   let input
   try { input = JSON.parse(raw) } catch { return }
   const text = notice(input)
-  if (text) process.stdout.write(text + '\n')
+  if (text && await leadUsed(input.transcript_path)) process.stdout.write(text + '\n')
 }
 
 // Run only as a script, not when a test imports notice(). realpath on both sides: the plugin

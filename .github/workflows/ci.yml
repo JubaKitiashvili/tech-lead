@@ -34,7 +34,7 @@ jobs:
         with:
           python-version: "3.13"
       # Keyless static checks only: no model and no API key.
-      - run: pip install skillevaluator==1.0.1
+      - run: pip install skillevaluator==1.5.0
       # Grade A is 90 or more. Every skill has to reach it.
       - run: |
           for skill in . skills/quick skills/loop skills/panel skills/research skills/media; do

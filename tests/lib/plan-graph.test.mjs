@@ -266,12 +266,65 @@ test('force starts a task that is not ready, and nothing else', () => {
 test('decide clears needs_decision, records the decision, and changes nothing else', () => {
   const p = plan([main('a', { needs_decision: 'postgres or sqlite?' })])
   const r = decide(p, 'a', { now: LATER, result: 'postgres' })
-  assert.deepEqual(r.plan.tasks[0], { ...p.tasks[0], needs_decision: null, result: 'postgres' })
+  assert.deepEqual(r.plan.tasks[0], { ...p.tasks[0], needs_decision: null, decision: 'postgres' })
   assert.equal(r.plan.updated_at, LATER)
   assert.deepEqual(nextWave(r.plan.tasks).wave.map(w => w.id), ['a'])
   assert.deepEqual(decide(p, 'a', { now: LATER }).plan.tasks[0], { ...p.tasks[0], needs_decision: null })
   assert.equal(decide(r.plan, 'a', { now: LATER }).refused.reason, 'no-open-decision')
   assert.equal(decide(p, 'zz', { now: LATER }).refused.reason, 'unknown-task')
+})
+
+test('a recorded decision survives the start, a failure and the retry, and next prints it', () => {
+  let p = decide(plan([main('a', { needs_decision: 'which?' })]), 'a', { now: NOW, result: 'postgres' }).plan
+  assert.equal(nextWave(p.tasks).wave[0].decision, 'postgres')
+  for (const [to, result] of [['running'], ['failed', 'no disk'], ['pending'], ['running'], ['done', 'ok']]) {
+    p = transition(p, 'a', to, { now: LATER, result }).plan
+    assert.equal(p.tasks[0].decision, 'postgres', to)
+    assert.deepEqual(validatePlan(p), [], to)
+  }
+  assert.equal(p.tasks[0].result, 'ok')
+})
+
+test('decide refuses a finished task, so it cannot replace its result', () => {
+  let p = plan([main('a', { needs_decision: 'which?' })])
+  p = transition(p, 'a', 'running', { now: NOW, force: true }).plan
+  p = transition(p, 'a', 'done', { now: NOW, result: 'shipped' }).plan
+  assert.equal(decide(p, 'a', { now: LATER, result: 'late' }).refused.reason, 'decided-too-late')
+})
+
+test('a Codex task takes Codex efforts; a stored one at max is still read', () => {
+  const codex = effort => ({ id: 'c', title: 'c', executor: 'codex', model: 'codex', effort })
+  for (const e of ['none', 'minimal', 'xhigh']) assert.deepEqual(validateDraft({ goal: 'g', tasks: [codex(e)] }), [], e)
+  assert.deepEqual(validateDraft({ goal: 'g', tasks: [codex('max')] }).map(x => x.kind), ['bad-effort'])
+  assert.deepEqual(validateDraft({ goal: 'g', tasks: [{ ...codex('none'), executor: 'general-purpose', model: 'opus' }] }).map(x => x.kind), ['bad-effort'])
+  const old = plan([codex('high')])
+  old.tasks[0].effort = 'max'
+  assert.deepEqual(validatePlan(old), [])
+  // It does not stop a new task either, and keeps its own effort.
+  const more = addTask(old, main('b'), { now: LATER })
+  assert.deepEqual([more.problems, more.plan?.tasks[0].effort], [undefined, 'max'])
+  assert.deepEqual(addTask(old, { ...codex('max'), id: 'd' }, { now: LATER }).problems.map(x => x.task), ['d'])
+})
+
+test('an answer that an older version stored in result is still there after the first start', () => {
+  const old = plan([main('a')])
+  old.tasks[0].result = 'postgres'
+  const run = transition(old, 'a', 'running', { now: NOW }).plan
+  assert.equal(run.tasks[0].result, 'postgres')
+  const failed = transition(run, 'a', 'failed', { now: NOW, result: 'no disk' }).plan
+  assert.equal(transition(transition(failed, 'a', 'pending', { now: NOW }).plan, 'a', 'running', { now: NOW }).plan.tasks[0].result, null)
+})
+
+test('a skip reason does not become the result of the task taken up again', () => {
+  let p = plan([main('a')])
+  for (const [to, result] of [['skipped', 'not needed'], ['pending'], ['running'], ['done']]) p = transition(p, 'a', to, { now: NOW, result }).plan
+  assert.equal(p.tasks[0].result, null)
+})
+
+test('a stored task cannot hold a decision and an open question', () => {
+  const p = plan([main('a', { needs_decision: 'which?' })])
+  p.tasks[0].decision = 'first'
+  assert.deepEqual(validatePlan(p).map(x => x.kind), ['bad-state'])
 })
 
 test('addTask appends a validated task: a retry depending on a failed task\'s replacement', () => {

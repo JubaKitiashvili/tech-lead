@@ -28,7 +28,7 @@ scripts and their output, the loop's work area under `~/.cache/tech-lead/`,
 the checks, the tests and the evals. A higher minimum Claude Code version is
 a minor release, named in its entry.
 
-## Unreleased
+## 1.1.0 — 2026-12-24
 
 Needs Claude Code 2.1.354 or later. `plugin.json` now declares it, and Claude
 Code from 2.1.323 on refuses a plugin that asks for a newer version.
@@ -60,9 +60,58 @@ Code from 2.1.323 on refuses a plugin that asks for a newer version.
 - An unpinned general-purpose Agent call passes when
   `CLAUDE_CODE_SUBAGENT_MODEL` names a model other than Fable; Explore and
   Plan are still refused. With `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` on, every
-  call passes.
+  call passes, with a note to the lead when the forced model can be Fable.
 - The report-check hook is removed. It only recorded, and nothing was
   recorded since 2026-11-18. `report-checks.jsonl` files are left in place.
+- **How the lead works.** A delegate's warning or objection is checked like its
+  "done" before any work is dropped. A caveat in a report is an open finding.
+  A check that passed runs again only when its code changed. A review ends when
+  no Important finding is open, or after three rounds. Small edits stay with
+  the lead. On an open problem you are offered one try at `/effort max` before
+  `/model fable`.
+- **Work handed to Claude Code's own skills:** `/code-review`,
+  `/security-review`, `/verify`, `/run`, `/batch`, `/goal`, `/steward`,
+  `/deep-research`, `/claude-api build-eval` and `/eval-builder`, each at a
+  named moment. `build-eval` is for an app that calls Claude: a change to its
+  prompt, model or tools is measured with the app's own eval, and one is
+  offered when it has none. `/eval-builder` measures `/code-review` on the
+  repository's past pull requests; it is offered after a missed bug, or when
+  `REVIEW.md` is being written.
+- Codex is the standing second reviewer where its CLI is installed: it reads the
+  diff of every `high` task and the final diff before a PR opens,
+  `/tech-lead:quick` included. Before, it was an option on `high` tasks. A
+  review takes 1 to 6 minutes and sends the code it reads to the configured
+  provider, OpenAI by default; a line in the project's `CLAUDE.md` turns it
+  off. The loop does not use it. In the benchmark it about doubled the time of
+  a large task (`evals/README.md`).
+- The recommended Codex model is `gpt-6.3-astra` (was `gpt-6.2-sol`), after a
+  comparison on three commits; README has the numbers. Codex takes its model
+  from your own `~/.codex/config.toml`, so nothing changes by itself.
+- CI checks the skills with SkillEvaluator 1.5.0 (was 1.0.1).
+- A follow-up goes to the agent id the `Agent` call returned. The `name` the
+  skill asked for before works only with agent teams on.
+- `fast-worker` changes nothing on a verification run, may use a script for one
+  pattern over many files, and reports what it assumed or did not check. The
+  fan-out report has the same optional field, `assumed_unchecked`.
+- `deep-reasoner` gets goals instead of a scripted order of steps.
+- `SKILL.md` is a quarter shorter, and its size ceiling is lowered to match.
+  What to do with fan-out results moved to `references/fanout.md`.
+- `/tech-lead:loop` is frozen: it keeps working and gets fixes, but no new
+  features.
+- Plan files are written to `~/.local/state/tech-lead` (`TECH_LEAD_STATE` moves
+  them), because cache cleaners empty `~/.cache`. Old plans are still found.
+- Plan file: an answer recorded with `--decided` was erased when the task
+  started; it now stays with the task as `decision`, and `next` and `status`
+  print it. `--decided` no longer changes a done or skipped task. A session whose
+  newest plan is finished is no longer moved on to an older or another
+  session's plan without `--run`. Codex tasks
+  take Codex's own effort levels, so `max` is refused.
+- The model-switch and unfinished-plan notices are plugin hooks now and keep
+  working after you resume a session; hooks in a skill do not. They speak only
+  where `/tech-lead` was started. The plan notice also comes on a resume.
+- The routing rule says that brainstorming comes before the skill where both
+  apply. Copy it again if you installed it.
+- Evals: two cases corrected, three added.
 - README: a `high` task raises the reviewer only; the routing rule is
   installed where `CLAUDE_CONFIG_DIR` points.
 - New skill `/tech-lead:media`: Gemini, through the Antigravity CLI (`agy`),

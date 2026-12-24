@@ -10,6 +10,11 @@
 // working tree (then exactly loopPaths' key and V) or inside no working tree at all (a workspace
 // folder holding several repositories); the plan-graph CLI uses it. checkIdentity(paths) is the
 // read-side twin of ensureV: a <V> whose identity.json records another R is refused.
+// planPaths(P) gives the same {P, R, key, V} with <V> under the state root, plus `old`: the
+// paths under the cache root, where plans lived before 1.1.0, or null when both are one place.
+//   state root   TECH_LEAD_STATE, else TECH_LEAD_CACHE, else homedir/.local/state
+// Plans are the only record of a run, and a cache is a place people clear; the loop's clone and
+// lock stay under <V> in the cache.
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -47,6 +52,15 @@ export function loopPaths(P, { env = process.env } = {}) {
   if (R !== top) throw new Error(`not-toplevel: ${R} is inside ${top}`)
   const { key, V } = keyAndV(R, env)
   return { P, R, key, S: path.join(R, '.tech-lead'), V, W: path.join(V, 'clone'), lockDir: path.join(V, 'lock') }
+}
+
+// workspacePaths, with <V> under the state root and the old place beside it (see the header).
+export function planPaths(P, { env = process.env } = {}) {
+  const old = workspacePaths(P, { env })
+  const root = env.TECH_LEAD_STATE || env.TECH_LEAD_CACHE || path.join(os.homedir(), '.local', 'state')
+  if (!path.isAbsolute(root)) throw new Error(`bad-cache: TECH_LEAD_STATE is not an absolute path: ${root}`)
+  const V = path.join(root, 'tech-lead', old.key)
+  return { ...old, V, old: V === old.V ? null : old }
 }
 
 // <key> and <V> of a real path, under the cache root.

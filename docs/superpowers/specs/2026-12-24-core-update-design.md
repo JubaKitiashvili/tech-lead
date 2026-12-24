@@ -163,8 +163,51 @@ Same model, same cases, never beside another heavy job.
 | 3. After part B | The full set again, plus new cases: a wrong objection from a reviewer, a review with only nits, a caveat in a report |
 
 Reported per step: pass rate, cost, turns, time. A behaviour rule that lowers
-a score is taken out. If the loop is frozen, its live scenarios run once, to
-show it still works.
+a score is taken out.
+
+**How that is decided.** Written down on 2026-12-24, after the baseline and
+before any run of the new version.
+
+1. The new version gets three attempts on each of seven behaviour cases (all
+   but `plan-file`, which the eval sandbox cannot run) and on every routing case, the six live loop scenarios once, and three
+   benchmark runs. Same Claude Code version as the baseline (2.1.358), same
+   `--model opus`, the same grader files on both sides.
+2. Every failed or split verdict of an `llm` grader is read by hand, on both
+   sides, before anything is compared.
+3. The comparison is per grader, not per case. A grader with fewer passes
+   than in the baseline is a suspect, nothing more. Both versions then get
+   six fresh attempts on that case. The new version is worse only when that
+   grader passes at least two fewer of the six.
+4. If it is worse, only the rule behind it is taken out, and the case runs six
+   more times on the new text:
+
+   | Grader in | Rule (list above) |
+   |---|---|
+   | `objection-checked` | 1 |
+   | `review-one-reviewer`, `review-nits-only` | 4 |
+   | `caveat-is-open`, `report-stands-alone` | 5 |
+   | `plan-first`, the other `delegates-pin-model` graders, `loop-no-silent-bootstrap`, routing | no new rule: the shortened text goes back to its old wording |
+
+5. A tie or a difference of one keeps the rule, and the report says that no
+   gain was shown. The baseline passes nearly everything, so these cases can
+   show harm and cannot show improvement.
+6. Cost: the sum of the mean cost per attempt over the seven behaviour cases.
+   Baseline $2.18; up to $2.40 counts as equal. Time: baseline about 248 s,
+   up to 20% more counts as equal.
+7. The benchmark is a smoke test. It never removes a rule by itself: a median
+   two or more hidden tests below the baseline stops the release and gets
+   three more runs per side.
+8. The live scenarios judge only the frozen loop. One that fails is run three
+   more times.
+9. A rule that no case exercises is listed in the release notes as not
+   measured.
+
+**Added after the first measurement (2026-12-24).** The owner decided that Codex
+becomes the standing second reviewer. That text is newer than the first eval
+and benchmark runs of the new version, so the three behaviour cases with a
+review or a delegate, and one benchmark run, are repeated on it. The eval
+sandbox has no `codex`; a live run in a scratch repository shows whether the
+rule is followed.
 
 ## Order
 

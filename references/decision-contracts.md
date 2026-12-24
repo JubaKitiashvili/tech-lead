@@ -71,11 +71,14 @@ The script also returns:
  "verification": [{"cmd": "<command>", "result": "pass|fail|skipped", "excerpt": "<failing output or empty>"}],
  "skipped_flagged": [{"item": "<spec item>", "reason": "<why>"}],
  "judgment_calls": [{"question": "<the decision needed>", "suggested_default": "<worker's default>"}],
+ "assumed_unchecked": ["<optional: something relied on without checking, not read or not tested>"],
  "suggestions": ["<optional: a helpful extra the spec did not ask for, not done>"]}
 ```
 
-`suggestions` never affects the status. It gives the worker somewhere to put
-unrequested extras other than its diff or `skipped_flagged`.
+`assumed_unchecked` and `suggestions` never affect the status. The first tells
+the main session what to settle before it accepts the task. The second gives
+the worker somewhere to put unrequested extras other than its diff or
+`skipped_flagged`.
 
 The script's code checks each report and sets a status:
 

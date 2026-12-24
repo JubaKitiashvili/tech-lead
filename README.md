@@ -10,7 +10,7 @@ its context or usage:
 - Workflow scripts turn panels, fan-outs, research, and loop triage into
   typed contracts that code enforces.
 
-**Version 1.0.1.** Checked against Claude Code 2.1.358 on the Anthropic API.
+**Version 1.1.0.** Checked against Claude Code 2.1.358 on the Anthropic API.
 
 ## Contents
 
@@ -53,7 +53,7 @@ its context or usage:
 | `/tech-lead:panel <decision>` | Runs one decision through the two-seat panel | One choice that is expensive to reverse: datastore, data model, public API, migration, security design, or a major dependency |
 | `/tech-lead:research <subject>` | Runs multi-lane research, then fact-checks every lane against primary sources | Vetting a library, tool, model, repo, or dataset before you adopt it |
 | `/tech-lead:media <url-or-path>` | Read-only multimodal observation via Gemini (`agy` subscription): watches video + audio, compares screenshots, or reads heavy PDFs into a typed JSON report | YouTube tech talks/demos, UI bug screen recordings, audio meetings, before/after or Figma-vs-build visual diffs |
-| `/tech-lead:loop [project-path]` | Runs one iteration of a backlog executor, driven by a `.tech-lead/` spine | Working through a project backlog unattended, with brakes and human gates |
+| `/tech-lead:loop [project-path]` | Runs one iteration of a backlog executor, driven by a `.tech-lead/` spine | Working through a project backlog unattended, with brakes and human gates. It keeps working and gets fixes, but no new features; for a simple unattended run use Claude Code's `/goal` |
 
 The skill descriptions trigger on the task type too, so a request such as "add
 X across the API and the mobile client" can start `/tech-lead` without the
@@ -75,12 +75,15 @@ slash command. For stricter always-on routing, see
   `CLAUDE_CODE_DISABLE_WORKFLOWS=1` switches them off. Without Workflow the
   commands fall back to plain Agent calls. The one exception is loop triage,
   which records `no-verdict`.
+- **Node.js** on the `PATH`, for the hooks and the helper scripts. Without it
+  the two session notices stay silent.
 - **`git`**, plus **`gh`** logged in. `/tech-lead:quick` needs a GitHub remote,
   and the research lanes use `gh` for GitHub lookups. Loop mode's clone needs
   git 2.40 or newer: on an older git the loop pauses (`git-too-old`).
 - **Optional:**
-  - the [Codex plugin](#optional-codex-as-the-second-panel-seat), for panel
-    seat B and the loop's L3 implementation delegate;
+  - the [Codex CLI](#optional-codex-as-the-second-reviewer-and-panel-seat) as
+    the second reviewer, and its Claude Code plugin for panel seat B and the
+    loop's L3 implementation delegate;
   - argent, for quick's on-device check of React Native UI;
   - `agy` (Google Antigravity CLI, signed in on a Google AI subscription),
     plus `yt-dlp` and `ffmpeg` with `ffprobe`, for `/tech-lead:media`;
@@ -196,7 +199,7 @@ not set. Otherwise it keeps sending tasks to skills that no longer exist.
 Cloud sessions (claude.ai/code) load neither plugins installed on your
 machine nor ones that the repository's `.claude/settings.json` turns on.
 
-### Optional: Codex as the second panel seat
+### Optional: Codex as the second reviewer and panel seat
 
 ```
 /plugin marketplace add openai/codex-plugin-cc
@@ -206,8 +209,17 @@ machine nor ones that the repository's `.claude/settings.json` turns on.
 
 The Codex plugin's README lists its account and Node.js requirements.
 
+With the Codex CLI installed, Codex is the standing second reviewer. It reads
+the diff of every high-stakes task and the final diff before a PR opens, beside
+the Claude review; `/tech-lead:quick` included, where that review is the lead's
+own reading. One review takes 1 to 6 minutes, and an Important finding brings
+another; in our benchmark that about doubled the time of a task. Codex sends the diff and the
+files it reads to the provider in your Codex configuration, OpenAI by default.
+To keep a project's code away from it, say so in that project's `CLAUDE.md`.
+
 Without Codex:
 
+- the Claude review stands alone;
 - panels run with seat A alone, and the result says why the second seat was
   empty;
 - the loop parks L3 implementation items as `waiting-infra`.
@@ -220,33 +232,42 @@ with `--wait`.
 
 tech-lead names no GPT model: Codex takes its model and effort from
 `~/.codex/config.toml`, so the reviewer is whatever that file says. Nothing
-moves it to a newer model for you. The recommended setting, as of 2026-11-21:
+moves it to a newer model for you. The recommended setting, as of 2026-12-24:
 
 ```toml
-model = "gpt-6.2-sol"
+model = "gpt-6.3-astra"
 model_reasoning_effort = "xhigh"
 ```
 
 `templates/codex-config.toml` holds the same two lines, ready to copy to the
 top of your file.
 
-Why this model: we ran the same review brief on `gpt-6.1-sol` and
-`gpt-6.2-sol`, two runs each.
+Why this model: we ran the same review brief on both models, on three commits
+of this plugin. Every finding on the third commit was then checked against the
+code by a judge that did not know who reported it.
 
-| Case | `gpt-6.1-sol` | `gpt-6.2-sol` |
-|------|---------------|---------------|
-| A real 1,191-line commit with five defects that a later commit fixed | 0 of 5, twice | 5 of 5, twice |
-| A 105-line module with three seeded defects | 3 of 3, twice | 3 of 3, twice |
+| Case | `gpt-6.2-sol` | `gpt-6.3-astra` |
+|------|---------------|-----------------|
+| A 1,191-line commit with five defects that a later commit fixed | 5, 5 and 3 of 5 | 5 of 5, twice |
+| A 105-line module with three seeded defects | 3 of 3, three times | 3 of 3, twice |
+| A commit that changes code, rules and evals: real findings | 9 and 6 | 9 and 11 |
+| ... of them important, out of 6 that all reviewers found together | 1 and 0 | 2 and 3 |
+| Time per run | 1 to 5 minutes | 1 to 6 minutes |
 
-Time and tokens per run were about the same. This is a small sample: two
-cases, eight runs.
+This is a small sample. The first two `gpt-6.2-sol` runs on each of the
+first two commits are from 2026-11-21; the rest are from 2026-12-24.
+One more `gpt-6.2-sol` run hung and was stopped.
 
 What to expect and check:
 
-- `gpt-6.2-sol` reports more findings (12 to 14 on the real commit, against
-  3 or 4), and some are minor. Its reports need more sorting.
-- An old Codex CLI rejects the model on a ChatGPT account: 0.159.1 answered
-  `model_not_found`, and 0.167.0 works. If you have more than one `codex`
+- Claude and Codex find different things. On the third commit Claude Code's
+  `/code-review` found two important problems in the instructions that neither
+  GPT model reported, and none of the three that Astra found in the
+  code and the hand-offs. One does not replace the other.
+- Astra reports many minor findings too. Its reports need sorting.
+- An old Codex CLI rejects a newer model on a ChatGPT account. Codex CLI
+  0.180.0 works with `gpt-6.3-astra`; 0.159.1 answered `model_not_found` for
+  `gpt-6.2-sol`. If you have more than one `codex`
   on your machine (`which -a codex`), check each one:
 
   ```sh
@@ -254,8 +275,6 @@ What to expect and check:
   ```
 
   The header it prints names the model in use.
-- `gpt-6.3-astra` came out after this comparison. OpenAI names it for
-  demanding work; it is not compared here yet.
 - When OpenAI ships a newer model, repeat the comparison before you switch.
   `node scripts/facts-check.mjs stale` lists the row on OpenAI's own advice
   once more than 45 days have passed since it was last read; the comparison above keeps its own date.
@@ -314,7 +333,7 @@ is installed.
 | `tech-lead:fast-worker` | `sonnet`: Sonnet 5.6 | `high` | Read, Grep, Glob, Write, Edit, Bash | Complete specs that have a check: repetitive multi-file edits, boilerplate, test and build runs. Stops on judgment calls |
 | `tech-lead:deep-reasoner` | `opus`: Opus 5.6, fresh context | `xhigh` | Read, Grep, Glob | Independent deep analysis of a well-scoped problem; panel seat A |
 | `tech-lead:triage` | `haiku`: Haiku 5.5 | `high`, set by the workflow | Read | The loop's escalate-only second check; runs only through its workflow |
-| Codex (`codex:codex-rescue`) | GPT, from `~/.codex/config.toml` | Set per call (panel: `xhigh`) | Codex CLI | A peer from another model family: panel seat B, and the loop's L3 implementer |
+| Codex (`codex:codex-rescue`) | GPT, from `~/.codex/config.toml` | Set per call (panel: `xhigh`) | Codex CLI | A peer from another model family: the second reviewer (`scripts/codex-review.mjs`), panel seat B, and the loop's L3 implementer |
 
 **Always kept in the main session:**
 
@@ -327,6 +346,29 @@ is installed.
 A panel seat, or any delegate valued for its independence, is never a `fork`,
 because a fork inherits your context and your leanings.
 
+### What it hands to Claude Code
+
+The plugin does not rebuild what Claude Code already has. The lead starts the
+built-in skills it can start and names the others for you to type:
+
+| Moment | Built-in |
+|---|---|
+| One review pass over a finished diff | `/code-review` |
+| The final diff touches auth, permissions, tenant scoping or secrets | `/security-review` |
+| Seeing a change work | the repo's own `verify` skill, else `/verify` or `/run` |
+| A prompt, model or tool changes in an app that calls Claude | the app's own eval, or an offer of `/claude-api build-eval` |
+| `/code-review` missed a real bug, or `REVIEW.md` is being written | an offer of `/eval-builder`, which measures `/code-review` on the repo's past pull requests |
+| One large mechanical change over many files | `/batch` |
+| A simple unattended run to one end state | `/goal` |
+| Watching a PR after it is open | `/steward` |
+| A web question with no adoption decision | `/deep-research` |
+
+A diff that is likely to need a second round gets one reviewer of its own,
+which the lead continues with `SendMessage` by the agent's id. Where the Codex
+CLI is installed, Codex reads the diff of a `high` task and the final diff
+before a PR too. A review ends when no Important finding is open, or after three
+rounds (two in quick), with what is left brought to you.
+
 ### Models and effort
 
 `SKILL.md` → *Models and effort* has the rules, and
@@ -337,7 +379,9 @@ short:
 - **The orchestrator is Opus 5.6 by default, or Fable 5.2 when you pick
   it** with `/model fable`. On a Fable session, Fable leads and never
   executes: every delegate keeps its own model, and two checks stop an agent
-  from inheriting Fable. This keeps Fable's share of your limit for
+  from inheriting Fable. Fable fits a run that leads many agents or goes on
+  for days; for everything else Opus 5.6 is the default, and on coding it
+  scores higher for less. This keeps Fable's share of your limit for
   judgment; it does not lower the total cost of a run.
 - **On the Anthropic API a session usually ends up on Sonnet through a
   switch** such as `/model sonnet`, typically after an "Opus limit" message.
@@ -354,8 +398,8 @@ short:
   for measured gains, and the Claude Code docs call `max` "prone to
   overthinking". If Opus 5.6 at `xhigh` hits the same problem twice, change
   the approach, then bring in the Codex peer or a fresh-context
-  deep-reasoner. After that, moving the session to Fable 5.2 is the owner's
-  call; `max` is the last effort step.
+  deep-reasoner. After that you are offered two steps, in this order: one try
+  at `/effort max` for that problem, then `/model fable` for a different view.
 - **Sub-skills set their own effort.** `quick`, `loop` and `panel` run the
   invoking turn at `high`, and `research` at `medium`. After that turn the
   session level returns. `CLAUDE_CODE_EFFORT_LEVEL` overrides it.
@@ -374,17 +418,21 @@ it was last read. `node scripts/facts-check.mjs stale` names the rows older
 than 45 days, and `references/facts-check-prompt.md` is a read-only brief
 for one agent that re-reads the pages and reports what changed. Run it after
 a model or Claude Code release, or on a schedule. It only reports; changes
-go through a pull request.
+go through a pull request. Once per model release, also run Claude Code's own
+`/claude-api prompt-audit` and `/claude-api harness-audit` on this repository:
+they look for wording and limits written for older models.
 
-**Model-switch notice.** `/tech-lead` registers one hook for the rest of the
-session (`PostModelSwitch`, declared in the skill's frontmatter, so it costs
-nothing before the skill runs). When the session model changes, an automatic
+**Model-switch notice.** The plugin has two hooks of its own
+(`hooks/hooks.json`). They speak only in a session where `/tech-lead` was
+started, and they keep working after you resume it. The first is
+`PostModelSwitch`. When the session model changes, an automatic
 fallback included, the lead gets a short notice with its next request: which
 model it is on now, which rules apply, and to tell you when nobody chose the
 switch. The script is `scripts/hooks/model-switch.mjs`.
 
-**Model pin on agents.** A third hook from the same frontmatter (`PreToolUse`
-on `Agent`) refuses an `Agent` call from the lead that has no `model`, when
+**Model pin on agents.** A hook in the frontmatter of `/tech-lead`
+(`PreToolUse` on `Agent`, from the moment the skill runs until you leave the
+session) refuses an `Agent` call from the lead that has no `model`, when
 its type is `general-purpose`, `Explore`, `Plan` or `claude` (or none):
 those take a model from the session, so on a Fable session a helper that only
 runs a few commands could cost what the lead costs. The lead gets the reason
@@ -399,13 +447,15 @@ pass. The script is `scripts/hooks/agent-pin.mjs`.
 The hook saves cost; it is not a safety control. Like any hook it lets the
 call through if its script fails or times out, and it does not run where
 plugin hooks are turned off (the managed setting `allowManagedHooksOnly`) or
-in a `claude plugin eval` run. There the written rule in the skill is all
+in a `claude plugin eval` run or after you resume the session. There the
+written rule in the skill is all
 that asks for a model.
 
-**Resume notice.** Another hook from the same frontmatter (`SessionStart`,
-matcher `compact`) runs after a compaction. If the project has an unfinished
-plan file, the lead is told where it is, how far the run got, and the command
-that restores it. The script is `scripts/hooks/resume.mjs`.
+**Resume notice.** The second plugin hook (`SessionStart`, matcher
+`compact|resume`) runs after a compaction and on a resume. If the project has
+an unfinished plan file of this session, the lead is told where it
+is, how far the run got, and the command that restores it. A plan of another
+session is not announced. The script is `scripts/hooks/resume.mjs`.
 
 ### Workflow mode
 
@@ -439,7 +489,8 @@ after the session started. The skills then fall back to Agent calls. The
 exception is loop triage, which records `no-verdict` and does not run.
 Restart the session to fix it.
 
-**Fan-out results.** Each task gets the first status that applies:
+**Fan-out results.** `references/fanout.md` tells the orchestrator what to do
+with each status. Each task gets the first status that applies:
 
 | Order | `status` | Condition | What the orchestrator does |
 |---|---|---|---|
@@ -453,7 +504,9 @@ A task that returns no report at all gets `no-report`, and the orchestrator
 inspects its diff, then fixes or re-dispatches. A task whose worker could not
 run (for example, once a `+Nk` budget is spent) is `no-report` too, and its
 `error` says why. A worker's optional
-`suggestions` (extras nobody asked for) never affect the status. After all
+`assumed_unchecked` (what it relied on without checking) and `suggestions`
+(extras nobody asked for) never affect the status; the orchestrator settles
+the first before it accepts the task. After all
 tasks settle, the orchestrator:
 
 1. runs `git status --porcelain=v1 -uall`;
@@ -516,7 +569,8 @@ typed decisions whose policy lives in code, never in a model's confidence.
 3. **Dispatch in parallel.** Either several Agent calls or one Workflow run.
 4. **Verify against ground truth.** Check `git status` and `git diff`, then
    run the narrowest real check (typecheck or the affected tests) before
-   building on a result.
+   building on a result. Then the diff is reviewed, by Codex as well where its
+   CLI is installed and the task is `high` or a PR follows.
 5. **Synthesize and decide** in the main session.
 
 ### `/tech-lead:quick`
@@ -546,8 +600,8 @@ The fast lane for a small change that ships as a draft PR.
     device.
   - After two failed fix attempts it stops, and nothing is committed.
 - **Ship.**
-  - It stages explicit paths only, makes one commit, pushes that branch, and
-    opens a **draft** PR.
+  - It stages explicit paths only, makes one commit, has Codex read it where
+    the Codex CLI is installed, pushes that branch, and opens a **draft** PR.
   - It pushes only when you typed the command or asked for a PR. Otherwise it
     stops after the local commit and asks.
   - It never force-pushes, pushes to the base branch, or merges.
@@ -1186,11 +1240,11 @@ See [Items in `STATE.md`](#items-in-statemd) for the format.
      `scripts/checks/repo.mjs`. Lower one when its file shrinks; raising one
      is a reviewed edit.
 3. Grade every skill with
-   [SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) 1.0.1. Each
+   [SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) 1.5.0. Each
    one must reach grade A (90 or more):
 
    ```sh
-   pip install skillevaluator==1.0.1
+   pip install skillevaluator==1.5.0
    for skill in . skills/quick skills/loop skills/panel skills/research skills/media; do
      skillevaluator quality-check "$skill" --min-score 90 -r cli -o /tmp/skill-reports
    done
@@ -1246,16 +1300,22 @@ workflows/
 references/
   briefing-template.md   the brief every delegate gets
   panel-protocol.md      seats, independence, empty seats, follow-ups
+  codex-review.md        Codex as the second reviewer: when, the call, the report
+  plan-graph.md          the plan file: format, commands, resuming a run
+  fanout.md              what to do with each fan-out result
   decision-contracts.md  the reflex rules and JSON contracts
   models-and-effort.md   sources, measurements and history behind the model rules
+  model-facts.md         each outside fact with its source and the day it was read
 templates/
   rules-tech-lead.md     the optional always-on routing rule
   codex-config.toml      the recommended Codex model and effort
+hooks/hooks.json         the model-switch and resume notices
 scripts/
   check.mjs              repository checks (node scripts/check.mjs)
   lib/, checks/          loader, stub Workflow runtime, the loop's shared helpers, and the check modules
   loop-*.mjs             helpers the loop runs (text neutralizer, start point, Codex job, firing lock, recovery planner, clone)
   reflex-bundle.mjs      recovery bundles: save the clone's work, then reset it
+  codex-review.mjs       one read-only Codex review with a time limit
   gemini-media.mjs       runs agy, yt-dlp and ffmpeg for /tech-lead:media
   loop-review.mjs        your review of loop work: fetch and retire (your terminal only; no skill runs it)
 tests/                   unit tests (node --test "tests/**/*.test.mjs")

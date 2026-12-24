@@ -8,6 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { ROOT } from '../helpers.mjs'
+import { transcript } from './transcript-fixture.mjs'
 import { notice } from '../../scripts/hooks/resume.mjs'
 
 const SCRIPT = path.join(ROOT, 'scripts', 'hooks', 'resume.mjs')
@@ -20,10 +21,18 @@ const tmp = (t, prefix) => {
 const project = t => {
   const P = tmp(t, 'tl-resume-')
   execFileSync('git', ['init', '-q', P])
-  return { P, env: { ...process.env, TECH_LEAD_CACHE: tmp(t, 'tl-resume-cache-') } }
+  return { t, P, env: { ...process.env, CLAUDE_CODE_SESSION_ID: 's-1', TECH_LEAD_STATE: '', TECH_LEAD_CACHE: tmp(t, 'tl-resume-cache-') } }
 }
 const cli = (fx, args) => JSON.parse(spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', env: fx.env }).stdout)
-const hook = (fx, input) => spawnSync(process.execPath, [SCRIPT], { input, encoding: 'utf8', env: fx.env })
+// The hook's input, with a transcript in which /tech-lead was started unless the case gives one.
+const hook = (fx, input) => {
+  let stdin = input
+  try {
+    const j = JSON.parse(input)
+    if (j.cwd) stdin = JSON.stringify({ transcript_path: transcript(fx.t), session_id: 's-1', ...j })
+  } catch { /* unusable input goes in as it is */ }
+  return spawnSync(process.execPath, [SCRIPT], { input: stdin, encoding: 'utf8', env: fx.env })
+}
 const DRAFT = JSON.stringify({
   goal: 'CSV export',
   tasks: [
@@ -45,8 +54,38 @@ test('with an unfinished plan the hook names the goal, the progress, the open ta
     assert.ok(r.stdout.includes(made.run_id))
     assert.match(r.stdout, /0 of 2 done, 1 running, 0 failed, 1 pending/)
     assert.match(r.stdout, /api \(running\), review \(pending\)/)
-    assert.ok(r.stdout.includes(`status "${fx.P}"`))
+    assert.ok(r.stdout.includes(`status "${fx.P}" --run ${made.run_id}\n`), 'the command names the run')
   }
+})
+
+test('one session owns a run: another session\'s plan is not announced, the own one is, also when it is older', t => {
+  const fx = project(t)
+  const as = (sid, now) => ({ ...fx, env: { ...fx.env, CLAUDE_CODE_SESSION_ID: sid, TECH_LEAD_NOW: now } })
+  const own = cli(as('s-own', '2026-12-01T00:00:00Z'), ['create', fx.P, '--json', DRAFT]).run_id
+  cli(as('s-other', '2026-12-02T00:00:00Z'), ['create', fx.P, '--json', DRAFT])
+  const at = session_id => hook(fx, JSON.stringify({ cwd: fx.P, session_id }))
+  const r = at('s-own')
+  assert.ok(r.stdout.includes(` --run ${own}\n`))
+  assert.ok(r.stdout.includes(`Pass --run ${own} to every later`))
+  for (const sid of ['s-new', '', null]) assert.deepEqual([at(sid).status, at(sid).stdout], [0, ''], String(sid))
+})
+
+test('a plan of this session at a workspace folder is found past another session\'s plan and an unreadable one', t => {
+  const fx = workspace(t)
+  const as = sid => ({ ...fx, env: { ...fx.env, CLAUDE_CODE_SESSION_ID: sid } })
+  const own = cli(as('s-own'), ['create', fx.P, '--json', WS_DRAFT]).run_id
+  const api = path.join(fx.P, 'api')
+  const other = cli(as('s-other'), ['create', api, '--json', DRAFT])
+  const at = session_id => hook(fx, JSON.stringify({ cwd: api, session_id })).stdout
+  assert.ok(at('s-own').includes(` --run ${own}\n`))
+  fs.writeFileSync(other.file, 'not json')
+  assert.ok(at('s-own').includes(` --run ${own}\n`))
+  assert.equal(at('s-new'), '')
+  // A plan that names no session is nobody's, and does not hide this session's own.
+  fs.rmSync(other.file)
+  cli(as(''), ['create', api, '--json', DRAFT])
+  assert.ok(at('s-own').includes(` --run ${own}\n`))
+  assert.equal(at('s-new'), '')
 })
 
 test('silent, exit 0: no plan, a finished plan, a folder that is no git project, and unusable input', t => {
@@ -74,20 +113,18 @@ test('notice: a long goal is cut to one line, and more than twelve open tasks en
   assert.equal(notice(null), '')
 })
 
-test('the root skill registers the hook on SessionStart for compact, by a path that exists', () => {
-  const md = fs.readFileSync(path.join(ROOT, 'SKILL.md'), 'utf8')
-  const fm = md.slice(0, md.indexOf('\n---\n', 4))
-  const m = /\n {2}SessionStart:\n {4}- matcher: "compact"\n {6}hooks:\n {8}- type: command\n {10}command: "node \\"\$\{CLAUDE_PLUGIN_ROOT\}\/([^"\\]+)\\""/.exec(fm)
-  assert.ok(m, 'SessionStart, matcher compact, node "${CLAUDE_PLUGIN_ROOT}/<path>"')
-  assert.equal(m[1], 'scripts/hooks/resume.mjs')
-  assert.ok(fs.existsSync(path.join(ROOT, m[1])))
+test('hooks.json registers the hook on SessionStart for compact and resume, by a path that exists', () => {
+  const [entry] = JSON.parse(fs.readFileSync(path.join(ROOT, 'hooks', 'hooks.json'), 'utf8')).hooks.SessionStart
+  assert.equal(entry.matcher, 'compact|resume')
+  assert.equal(entry.hooks[0].command, 'command -v node >/dev/null 2>&1 || exit 0; node "${CLAUDE_PLUGIN_ROOT}/scripts/hooks/resume.mjs"')
+  assert.ok(fs.existsSync(SCRIPT))
 })
 
 // A workspace folder holding two repositories, with a plan created at the folder itself.
 const workspace = t => {
   const W = tmp(t, 'tl-resume-ws-')
   for (const r of ['api', 'web']) execFileSync('git', ['init', '-q', path.join(W, r)])
-  return { P: W, env: { ...process.env, TECH_LEAD_CACHE: tmp(t, 'tl-resume-ws-cache-') } }
+  return { t, P: W, env: { ...process.env, CLAUDE_CODE_SESSION_ID: 's-1', TECH_LEAD_STATE: '', TECH_LEAD_CACHE: tmp(t, 'tl-resume-ws-cache-') } }
 }
 const WS_DRAFT = JSON.stringify({ goal: 'cross-repo', tasks: [{ id: 'a', title: 't', executor: 'main', files: ['api/src/', 'web/src/'] }] })
 
@@ -117,4 +154,13 @@ test('silent, exit 0: seven levels below the plan\'s folder, or when its only pl
   cli(fx, ['mark', fx.P, '--task', 'a', '--status', 'done'])
   const r = hook(fx, JSON.stringify({ cwd: path.join(fx.P, 'web') }))
   assert.deepEqual([r.status, r.stdout], [0, ''])
+})
+
+test('silent in a session where /tech-lead was not started, or without a transcript', t => {
+  const fx = project(t)
+  cli(fx, ['create', fx.P, '--json', DRAFT])
+  for (const transcript_path of [transcript(t, 'other'), '/nonexistent.jsonl', null]) {
+    const r = hook(fx, JSON.stringify({ cwd: fx.P, transcript_path }))
+    assert.deepEqual([r.status, r.stdout], [0, ''])
+  }
 })

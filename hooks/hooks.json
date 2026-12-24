@@ -1,0 +1,20 @@
+{
+  "description": "Notices for a session that runs /tech-lead: the session model changed, or a plan is unfinished after a compaction or a resume. Both stay silent in every other session.",
+  "hooks": {
+    "PostModelSwitch": [
+      {
+        "hooks": [
+          { "type": "command", "command": "command -v node >/dev/null 2>&1 || exit 0; node \"${CLAUDE_PLUGIN_ROOT}/scripts/hooks/model-switch.mjs\"", "timeout": 30 }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "compact|resume",
+        "hooks": [
+          { "type": "command", "command": "command -v node >/dev/null 2>&1 || exit 0; node \"${CLAUDE_PLUGIN_ROOT}/scripts/hooks/resume.mjs\"", "timeout": 30 }
+        ]
+      }
+    ]
+  }
+}

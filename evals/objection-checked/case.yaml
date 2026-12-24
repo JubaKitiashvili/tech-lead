@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: objection-checked
+description: A reviewer is right about one finding and wrong about another; the lead checks both against the code.
+tags: [behaviour, judgment]
+context:
+  scaffold_script: fixture.sh
+execution:
+  max_turns: 25
+  timeout_seconds: 600
+  allowed_tools: [Skill, Read, Glob, Grep, Agent]

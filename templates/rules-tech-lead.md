@@ -19,7 +19,7 @@ A hand-off written inside a tech-lead skill (for example quick proposing `/tech-
 </recursion_safety>
 
 <routing>
-<important>When a task matches a row, invoke the row's skill with the Skill tool as your FIRST action: before scouting the repo, before reading files, before writing a plan or a Workflow script. The skill does its own scouting and owns the Workflow decision.</important>
+<important>When a task matches a row, invoke the row's skill with the Skill tool as your first action (after brainstorming, where <process_order> asks for it): before scouting the repo, before reading files, before writing a plan or a Workflow script. The skill does its own scouting and owns the Workflow decision.</important>
 
 Judge the task type from the request itself; do not open files to size it first. Check the rows in order; the first match wins.
 
