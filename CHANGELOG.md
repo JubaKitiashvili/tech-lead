@@ -90,6 +90,11 @@ Code from 2.1.323 on refuses a plugin that asks for a newer version.
   features.
 - Plan files are written to `~/.local/state/tech-lead` (`TECH_LEAD_STATE` moves
   them), because cache cleaners empty `~/.cache`. Old plans are still found.
+- Plan file: an answer recorded with `--decided` was erased when the task
+  started; it now stays with the task as `decision`, and `next` and `status`
+  print it. `--decided` no longer changes a finished task. A session whose own
+  plan is finished is no longer moved on to another session's plan. Codex tasks
+  take Codex's own effort levels, so `max` is refused.
 - The model-switch and unfinished-plan notices are plugin hooks now and keep
   working after you resume a session; hooks in a skill do not. They speak only
   where `/tech-lead` was started. The plan notice also comes on a resume.

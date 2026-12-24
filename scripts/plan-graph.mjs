@@ -32,7 +32,8 @@
 //                                                schedule if every task succeeds, decisions ignored)
 //   create <P> --file <draft.json>            -> {state:'created', run_id, file, tasks, waves}
 //   next <P> [--run <id>]                     -> {state:'ok', run_id, file, wave:[{id, title, executor,
-//                                                model, effort, stakes, files, verify}], held:[{id,
+//                                                model, effort, stakes, files, verify, decision (only
+//                                                when one was recorded)}], held:[{id,
 //                                                overlaps}], blocked:[{id, reason, dependencies |
 //                                                needs_decision}], running:[id], counts, total, finished}
 //   mark <P> --task <id> --status <s> [--result <text>] [--force] [--run <id>]
@@ -42,16 +43,18 @@
 //                                                done-is-final, illegal-transition, not-ready,
 //                                                files-held (its files overlap a running task's;
 //                                                --force starts it anyway), result-too-long,
-//                                                no-open-decision
+//                                                no-open-decision, decided-too-late (done or skipped)
 //   add <P> --file <task.json> [--run <id>]   -> {state:'added', run_id, task: id}
 //   status <P> [--run <id>]                   -> {state:'ok', run_id, file, goal, session_model,
 //                                                session_id, counts, total, finished, tasks:[{id, title, executor, model,
-//                                                status, attempts, result}]}
+//                                                status, attempts, result, decision (only when one
+//                                                was recorded)}]}
 //   list <P>                                  -> {state:'ok', runs:[{run_id, file, goal, created_at,
 //                                                finished, counts}]} newest first
 // Without --run a command takes the unfinished plan of the calling session (session_id, from
 // CLAUDE_CODE_SESSION_ID; create, mark and add record it), else the newest plan that is not
-// finished (run_ids sort by time); none: exit 3 refused no-open-run; more than one open:
+// finished (run_ids sort by time); none, or only other sessions' while this session's own is
+// finished: exit 3 refused no-open-run; more than one open:
 // other_open_runs: <n others>. With plans in the old place that cannot be read, every command but
 // list, and status of the session's own plan, needs --run; list names them in old_store_error.
 // validate, create and add take the draft from --file <path> or inline from --json <text>, exactly
@@ -231,6 +234,10 @@ function selectRun(paths, run, env, { reading = false } = {}) {
     if (failed.out) failed.out.detail = detail
     throw failed
   }
+  const last = sessionOf(env) && !mine && plans.find(p => p.plan.session_id === sessionOf(env))
+  if (last && open.length) {
+    throw refuse('no-open-run', `this session's plan ${last.plan.run_id} is finished, and the unfinished one, ${open[0].plan.run_id}, is not this session's; pass --run <id>`)
+  }
   if (open.length === 0) throw refuse('no-open-run', `no unfinished plan for ${paths.R}; pass --run <id> to read a finished one`)
   return { ...(mine || open[0]), other: open.length - 1 }
 }
@@ -309,7 +316,7 @@ const COMMANDS = {
     const { counts, total, finished } = nextWave(plan.tasks)
     return {
       state: 'ok', run_id: plan.run_id, file, goal: plan.goal, session_model: plan.session_model, session_id: plan.session_id ?? null, counts, total, finished,
-      tasks: plan.tasks.map(({ id, title, executor, model, status, attempts, result }) => ({ id, title, executor, model, status, attempts, result })),
+      tasks: plan.tasks.map(({ id, title, executor, model, status, attempts, result, decision }) => ({ id, title, executor, model, status, attempts, result, decision })),
       ...others(other),
     }
   },

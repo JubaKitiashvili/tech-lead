@@ -51,7 +51,7 @@ Per task:
 | `id` | Lower-case letters, digits and `-`; unique. |
 | `executor` | `main`, `fast-worker`, `deep-reasoner`, `codex`, `explore`, `general-purpose`, `panel` or `research`. |
 | `model` | Left out for `main`. Required on every delegate: `opus`, `sonnet`, `haiku` or `codex`. Never `fable`. `fast-worker` is `sonnet`, `deep-reasoner` is `opus`. |
-| `effort` | Optional: `low` to `max`. Not `xhigh` or `max` on `sonnet`. |
+| `effort` | Optional: `low` to `max`. Not `xhigh` or `max` on `sonnet`. For `codex`: `none` or `minimal` to `xhigh`, not `max`. |
 | `stakes` | `normal` (default) or `high`. A `high` task cannot go to `fast-worker`. |
 | `files` | Repo-relative paths the task may change; a path ending in `/` is a directory. Required for `fast-worker`. Two tasks whose files overlap never run together. |
 | `depends_on` | Ids that must be `done` first. No cycles. |
@@ -83,7 +83,8 @@ node <T>/scripts/plan-graph.mjs mark <P> --task api --status done --result "endp
 Other moves:
 
 - **A decision:** `mark <P> --task <id> --decided --result "<what you decided>"`
-  clears `needs_decision`.
+  clears `needs_decision`. The answer stays with the task as `decision`, and
+  `next` and `status` print it. A task that is done or skipped takes none.
 - **A retry:** `mark … --status pending` on a `failed` task, then start it
   again. `attempts` counts the starts.
 - **A task you drop:** `mark … --status skipped`. Tasks that depend on it stay
@@ -110,7 +111,8 @@ yourself.
 It prints the goal, every task with its status and result, and the file path.
 Continue from `next`. `list <P>` shows every run, finished ones included.
 Without `--run <id>` the commands use this session's own unfinished plan, else
-the newest one. When some plan file cannot be read, `next`, `mark` and `add`
+the newest one; when this session's plan is finished and another session's is
+not, they refuse. When some plan file cannot be read, `next`, `mark` and `add`
 need `--run <id>`. `mark` and `add` make the plan this session's, so before the
 first `mark` or `add` on a plan you did not start, check that its session is
 over. Pass `--run <id>` when `other_open_runs` is printed.
@@ -120,7 +122,7 @@ over. Pass `--run <id>` when `other_open_runs` is printed.
 - One session owns a run. Two sessions writing the same plan at the same
   moment can lose an update.
 - The file lives outside the project folder, under
-  `~/.local/state/tech-lead/<project>/plans/` (`TECH_LEAD_STATE` moves it). A
+  `~/.local/state/tech-lead/<project>/plans/` (`TECH_LEAD_STATE` moves it; without it, `TECH_LEAD_CACHE` does). A
   plan from before 1.1.0 is still read from `~/.cache/tech-lead`. It is on this
   machine only. `<P>` must be a repository's top level or a folder in no
   repository; a repository's subfolder is `not-toplevel`.

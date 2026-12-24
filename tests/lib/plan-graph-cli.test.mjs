@@ -156,7 +156,7 @@ test('mark refuses illegal moves and not-ready starts, takes --force, and --deci
   assert.deepEqual(d.out.task, { id: 'c', status: 'pending', attempts: 0 })
   const nx = run(fx, ['next', fx.P])
   assert.deepEqual(nx.out.wave.map(w => w.id), ['c'])
-  assert.equal(run(fx, ['status', fx.P]).out.tasks.find(x => x.id === 'c').result, 'postgres')
+  assert.equal(run(fx, ['status', fx.P]).out.tasks.find(x => x.id === 'c').decision, 'postgres')
   // Usage: both or neither of --status and --decided, --force with --decided.
   for (const args of [['--task', 'c'], ['--task', 'c', '--status', 'running', '--decided'], ['--task', 'c', '--decided', '--force']]) {
     const r = run(fx, ['mark', fx.P, ...args])
@@ -367,6 +367,27 @@ test('state root: create writes under TECH_LEAD_STATE; an old plan under the cac
   const list = both(['list', fx.P]).out
   assert.deepEqual([list.runs.map(r => r.run_id), /not a JSON object/.test(list.old_store_error)], [[fresh.run_id], true])
   assert.equal(both(['status', fx.P, '--run', old.run_id]).out.error, 'corrupt-plan')
+})
+
+test('session: when its own plan is finished, a command without --run does not fall through to another session\'s', t => {
+  const fx = project(t)
+  const as = (sid, args, now = NOW) => JSON.parse(spawnSync(process.execPath, [SCRIPT, ...args], {
+    encoding: 'utf8', cwd: os.tmpdir(), timeout: 60000,
+    env: { ...process.env, TECH_LEAD_STATE: '', TECH_LEAD_CACHE: fx.cache, TECH_LEAD_NOW: now, CLAUDE_CODE_SESSION_ID: sid },
+  }).stdout)
+  const one = JSON.stringify({ goal: 'g', tasks: [main('only')] })
+  const other = as('s-a', ['create', fx.P, '--json', one])
+  const own = as('s-b', ['create', fx.P, '--json', one], new Date(Date.parse(NOW) + 60000).toISOString())
+  as('s-b', ['mark', fx.P, '--task', 'only', '--status', 'running'])
+  as('s-b', ['mark', fx.P, '--task', 'only', '--status', 'failed'])
+  const before = fs.readFileSync(other.file, 'utf8')
+  for (const args of [['add', fx.P, '--json', JSON.stringify(main('retry'))], ['mark', fx.P, '--task', 'only', '--status', 'skipped'], ['next', fx.P]]) {
+    const r = as('s-b', args)
+    assert.equal(r.reason, 'no-open-run', args[0])
+    assert.match(r.detail, new RegExp(`${own.run_id} is finished.*pass --run`))
+  }
+  assert.equal(fs.readFileSync(other.file, 'utf8'), before)
+  assert.equal(as('s-b', ['mark', fx.P, '--run', own.run_id, '--task', 'only', '--status', 'pending']).state, 'marked')
 })
 
 test('session: create, mark and add record it, and without --run a session gets its own open plan before a newer one', t => {

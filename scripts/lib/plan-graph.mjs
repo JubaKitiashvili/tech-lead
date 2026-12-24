@@ -29,7 +29,8 @@
 //   a plan holds at most MAX_TASKS tasks (too-many-tasks); the cycle walk is iterative
 //   isIsoInstant(s) -> bool: a four-digit-year ISO-8601 UTC instant that names a real time
 //   transition(plan, id, to, {now, result, force}) -> {plan} | {refused: {reason, detail}}
-//   decide(plan, id, {now, result}) -> {plan} | {refused}
+//   decide(plan, id, {now, result}) -> {plan} | {refused}: the answer goes to the task's `decision`,
+//           which no later move changes; a task that is done or skipped is refused (decided-too-late)
 //   addTask(plan, draftTask, {now}) -> {plan} | {problems}
 //   runIdOf(now, hex4) -> '<yyyymmddThhmmssZ>-<hex4>'
 // Every function that changes a plan returns a new one; its argument is left as it was.
@@ -37,6 +38,7 @@
 export const EXECUTORS = ['main', 'fast-worker', 'deep-reasoner', 'codex', 'explore', 'general-purpose', 'panel', 'research']
 export const MODELS = ['fable', 'opus', 'sonnet', 'haiku', 'codex']
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
+export const CODEX_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']
 export const STAKES = ['normal', 'high']
 export const STATUSES = ['pending', 'running', 'done', 'failed', 'skipped']
 export const TASK_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/
@@ -55,6 +57,8 @@ const DRAFT_KEYS = ['goal', 'session_model', 'tasks']
 const DRAFT_TASK_KEYS = ['id', 'title', 'executor', 'model', 'effort', 'stakes', 'files', 'depends_on', 'verify', 'needs_decision']
 const STATE_KEYS = ['status', 'attempts', 'result', 'started_at', 'finished_at']
 const TASK_KEYS = [...DRAFT_TASK_KEYS, ...STATE_KEYS]
+// decision: what was decided for a task that had needs_decision. Optional: only such a task has it.
+const TASK_OPTIONAL = ['decision']
 const DRAFT_REQUIRED = ['id', 'title', 'executor']
 const DEFAULTS = { model: null, effort: null, stakes: 'normal', files: [], depends_on: [], verify: null, needs_decision: null }
 // The legal moves; pending -> running also needs the task ready (or force).
@@ -113,7 +117,7 @@ const clashOf = (t, others) => others.find(o => o.id !== t.id && filesOverlap(t.
 function taskProblems(t, where, { plan }) {
   const out = []
   const add = (kind, detail) => out.push({ task: where, kind, detail })
-  const allowed = plan ? TASK_KEYS : DRAFT_TASK_KEYS
+  const allowed = plan ? [...TASK_KEYS, ...TASK_OPTIONAL] : DRAFT_TASK_KEYS
   for (const k of Object.keys(t)) if (!allowed.includes(k)) add('unknown-key', `task key ${json(k)} is not one of ${allowed.join(', ')}`)
   for (const k of plan ? TASK_KEYS : DRAFT_REQUIRED) if (!Object.hasOwn(t, k)) add('missing-key', `task has no ${json(k)}`)
   const v = k => (Object.hasOwn(t, k) ? t[k] : DEFAULTS[k])
@@ -128,8 +132,10 @@ function taskProblems(t, where, { plan }) {
   if (has('executor') && !execOk) add('bad-executor', `executor ${json(executor)} is not one of ${EXECUTORS.join(', ')}`)
   const modelOk = model === null || MODELS.includes(model)
   if (has('model') && !modelOk) add('bad-model', `model ${json(model)} is not null or one of ${MODELS.join(', ')}`)
-  const effortOk = effort === null || EFFORTS.includes(effort)
-  if (has('effort') && !effortOk) add('bad-effort', `effort ${json(effort)} is not null or one of ${EFFORTS.join(', ')}`)
+  // A stored plan from before 1.1.0 may hold a Codex task at max: it is still read, a new one is refused.
+  const efforts = executor !== 'codex' ? EFFORTS : plan ? [...CODEX_EFFORTS, 'max'] : CODEX_EFFORTS
+  const effortOk = effort === null || efforts.includes(effort)
+  if (has('effort') && !effortOk) add('bad-effort', `effort ${json(effort)} is not null or one of ${efforts.join(', ')}`)
 
   if (execOk && has('model') && modelOk) {
     if (executor === 'main') {
@@ -180,6 +186,7 @@ function taskProblems(t, where, { plan }) {
     if (Object.hasOwn(t, 'result') && t.result !== null && !(typeof t.result === 'string' && t.result.length <= RESULT_MAX)) {
       add('bad-result', `result must be null or a string of at most ${RESULT_MAX} characters`)
     }
+    if (Object.hasOwn(t, 'decision') && !isText(t.decision, RESULT_MAX)) add('bad-decision', `decision must be a string of 1..${RESULT_MAX} characters`)
     let timesOk = true
     for (const k of ['started_at', 'finished_at']) {
       if (Object.hasOwn(t, k) && t[k] !== null && !isIso(t[k])) {
@@ -360,7 +367,7 @@ export function nextWave(tasks, { ignoreDecisions = false } = {}) {
   }
   const counts = countsOf(tasks)
   return {
-    wave: wave.map(t => Object.fromEntries(WAVE_FIELDS.map(k => [k, clone(t[k])]))),
+    wave: wave.map(t => ({ ...Object.fromEntries(WAVE_FIELDS.map(k => [k, clone(t[k])])), ...(t.decision ? { decision: t.decision } : {}) })),
     held, blocked, running: running.map(t => t.id), counts, total: tasks.length,
     finished: counts.pending === 0 && counts.running === 0,
   }
@@ -422,13 +429,14 @@ export function transition(plan, id, to, { now, result, force = false } = {}) {
 export function decide(plan, id, { now, result } = {}) {
   const t = plan.tasks.find(x => x.id === id)
   if (!t) return refused('unknown-task', `no task ${json(id)} in run ${plan.run_id}`)
+  if (t.status === 'done' || t.status === 'skipped') return refused('decided-too-late', `task ${id} is ${t.status}; a decision cannot change it any more`)
   if (t.needs_decision === null) return refused('no-open-decision', `task ${id} has no open decision to clear`)
   if (result !== undefined && result !== null && result.length > RESULT_MAX) {
     return refused('result-too-long', `the result has ${result.length} characters; at most ${RESULT_MAX} are stored`)
   }
   return withTask(plan, id, now, x => {
     x.needs_decision = null
-    if (result !== undefined && result !== null) x.result = result
+    if (result) x.decision = result
   })
 }
 
