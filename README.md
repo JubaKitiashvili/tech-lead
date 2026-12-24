@@ -222,31 +222,39 @@ with `--wait`.
 
 tech-lead names no GPT model: Codex takes its model and effort from
 `~/.codex/config.toml`, so the reviewer is whatever that file says. Nothing
-moves it to a newer model for you. The recommended setting, as of 2026-11-21:
+moves it to a newer model for you. The recommended setting, as of 2026-12-24:
 
 ```toml
-model = "gpt-6.2-sol"
+model = "gpt-6.3-astra"
 model_reasoning_effort = "xhigh"
 ```
 
 `templates/codex-config.toml` holds the same two lines, ready to copy to the
 top of your file.
 
-Why this model: we ran the same review brief on `gpt-6.1-sol` and
-`gpt-6.2-sol`, two runs each.
+Why this model: we ran the same review brief on both models, on three commits
+of this plugin. Every finding on the third commit was then checked against the
+code by a judge that did not know who reported it.
 
-| Case | `gpt-6.1-sol` | `gpt-6.2-sol` |
-|------|---------------|---------------|
-| A real 1,191-line commit with five defects that a later commit fixed | 0 of 5, twice | 5 of 5, twice |
-| A 105-line module with three seeded defects | 3 of 3, twice | 3 of 3, twice |
+| Case | `gpt-6.2-sol` | `gpt-6.3-astra` |
+|------|---------------|-----------------|
+| A 1,191-line commit with five defects that a later commit fixed | 5, 5 and 3 of 5 | 5 of 5, twice |
+| A 105-line module with three seeded defects | 3 of 3, three times | 3 of 3, twice |
+| A commit that changes code, rules and evals: real findings | 9 and 6 | 9 and 11 |
+| ... of them important, out of 6 that all reviewers found together | 1 and 0 | 2 and 3 |
+| Time per run | 1 to 5 minutes | 1 to 6 minutes |
 
-Time and tokens per run were about the same. This is a small sample: two
-cases, eight runs.
+This is a small sample. The first two `gpt-6.2-sol` runs on each of the
+first two commits are from 2026-11-21; the rest are from 2026-12-24.
+One more `gpt-6.2-sol` run hung and was stopped.
 
 What to expect and check:
 
-- `gpt-6.2-sol` reports more findings (12 to 14 on the real commit, against
-  3 or 4), and some are minor. Its reports need more sorting.
+- Claude and Codex find different things. On the third commit Claude Code's
+  `/code-review` found two important problems in the instructions that neither
+  GPT model reported, and none of the three that Astra found in the
+  code and the hand-offs. One does not replace the other.
+- Astra reports many minor findings too. Its reports need sorting.
 - An old Codex CLI rejects the model on a ChatGPT account: 0.159.1 answered
   `model_not_found`, and 0.167.0 works. If you have more than one `codex`
   on your machine (`which -a codex`), check each one:
@@ -256,8 +264,6 @@ What to expect and check:
   ```
 
   The header it prints names the model in use.
-- `gpt-6.3-astra` came out after this comparison. OpenAI names it for
-  demanding work; it is not compared here yet.
 - When OpenAI ships a newer model, repeat the comparison before you switch.
   `node scripts/facts-check.mjs stale` lists the row on OpenAI's own advice
   once more than 45 days have passed since it was last read; the comparison above keeps its own date.

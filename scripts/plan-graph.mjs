@@ -53,8 +53,8 @@
 //                                                finished, counts}]} newest first
 // Without --run a command takes the unfinished plan of the calling session (session_id, from
 // CLAUDE_CODE_SESSION_ID; create, mark and add record it), else the newest plan that is not
-// finished (run_ids sort by time); none, or only other sessions' while this session's own is
-// finished: exit 3 refused no-open-run; more than one open:
+// finished (run_ids sort by time). Exit 3 refused no-open-run: there is none, or this session's
+// newest plan is finished (status still shows an older open one of its own). More than one open:
 // other_open_runs: <n others>. With plans in the old place that cannot be read, every command but
 // list, and status of the session's own plan, needs --run; list names them in old_store_error.
 // validate, create and add take the draft from --file <path> or inline from --json <text>, exactly
@@ -189,7 +189,14 @@ function plansIn(paths, store) {
   const dir = store()
   if (!dir) return []
   const ids = fs.readdirSync(dir).map(n => RUN_FILE.exec(n)?.[1]).filter(Boolean)
-  return ids.map(id => loadPlan(paths, dir, id)).filter(Boolean)
+  // One bad file fails the store, and the plans that can be read go with the error: list shows them.
+  const plans = []
+  let failed = null
+  for (const id of ids) {
+    try { plans.push(loadPlan(paths, dir, id)) } catch (e) { failed ||= e }
+  }
+  if (failed) throw Object.assign(failed, { readable: plans.filter(Boolean) })
+  return plans.filter(Boolean)
 }
 
 // Every plan of the project, newest first, and `failed`: why the old store could not be read, or
@@ -199,7 +206,10 @@ function allPlans(paths) {
   const plans = plansIn(paths, now)
   let failed = null
   if (old) {
-    try { plans.push(...plansIn(paths, old)) } catch (e) { failed = e }
+    try { plans.push(...plansIn(paths, old)) } catch (e) {
+      failed = e
+      plans.push(...(e.readable ?? []))
+    }
   }
   return { plans: plans.sort((a, b) => (a.plan.run_id < b.plan.run_id ? 1 : -1)), failed }
 }
@@ -234,9 +244,10 @@ function selectRun(paths, run, env, { reading = false } = {}) {
     if (failed.out) failed.out.detail = detail
     throw failed
   }
-  const last = sessionOf(env) && !mine && plans.find(p => p.plan.session_id === sessionOf(env))
-  if (last && open.length) {
-    throw refuse('no-open-run', `this session's plan ${last.plan.run_id} is finished, and the unfinished one, ${open[0].plan.run_id}, is not this session's; pass --run <id>`)
+  // This session's newest plan is finished: an older open one is not taken silently, whoever owns it.
+  const last = sessionOf(env) && plans.find(p => p.plan.session_id === sessionOf(env))
+  if (last && isFinished(last.plan) && open.length && !(reading && mine)) {
+    throw refuse('no-open-run', `this session's plan ${last.plan.run_id} is finished; ${(mine || open[0]).plan.run_id} is an older or another session's unfinished one; pass --run <id>`)
   }
   if (open.length === 0) throw refuse('no-open-run', `no unfinished plan for ${paths.R}; pass --run <id> to read a finished one`)
   return { ...(mine || open[0]), other: open.length - 1 }

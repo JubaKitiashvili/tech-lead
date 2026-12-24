@@ -77,6 +77,9 @@ Code from 2.1.323 on refuses a plugin that asks for a newer version.
   offered when it has none. `/eval-builder` measures `/code-review` on the
   repository's past pull requests; it is offered after a missed bug, or when
   `REVIEW.md` is being written.
+- The recommended Codex model is `gpt-6.3-astra` (was `gpt-6.2-sol`), after a
+  comparison on three commits; README has the numbers. Codex takes its model
+  from your own `~/.codex/config.toml`, so nothing changes by itself.
 - CI checks the skills with SkillEvaluator 1.5.0 (was 1.0.1).
 - A follow-up goes to the agent id the `Agent` call returned. The `name` the
   skill asked for before works only with agent teams on.
@@ -92,8 +95,9 @@ Code from 2.1.323 on refuses a plugin that asks for a newer version.
   them), because cache cleaners empty `~/.cache`. Old plans are still found.
 - Plan file: an answer recorded with `--decided` was erased when the task
   started; it now stays with the task as `decision`, and `next` and `status`
-  print it. `--decided` no longer changes a finished task. A session whose own
-  plan is finished is no longer moved on to another session's plan. Codex tasks
+  print it. `--decided` no longer changes a done or skipped task. A session whose
+  newest plan is finished is no longer moved on to an older or another
+  session's plan without `--run`. Codex tasks
   take Codex's own effort levels, so `max` is refused.
 - The model-switch and unfinished-plan notices are plugin hooks now and keep
   working after you resume a session; hooks in a skill do not. They speak only

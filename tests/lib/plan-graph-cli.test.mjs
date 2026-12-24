@@ -367,6 +367,9 @@ test('state root: create writes under TECH_LEAD_STATE; an old plan under the cac
   const list = both(['list', fx.P]).out
   assert.deepEqual([list.runs.map(r => r.run_id), /not a JSON object/.test(list.old_store_error)], [[fresh.run_id], true])
   assert.equal(both(['status', fx.P, '--run', old.run_id]).out.error, 'corrupt-plan')
+  // One bad file does not hide the readable plans beside it.
+  const beside = run(fx, ['create', fx.P, '--file', input(fx, DRAFT)], new Date(Date.parse(NOW) + 30000).toISOString())
+  assert.deepEqual(both(['list', fx.P]).out.runs.map(r => r.run_id), [fresh.run_id, beside.out.run_id])
 })
 
 test('session: when its own plan is finished, a command without --run does not fall through to another session\'s', t => {
@@ -387,6 +390,10 @@ test('session: when its own plan is finished, a command without --run does not f
     assert.match(r.detail, new RegExp(`${own.run_id} is finished.*pass --run`))
   }
   assert.equal(fs.readFileSync(other.file, 'utf8'), before)
+  // An older open plan of the same session is not taken silently either; status still finds it.
+  as('s-b', ['mark', fx.P, '--run', other.run_id, '--task', 'only', '--status', 'running'])
+  assert.equal(as('s-b', ['next', fx.P]).reason, 'no-open-run')
+  assert.equal(as('s-b', ['status', fx.P]).run_id, other.run_id)
   assert.equal(as('s-b', ['mark', fx.P, '--run', own.run_id, '--task', 'only', '--status', 'pending']).state, 'marked')
 })
 

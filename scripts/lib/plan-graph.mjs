@@ -187,6 +187,7 @@ function taskProblems(t, where, { plan }) {
       add('bad-result', `result must be null or a string of at most ${RESULT_MAX} characters`)
     }
     if (Object.hasOwn(t, 'decision') && !isText(t.decision, RESULT_MAX)) add('bad-decision', `decision must be a string of 1..${RESULT_MAX} characters`)
+    if (Object.hasOwn(t, 'decision') && v('needs_decision') !== null) add('bad-state', 'a task with a recorded decision must have needs_decision null')
     let timesOk = true
     for (const k of ['started_at', 'finished_at']) {
       if (Object.hasOwn(t, k) && t[k] !== null && !isIso(t[k])) {
@@ -418,7 +419,8 @@ export function transition(plan, id, to, { now, result, force = false } = {}) {
     if (holder) return refused('files-held', `task ${id}'s files overlap those of running task ${holder.id}; pass --force to start it anyway`)
   }
   return withTask(plan, id, now, x => {
-    if (to === 'running') Object.assign(x, { attempts: x.attempts + 1, started_at: now, finished_at: null, result: null })
+    // Before the first start `result` can hold a decision that a version before 1.1.0 stored there.
+    if (to === 'running') Object.assign(x, { attempts: x.attempts + 1, started_at: now, finished_at: null, result: x.attempts === 0 ? x.result : null })
     else if (to === 'pending') Object.assign(x, { started_at: null, finished_at: null })
     else x.finished_at = now
     x.status = to
@@ -443,7 +445,9 @@ export function decide(plan, id, { now, result } = {}) {
 const asDraft = t => Object.fromEntries(DRAFT_TASK_KEYS.map(k => [k, t[k]]))
 
 export function addTask(plan, draftTask, { now }) {
-  const draft = { goal: plan.goal, tasks: [...plan.tasks.map(asDraft), draftTask] }
+  // A stored Codex task at max (from before 1.1.0) is no reason to refuse a new task.
+  const stored = plan.tasks.map(asDraft).map(t => (t.executor === 'codex' && t.effort === 'max' ? { ...t, effort: 'xhigh' } : t))
+  const draft = { goal: plan.goal, tasks: [...stored, draftTask] }
   const problems = validateDraft(draft)
   if (problems.length) return { problems }
   const next = clone(plan)

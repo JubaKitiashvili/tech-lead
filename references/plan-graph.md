@@ -78,7 +78,7 @@ node <T>/scripts/plan-graph.mjs mark <P> --task api --status done --result "endp
 2. Mark a task `running` when you dispatch it.
 3. When a task comes back, verify it (Process step 4), then mark it `done` or
    `failed` with a one-line `--result`. A report alone is not `done`.
-4. Run `next` again. Repeat until it prints `"finished": true`.
+4. Run `next` again. Repeat until the last `mark` prints `"finished": true`.
 
 Other moves:
 
@@ -88,7 +88,8 @@ Other moves:
 - **A retry:** `mark … --status pending` on a `failed` task, then start it
   again. `attempts` counts the starts.
 - **A task you drop:** `mark … --status skipped`. Tasks that depend on it stay
-  blocked until you skip them too or add a replacement.
+  blocked: skip each of them too, and `add` a replacement for what is still
+  wanted.
 - **A new task:** `add <P> --json '{…}'` with one task object.
 - `done` is final. A refused `mark` names the reason; `--force` starts a task
   the script holds back, and is for the rare case where you know better.
@@ -111,11 +112,11 @@ yourself.
 It prints the goal, every task with its status and result, and the file path.
 Continue from `next`. `list <P>` shows every run, finished ones included.
 Without `--run <id>` the commands use this session's own unfinished plan, else
-the newest one; when this session's plan is finished and another session's is
-not, they refuse. When some plan file cannot be read, `next`, `mark` and `add`
-need `--run <id>`. `mark` and `add` make the plan this session's, so before the
+the newest one. When this session's newest plan is finished and an older one or
+another session's is not, they refuse and name it. When a plan file in the old
+folder (`~/.cache`) cannot be read, `next`, `mark` and `add` need `--run <id>`. `mark` and `add` make the plan this session's, so before the
 first `mark` or `add` on a plan you did not start, check that its session is
-over. Pass `--run <id>` when `other_open_runs` is printed.
+over, and pass the run id that `status` printed. Pass `--run <id>` when `other_open_runs` is printed.
 
 ## Limits
 

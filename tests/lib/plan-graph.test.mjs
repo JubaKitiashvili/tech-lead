@@ -300,6 +300,25 @@ test('a Codex task takes Codex efforts; a stored one at max is still read', () =
   const old = plan([codex('high')])
   old.tasks[0].effort = 'max'
   assert.deepEqual(validatePlan(old), [])
+  // It does not stop a new task either, and keeps its own effort.
+  const more = addTask(old, main('b'), { now: LATER })
+  assert.deepEqual([more.problems, more.plan?.tasks[0].effort], [undefined, 'max'])
+  assert.deepEqual(addTask(old, { ...codex('max'), id: 'd' }, { now: LATER }).problems.map(x => x.task), ['d'])
+})
+
+test('an answer that an older version stored in result is still there after the first start', () => {
+  const old = plan([main('a')])
+  old.tasks[0].result = 'postgres'
+  const run = transition(old, 'a', 'running', { now: NOW }).plan
+  assert.equal(run.tasks[0].result, 'postgres')
+  const failed = transition(run, 'a', 'failed', { now: NOW, result: 'no disk' }).plan
+  assert.equal(transition(transition(failed, 'a', 'pending', { now: NOW }).plan, 'a', 'running', { now: NOW }).plan.tasks[0].result, null)
+})
+
+test('a stored task cannot hold a decision and an open question', () => {
+  const p = plan([main('a', { needs_decision: 'which?' })])
+  p.tasks[0].decision = 'first'
+  assert.deepEqual(validatePlan(p).map(x => x.kind), ['bad-state'])
 })
 
 test('addTask appends a validated task: a retry depending on a failed task\'s replacement', () => {
