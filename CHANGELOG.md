@@ -59,7 +59,7 @@ Code from 2.1.323 on refuses a plugin that asks for a newer version.
 - An unpinned general-purpose Agent call passes when
   `CLAUDE_CODE_SUBAGENT_MODEL` names a model other than Fable; Explore and
   Plan are still refused. With `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` on, every
-  call passes.
+  call passes, with a note to the lead when the forced model can be Fable.
 - The report-check hook is removed. It only recorded, and nothing was
   recorded since 2026-11-18. `report-checks.jsonl` files are left in place.
 - **How the lead works.** A delegate's warning or objection is checked like its

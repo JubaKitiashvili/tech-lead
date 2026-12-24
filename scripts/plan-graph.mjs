@@ -150,17 +150,15 @@ function readInput({ file, json }) {
   }
 }
 
-// The paths of <P> without creating anything; a <V>, new or old, bound to another R is refused.
-const openWorkspace = (P, env) => {
-  const paths = checkIdentity(planPaths(P, { env }))
-  if (paths.old) checkIdentity(paths.old)
-  return paths
-}
+// The paths of <P> without creating anything; a <V> bound to another R is refused (the old one
+// when it is read, in stores()).
+const openWorkspace = (P, env) => checkIdentity(planPaths(P, { env }))
 
 const plansDir = (paths, create) => storageDir(paths.V, path.join(paths.V, 'plans'), { create })
 
-// The folders that hold plans of the project now: the state one first, then the old one.
-const planDirs = paths => [paths, paths.old].filter(Boolean).map(p => plansDir(p, false)).filter(Boolean)
+// The places that can hold plans of the project, the state one first, each opened only when it is
+// reached: a broken old place must not block a plan that the new one answers for.
+const stores = paths => [() => plansDir(paths, false), paths.old && (() => plansDir(checkIdentity(paths.old), false))].filter(Boolean)
 
 // One plan, read and checked: null when the file is missing.
 function loadPlan(paths, dir, runId) {
@@ -180,29 +178,43 @@ function loadPlan(paths, dir, runId) {
   return { file, plan }
 }
 
-// Every plan of the project, newest first.
+// The plans in one store.
+function plansIn(paths, store) {
+  const dir = store()
+  if (!dir) return []
+  const ids = fs.readdirSync(dir).map(n => RUN_FILE.exec(n)?.[1]).filter(Boolean)
+  return ids.map(id => loadPlan(paths, dir, id)).filter(Boolean)
+}
+
+// Every plan of the project, newest first, and `failed`: why the old store could not be read, or
+// null. A failure of the new store is thrown.
 function allPlans(paths) {
-  const found = new Map()
-  for (const dir of planDirs(paths)) {
-    for (const n of fs.readdirSync(dir)) {
-      const id = RUN_FILE.exec(n)?.[1]
-      if (id && !found.has(id)) found.set(id, dir)
-    }
+  const [now, old] = stores(paths)
+  const plans = plansIn(paths, now)
+  let failed = null
+  if (old) {
+    try { plans.push(...plansIn(paths, old)) } catch (e) { failed = e }
   }
-  return [...found.keys()].sort().reverse().map(id => loadPlan(paths, found.get(id), id)).filter(Boolean)
+  return { plans: plans.sort((a, b) => (a.plan.run_id < b.plan.run_id ? 1 : -1)), failed }
 }
 
 const isFinished = plan => nextWave(plan.tasks).finished
 
-// The run a command acts on: --run, else the newest unfinished plan. {file, plan, other}.
+// The run a command acts on: --run, else the newest unfinished plan. {file, plan, other}. When the
+// new store has no answer and the old one cannot be read, that failure is the answer.
 function selectRun(paths, run) {
   if (run !== undefined) {
     let got = null
-    for (const dir of planDirs(paths)) got ||= loadPlan(paths, dir, run)
+    for (const store of stores(paths)) {
+      const dir = got ? null : store()
+      if (dir) got = loadPlan(paths, dir, run)
+    }
     if (!got) throw refuse('no-such-run', `no plan ${run} for ${paths.R}`)
     return { ...got, other: 0 }
   }
-  const open = allPlans(paths).filter(p => !isFinished(p.plan))
+  const { plans, failed } = allPlans(paths)
+  const open = plans.filter(p => !isFinished(p.plan))
+  if (open.length === 0 && failed) throw failed
   if (open.length === 0) throw refuse('no-open-run', `no unfinished plan for ${paths.R}; pass --run <id> to read a finished one`)
   return { ...open[0], other: open.length - 1 }
 }
@@ -287,11 +299,12 @@ const COMMANDS = {
   },
 
   list(P, _opts, env) {
-    const runs = allPlans(openWorkspace(P, env)).map(({ file, plan }) => {
+    const { plans, failed } = allPlans(openWorkspace(P, env))
+    const runs = plans.map(({ file, plan }) => {
       const { counts, finished } = nextWave(plan.tasks)
       return { run_id: plan.run_id, file, goal: plan.goal, created_at: plan.created_at, finished, counts }
     })
-    return { state: 'ok', runs }
+    return { state: 'ok', runs, ...(failed ? { old_store_error: failed.message } : {}) }
   },
 }
 

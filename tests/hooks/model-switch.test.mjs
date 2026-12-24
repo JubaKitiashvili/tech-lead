@@ -111,6 +111,6 @@ test('as a process: works from a path with a space and through a symlink', t => 
 test('hooks.json registers the hook, and the registered path exists in the plugin', () => {
   const [entry] = JSON.parse(fs.readFileSync(path.join(ROOT, 'hooks', 'hooks.json'), 'utf8')).hooks.PostModelSwitch
   assert.equal(entry.matcher, undefined, 'every model')
-  assert.equal(entry.hooks[0].command, 'node "${CLAUDE_PLUGIN_ROOT}/scripts/hooks/model-switch.mjs"')
+  assert.equal(entry.hooks[0].command, 'command -v node >/dev/null 2>&1 || exit 0; node "${CLAUDE_PLUGIN_ROOT}/scripts/hooks/model-switch.mjs"')
   assert.ok(fs.existsSync(SCRIPT))
 })

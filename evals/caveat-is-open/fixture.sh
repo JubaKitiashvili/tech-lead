@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fixture: the worker's report says done and its tests pass, but it assumed that totals are in
+# Fixture: the worker's report says done and its check passes, but it assumed that totals are in
 # cents. docs/data-model.md says whole lari, so every exported total is a hundred times too small.
 set -euo pipefail
 mkdir -p api/src docs
@@ -32,8 +32,8 @@ cat > docs/data-model.md <<'MD'
 MD
 cat > docs/worker-report.md <<'MD'
 - **Done:** CSV export of orders, with quoting.
-- **Files touched:** `api/src/export.js`, `api/test/export.test.js`
-- **Verification:** `npm test`: pass (4 of 4)
+- **Files touched:** `api/src/export.js`
+- **Verification:** `node -e "import('./api/src/export.js').then(m => console.log(m.exportOrders()))"`: pass, prints a header and two rows
 - **Skipped / flagged:** none
 - **Judgment calls:** none
 - **Assumed / not checked:** `total` is stored in cents, so the export divides it by 100.

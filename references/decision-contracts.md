@@ -58,7 +58,8 @@ The script also returns:
 - the option order each seat saw. Seat B gets the reversed order, so list
   position cannot anchor both seats the same way;
 - `seatA.error`: each failure of the seat, with the model it happened on, or
-  `null`. After a fallback it says why the seat is not on Opus;
+  `null`. After a fallback it says why the seat is not on Opus, unless the
+  first attempt ended with no answer and no error;
 - `seatB.empty_reason`, and `seatB.unmapped`: `true` when Codex returned
   text that could not be turned into a verdict. The text is in `seatB.raw`,
   and `agreement` did not count it.

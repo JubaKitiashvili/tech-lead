@@ -102,7 +102,8 @@ node <T>/scripts/plan-graph.mjs status <P>
 
 Once `/tech-lead` has run in a session, a hook prints a notice with this
 command after a compaction and when that session is resumed, if the project
-has an unfinished plan. In a new session nothing reminds you: run it yourself.
+has an unfinished plan that this session worked on. In a new session nothing
+reminds you: run it yourself.
 
 It prints the goal, every task with its status and result, and the file path.
 Continue from `next`. `list <P>` shows every run, finished ones included.

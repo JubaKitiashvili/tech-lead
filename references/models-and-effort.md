@@ -113,7 +113,7 @@ a session raised to `xhigh` for a hard goal must not plan at `high`. Run
 **Pin effort on delegates.** With no `effort` in its frontmatter or its
 call, a delegate takes the first of these: the level of the skill whose turn
 started it; `CLAUDE_CODE_SUBAGENT_EFFORT`; the session's level, if it runs on
-the session's own model; its model's default.
+the session's own model; the level saved for its model, or that model's default.
 `CLAUDE_CODE_EFFORT_LEVEL` overrides even a pin. `fast-worker` pins `high`
 and `deep-reasoner` pins `xhigh`; the workflows pin Haiku at `high` for
 triage and `low` for the seat-B mapping. A plugin cannot pin the built-in
@@ -141,8 +141,8 @@ source gives a better value for this plugin's tasks, so they stay:
 ## How a session ends up on another model
 
 On the Anthropic API, through a switch such as `/model sonnet`, typically after
-an "Opus limit" message. Microsoft Foundry and `claude setup-token` runners
-start on Sonnet. `fallbackModel` is not a rate-limit fallback: it fires when
+an "Opus limit" message. Microsoft Foundry, and a runner that has only a
+`claude setup-token` token and no saved login, start on Sonnet. `fallbackModel` is not a rate-limit fallback: it fires when
 the model is overloaded, unavailable, or returns a non-retryable server error,
 or when an LLM gateway rejects the request with its own 400 to 403, and only
 for that one turn. Session and weekly limits are shared

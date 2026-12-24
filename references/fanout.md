@@ -9,7 +9,7 @@ Act on each task by its `status`:
 
 | `status` | What you do |
 |---|---|
-| `ok` | Keep the task's changes. Read only its `assumed_unchecked`; the diff waits for the final verify. |
+| `ok` | Keep the task's changes. Read its `assumed_unchecked` and look for a check it skipped; the diff waits for the final verify. |
 | `incomplete` | The worker skipped part of the spec. Inspect the diff, then finish the task or re-dispatch it. |
 | `needs-decision` | Decide the judgment call yourself. Decide all such calls of the run in one pass, then re-dispatch each task with an Agent call that includes your decision. |
 | `out-of-scope` | Inspect the diff, then fix or re-dispatch. |
@@ -22,7 +22,8 @@ task is `no-report`, and its `error` says why. `error` is `null` on every
 other result, including a worker that returned nothing.
 
 `assumed_unchecked` holds what a worker relied on without checking. It never
-changes the status. Settle each entry before you accept the task.
+changes the status, and neither does a skipped check. Settle each one, or run
+the check, before you accept the task.
 
 Workers share one working tree, and a worker's self-reported file list is only
 a claim. So, once every task is settled:

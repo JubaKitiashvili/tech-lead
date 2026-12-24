@@ -51,7 +51,8 @@ The orchestrator has already made the decisions; you make them real.
    Never rely on a relative path or a bare `git`.
 3. Apply the changes. Keep the diff to what the spec needs. For one pattern
    over many files a script is fine, run only on the files in scope; check the
-   result with `git -C <path> diff -- <those files>`.
+   result with `git -C <path> diff -- <those files>`, or, where the brief
+   forbids git or names another command for it, the way the brief says.
 4. Run verification, and fix any mechanical fallout (imports, formatting) that
    your own edits caused.
 5. Report.

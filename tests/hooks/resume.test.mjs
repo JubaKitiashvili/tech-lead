@@ -21,15 +21,20 @@ const tmp = (t, prefix) => {
 const project = t => {
   const P = tmp(t, 'tl-resume-')
   execFileSync('git', ['init', '-q', P])
-  return { t, P, env: { ...process.env, TECH_LEAD_CACHE: tmp(t, 'tl-resume-cache-') } }
+  return { t, P, env: { ...process.env, TECH_LEAD_STATE: '', TECH_LEAD_CACHE: tmp(t, 'tl-resume-cache-') } }
 }
-const cli = (fx, args) => JSON.parse(spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', env: fx.env }).stdout)
-// The hook's input, with a transcript in which /tech-lead was started unless the case gives one.
+const cli = (fx, args) => {
+  const out = JSON.parse(spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', env: fx.env }).stdout)
+  if (out.state === 'created') (fx.runs ||= []).push(out.run_id)
+  return out
+}
+// The hook's input. Unless the case gives a transcript, it is one in which /tech-lead was started
+// and which names every run the case created.
 const hook = (fx, input) => {
   let stdin = input
   try {
     const j = JSON.parse(input)
-    if (j.cwd && !('transcript_path' in j)) stdin = JSON.stringify({ ...j, transcript_path: transcript(fx.t) })
+    if (j.cwd && !('transcript_path' in j)) stdin = JSON.stringify({ ...j, transcript_path: transcript(fx.t, 'command', fx.runs) })
   } catch { /* unusable input goes in as it is */ }
   return spawnSync(process.execPath, [SCRIPT], { input: stdin, encoding: 'utf8', env: fx.env })
 }
@@ -54,8 +59,19 @@ test('with an unfinished plan the hook names the goal, the progress, the open ta
     assert.ok(r.stdout.includes(made.run_id))
     assert.match(r.stdout, /0 of 2 done, 1 running, 0 failed, 1 pending/)
     assert.match(r.stdout, /api \(running\), review \(pending\)/)
-    assert.ok(r.stdout.includes(`status "${fx.P}"`))
+    assert.ok(r.stdout.includes(`status "${fx.P}" --run ${made.run_id}\n`), 'the command names the run')
   }
+})
+
+test('one session owns a run: another session\'s plan is not announced, and the own one is, also when it is older', t => {
+  const fx = project(t)
+  const own = cli(fx, ['create', fx.P, '--json', DRAFT]).run_id
+  const later = { ...fx, env: { ...fx.env, TECH_LEAD_NOW: '2099-01-01T00:00:00Z' } }
+  const other = cli(later, ['create', fx.P, '--json', DRAFT]).run_id
+  const at = runs => hook(fx, JSON.stringify({ cwd: fx.P, transcript_path: transcript(t, 'command', runs) }))
+  assert.deepEqual([at([]).status, at([]).stdout], [0, ''])
+  assert.ok(at([own]).stdout.includes(`--run ${own}\n`))
+  assert.ok(at([own, other]).stdout.includes(`--run ${other}\n`), 'the newest of its own')
 })
 
 test('silent, exit 0: no plan, a finished plan, a folder that is no git project, and unusable input', t => {
@@ -86,7 +102,7 @@ test('notice: a long goal is cut to one line, and more than twelve open tasks en
 test('hooks.json registers the hook on SessionStart for compact and resume, by a path that exists', () => {
   const [entry] = JSON.parse(fs.readFileSync(path.join(ROOT, 'hooks', 'hooks.json'), 'utf8')).hooks.SessionStart
   assert.equal(entry.matcher, 'compact|resume')
-  assert.equal(entry.hooks[0].command, 'node "${CLAUDE_PLUGIN_ROOT}/scripts/hooks/resume.mjs"')
+  assert.equal(entry.hooks[0].command, 'command -v node >/dev/null 2>&1 || exit 0; node "${CLAUDE_PLUGIN_ROOT}/scripts/hooks/resume.mjs"')
   assert.ok(fs.existsSync(SCRIPT))
 })
 
@@ -94,7 +110,7 @@ test('hooks.json registers the hook on SessionStart for compact and resume, by a
 const workspace = t => {
   const W = tmp(t, 'tl-resume-ws-')
   for (const r of ['api', 'web']) execFileSync('git', ['init', '-q', path.join(W, r)])
-  return { t, P: W, env: { ...process.env, TECH_LEAD_CACHE: tmp(t, 'tl-resume-ws-cache-') } }
+  return { t, P: W, env: { ...process.env, TECH_LEAD_STATE: '', TECH_LEAD_CACHE: tmp(t, 'tl-resume-ws-cache-') } }
 }
 const WS_DRAFT = JSON.stringify({ goal: 'cross-repo', tasks: [{ id: 'a', title: 't', executor: 'main', files: ['api/src/', 'web/src/'] }] })
 

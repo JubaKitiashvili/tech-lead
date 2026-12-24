@@ -69,8 +69,12 @@ the workflow's `agreement` did not count it, and say so when you present the
 panel. If it is a job notice or an error, the seat is empty.
 
 Seat A is empty when its verdict is still null after the retry. With one seat,
-say which seat was empty and why. With `no-seats`, no panel ran: say so, do
-not present a recommendation as panel-backed, and offer to re-run the panel.
+say which seat was empty and why.
+
+**`no-seats`.** If `seatB.unmapped` is true, read `seatB.raw` first: when it is
+an analysis, one seat did answer, so present it as seat B alone. Otherwise no
+panel ran: say so, do not present a recommendation as panel-backed, and offer
+to re-run the panel.
 
 ## 5 · Synthesis
 

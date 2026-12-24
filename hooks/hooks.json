@@ -4,7 +4,7 @@
     "PostModelSwitch": [
       {
         "hooks": [
-          { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/hooks/model-switch.mjs\"" }
+          { "type": "command", "command": "command -v node >/dev/null 2>&1 || exit 0; node \"${CLAUDE_PLUGIN_ROOT}/scripts/hooks/model-switch.mjs\"", "timeout": 30 }
         ]
       }
     ],
@@ -12,7 +12,7 @@
       {
         "matcher": "compact|resume",
         "hooks": [
-          { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/hooks/resume.mjs\"" }
+          { "type": "command", "command": "command -v node >/dev/null 2>&1 || exit 0; node \"${CLAUDE_PLUGIN_ROOT}/scripts/hooks/resume.mjs\"", "timeout": 30 }
         ]
       }
     ]

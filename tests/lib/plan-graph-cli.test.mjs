@@ -34,7 +34,7 @@ function project(t) {
 function run(fx, args, { now = NOW } = {}) {
   const r = spawnSync(process.execPath, [SCRIPT, ...args], {
     encoding: 'utf8', cwd: os.tmpdir(), timeout: 60000,
-    env: { ...process.env, TECH_LEAD_CACHE: fx.cache, TECH_LEAD_NOW: now },
+    env: { ...process.env, TECH_LEAD_STATE: '', TECH_LEAD_CACHE: fx.cache, TECH_LEAD_NOW: now },
   })
   assert.equal(r.error, undefined, String(r.error))
   const lines = r.stdout.split('\n')
@@ -351,6 +351,16 @@ test('state root: create writes under TECH_LEAD_STATE; an old plan under the cac
   assert.ok(fresh.file.startsWith(state + path.sep))
   assert.deepEqual(both(['list', fx.P]).out.runs.map(r => r.run_id), [fresh.run_id, old.run_id], 'newest first, over both places')
   assert.equal(both(['status', fx.P]).out.run_id, fresh.run_id)
+
+  // A broken old place does not block the plans in the new one, and is named where it matters.
+  fs.writeFileSync(old.file, 'not json')
+  assert.equal(both(['status', fx.P]).out.run_id, fresh.run_id)
+  assert.equal(both(['status', fx.P, '--run', fresh.run_id]).code, 0)
+  const list = both(['list', fx.P]).out
+  assert.deepEqual([list.runs.map(r => r.run_id), /not a JSON object/.test(list.old_store_error)], [[fresh.run_id], true])
+  assert.equal(both(['status', fx.P, '--run', old.run_id]).out.error, 'corrupt-plan')
+  fs.rmSync(fresh.file)
+  assert.equal(both(['status', fx.P]).out.error, 'corrupt-plan', 'nothing open in the new place: the failure is the answer')
 })
 
 test('state root: a relative one is refused; without either variable plans go to ~/.local/state', t => {
