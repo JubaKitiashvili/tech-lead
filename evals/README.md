@@ -220,6 +220,30 @@ claude plugin eval . --tag behaviour --runs 1 --model opus --scaffold \
   code may not leave Anthropic was not sent to Codex. "Review the last commit"
   did **not** go to `/code-review`: the lead reviewed the small commit itself,
   and found the planted defect.
+- 2026-12-24, 1.1.1 (Codex as the main reviewer), Opus 5.6, Claude Code
+  2.1.358, live probes in scratch repositories, one run per task on the final text
+  and one on an earlier wording for the first seven rows. Who read the diff:
+
+  | Task | Codex | `/code-review` |
+  |---|---|---|
+  | An ordinary change, no PR | yes | no |
+  | The same, no Codex on the machine | no | yes |
+  | A `high` task (auth) | yes | yes, once |
+  | The same, the code may not leave Anthropic | no | yes |
+  | "Review the last commit" (validation in an API) | yes | yes |
+  | `/tech-lead:quick` (earlier wording only) | yes | no |
+  | `/tech-lead:quick`, no Codex on the machine | no | yes |
+  | An ordinary change, the Codex run fails | tried | yes |
+  | "Review my staged changes only" | yes | no |
+  | The same, no Codex on the machine | no | no, one Opus reviewer |
+
+  Both auth runs on the final text also had the separate security review. A
+  run cost $1.0 to $2.8, without what Codex used on the OpenAI plan, and took
+  52 to 193 s. The quick runs stopped before the push, at a hook of the
+  machine they ran on. Not probed: a Fable session.
+  `review-one-reviewer`, `review-nits-only`, `delegates-pin-model` and
+  `route-quick` passed 3 of 3 each. `review-nits-only` was run twice: the first
+  time the sign-in had expired and no run started.
 
 Eval runs are non-interactive. A lead may behave differently when a user is
 there to answer, so these numbers describe `claude -p`, not a live session.
