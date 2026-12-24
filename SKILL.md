@@ -92,7 +92,7 @@ reviews and synthesizes, and no delegate runs on Fable.
   reconciling a split panel.
 - **Security work.** A request flagged for cybersecurity, biology,
   cryptanalysis or LLM research re-runs on an older model, on an Opus lead
-  too, and the session then stays on it. Give a security audit an Opus
+  too, and the session usually stays on it. Give a security audit an Opus
   executor from the first step and read its reports only. Check `/model` after
   a security task.
 - **A declined task** is re-run unchanged on another tier. Never reword it
@@ -162,7 +162,8 @@ Anthropic API. Sources, measurements and history are in
 **Use aliases, not model IDs.** Agent frontmatter and `agent()` calls name
 `opus`, `sonnet` or `haiku`: today Opus 5.6, Sonnet 5.6 and Haiku 5.5. Never
 name `fable` or `best` in an agent or workflow. An `opus` delegate of an Opus
-lead runs on the lead's version. Off the Anthropic API `haiku` is Haiku 4.5.
+lead runs on the lead's version. Off the Anthropic API `haiku` is usually
+Haiku 4.5.
 
 **Which tier for what:**
 
@@ -218,7 +219,7 @@ not plan at `high`. Run `/tech-lead` at `high` or above.
 **Pin effort on delegates.** With no `effort` in its frontmatter or its call,
 a delegate takes the invoking skill's level, then
 `CLAUDE_CODE_SUBAGENT_EFFORT`, then the session's level on the session's own
-model or the default on another. `CLAUDE_CODE_EFFORT_LEVEL` overrides even a
+model or the saved or default level on another. `CLAUDE_CODE_EFFORT_LEVEL` overrides even a
 pin. `fast-worker` pins `high` and `deep-reasoner` pins `xhigh`; the workflows
 pin Haiku at `high` for triage and `low` for the seat-B mapping. Pass `effort`
 with an Explore call; without it, nothing sets the level you meant. Keep
@@ -272,7 +273,8 @@ tasks.
      `SendMessage` continues it with its context intact.
    - Every Agent call carries `model` and `effort`, also a one-off helper that
      only runs a few commands or reads a file for you: without `model` a
-     built-in type takes one from the session, and a hook refuses it. Agents
+     built-in type can take the session's, and a hook refuses most such
+     calls. Agents
      whose own file pins a model may go without: the `tech-lead:` ones and
      `codex:codex-rescue`.
    - With a plan file, dispatch the `wave` that `next` prints, with each
@@ -566,7 +568,8 @@ model is fixed by its agent file or by the row.
 - Only the top-level session runs this skill. A subagent, workflow agent or
   teammate does not.
 - A delegate starts with a fresh context and knows only its brief.
-- The model names assume the Anthropic API. Elsewhere `haiku` is Haiku 4.5,
+- The model names assume the Anthropic API. Elsewhere `haiku` is usually
+  Haiku 4.5,
   and some Bedrock setups and gateways keep older Opus and Sonnet versions.
 
 ## Troubleshooting

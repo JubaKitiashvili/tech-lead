@@ -8,7 +8,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { ROOT } from '../helpers.mjs'
-import { INHERITING, REASON, refusal as refusalIn } from '../../scripts/hooks/agent-pin.mjs'
+import { FORCED_NOTE, INHERITING, REASON, forcedNote, refusal as refusalIn } from '../../scripts/hooks/agent-pin.mjs'
 
 const SCRIPT = path.join(ROOT, 'scripts', 'hooks', 'agent-pin.mjs')
 // The machine that runs the tests may have the variable set, so every call names its environment.
@@ -52,6 +52,19 @@ test('with CLAUDE_CODE_SUBAGENT_MODEL_FORCE on nothing is refused, since the lea
     assert.equal(refusal(call({ subagent_type }), { CLAUDE_CODE_SUBAGENT_MODEL_FORCE: '1' }), null)
     assert.equal(refusal(call({ subagent_type }), { CLAUDE_CODE_SUBAGENT_MODEL_FORCE: '0' }), REASON)
   }
+})
+
+test('a forced model that is Fable or the session\'s own passes with a note, any other without', () => {
+  const FORCE = { CLAUDE_CODE_SUBAGENT_MODEL_FORCE: '1' }
+  for (const model of [undefined, '', 'inherit', 'fable', 'claude-fable-5-2']) {
+    const env = model === undefined ? FORCE : { ...FORCE, CLAUDE_CODE_SUBAGENT_MODEL: model }
+    const r = run(JSON.stringify(call({ subagent_type: 'Plan', prompt: 'x' })), env)
+    assert.deepEqual(JSON.parse(r.stdout), { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: FORCED_NOTE } }, String(model))
+  }
+  assert.equal(run(JSON.stringify(call({ prompt: 'x' })), { ...FORCE, CLAUDE_CODE_SUBAGENT_MODEL: 'opus' }).stdout, '')
+  assert.equal(forcedNote(call({ prompt: 'x' }), {}), null)
+  assert.equal(forcedNote(call({ prompt: 'x' }, { agent_id: 'a1' }), FORCE), null)
+  assert.equal(forcedNote({ tool_name: 'Bash', tool_input: {} }, FORCE), null)
 })
 
 test('a call inside a subagent, another tool, and input without tool_input are left alone', () => {

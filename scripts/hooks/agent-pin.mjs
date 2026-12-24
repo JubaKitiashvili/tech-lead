@@ -16,12 +16,14 @@
 //   - CLAUDE_CODE_SUBAGENT_MODEL, when set to anything but Fable, already gives general-purpose
 //     and claude a model of their own, so they pass; Explore and Plan are still refused.
 //   - with CLAUDE_CODE_SUBAGENT_MODEL_FORCE on, the lead cannot pass a model at all, so nothing
-//     is refused: the retry the reason asks for could not succeed.
+//     is refused: the retry the reason asks for could not succeed. If the forced model is Fable,
+//     or is the session's own (no CLAUDE_CODE_SUBAGENT_MODEL, or `inherit`), the call passes with
+//     a note to the lead: only the owner can change that setting.
 // It cannot see an organization's model allowlist: a model blocked there falls back to the
 // session's, whether it came from the call or from the variable.
 //
-// stdin: the hook input JSON (tool_name, tool_input, agent_id). stdout: the deny decision, or
-// nothing. Always exits 0, and prints nothing on input it cannot read: a hook that fails here
+// stdin: the hook input JSON (tool_name, tool_input, agent_id). stdout: the deny decision, the
+// note, or nothing. Always exits 0, and prints nothing on input it cannot read: a hook that fails here
 // must never get in the way of the session.
 
 import fs from 'node:fs'
@@ -35,6 +37,24 @@ export const REASON = [
   '`tech-lead:` agents need no `model`, their files pin it; to run commands, use `subagent_type: "tech-lead:fast-worker"`.',
 ].join(' ')
 
+export const FORCED_NOTE = [
+  '[tech-lead] CLAUDE_CODE_SUBAGENT_MODEL_FORCE is on and names no model below Fable, so a delegate runs on the session\'s model or on Fable, and you cannot pass another.',
+  'If that model is Fable, tell the user once: set CLAUDE_CODE_SUBAGENT_MODEL to `opus` or `sonnet`, or turn the force off. Do not change the setting yourself.',
+].join(' ')
+
+const forced = env => /^(1|true|yes|on)$/i.test(String(env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE || '').trim())
+// The model the owner set for delegates, or '' when it is none, the session's own, or Fable.
+const presetBelowFable = env => {
+  const preset = String(env.CLAUDE_CODE_SUBAGENT_MODEL || '').trim()
+  return /fable|mythos|best|inherit/i.test(preset) ? '' : preset
+}
+
+// The note for a call that passes only because the model is forced, or null.
+export const forcedNote = (input, env = process.env) => {
+  if (!input || input.tool_name !== 'Agent' || input.agent_id || !input.tool_input) return null
+  return forced(env) && !presetBelowFable(env) ? FORCED_NOTE : null
+}
+
 // The reason to refuse this call, or null to let it through.
 export const refusal = (input, env = process.env) => {
   if (!input || input.tool_name !== 'Agent' || input.agent_id) return null
@@ -42,9 +62,8 @@ export const refusal = (input, env = process.env) => {
   if (!ti || typeof ti !== 'object') return null
   if (typeof ti.model === 'string' && ti.model.trim()) return null
   const type = ti.subagent_type == null || ti.subagent_type === '' ? 'general-purpose' : ti.subagent_type
-  if (/^(1|true|yes|on)$/i.test(String(env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE || '').trim())) return null
-  const preset = String(env.CLAUDE_CODE_SUBAGENT_MODEL || '').trim()
-  if (preset && !/fable|mythos|best|inherit/i.test(preset) && ['general-purpose', 'claude'].includes(type)) return null
+  if (forced(env)) return null
+  if (presetBelowFable(env) && ['general-purpose', 'claude'].includes(type)) return null
   return INHERITING.includes(type) ? REASON : null
 }
 
@@ -54,10 +73,10 @@ const main = async () => {
   let input
   try { input = JSON.parse(raw) } catch { return }
   const reason = refusal(input)
-  if (!reason) return
-  process.stdout.write(JSON.stringify({
-    hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason },
-  }) + '\n')
+  const note = reason ? null : forcedNote(input)
+  if (!reason && !note) return
+  const decision = reason ? { permissionDecision: 'deny', permissionDecisionReason: reason } : { additionalContext: note }
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', ...decision } }) + '\n')
 }
 
 // Run only as a script, not when a test imports refusal(). realpath on both sides: the plugin
