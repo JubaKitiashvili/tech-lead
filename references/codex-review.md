@@ -23,22 +23,21 @@ Commit first. Start it from the main session as a background Bash command, at
 the same moment as the first reviewer; in quick, at its own step.
 
 ```sh
-perl -e 'alarm 900; exec @ARGV' codex exec -s read-only --skip-git-repo-check -C "<checkout>" \
-  -o "<report file>" - < "<brief file>"
+node "<plugin>/scripts/codex-review.mjs" --cwd "<checkout>" \
+  --brief "<brief file>" --out "<new report file>"
 ```
 
 - `<checkout>` is the checkout or worktree that has the head commit checked
   out, not another copy of the repository: Codex opens files there. While
   other work goes on in it, review from a temporary one instead:
   `git worktree add --detach "<temp dir>" <head sha>`, removed afterwards.
-- A review takes 1 to 6 minutes. `alarm 900` ends one that hangs after 15; a
-  background command does not always have a time limit of its own.
-- The brief goes in through `-` and `<`. Do not put `--wait` in it: that is
-  for `codex:codex-rescue` only. The brief and the report file live outside
-  the repository.
-- `-s read-only` keeps the commands it runs from changing files. Never raise
-  it for a review.
-- Pass no model. Model and effort come from the user's Codex configuration.
+- `<plugin>` is the folder that holds the `references/` folder of this file.
+- It runs `codex exec` in a read-only sandbox and prints the report. A review
+  takes 1 to 6 minutes; the script ends one that hangs after 15.
+- The brief and the report file live outside the repository. Each round takes
+  a new report file. Put no `--wait` in the brief: that is for
+  `codex:codex-rescue` only.
+- Model and effort come from the user's Codex configuration.
 
 The brief file:
 
@@ -52,11 +51,13 @@ one mark: Important, Nit or Pre-existing. Report only defects you are
 confident are real, and say at the end what you could not check.
 ```
 
+- Before the first review of a run, note `<target sha>`: fetch the branch the
+  PR goes to, from the remote it goes to (`origin`, or `upstream` from a fork),
+  and take its tip. Where no PR is planned, it is the commit the run started
+  from.
 - For a task, `<from sha>` is the commit the task started from. For the final
-  diff, fetch the branch the PR goes to, from the remote it goes to (`origin`,
-  or `upstream` from a fork), and note its tip as `<target sha>`. `<from sha>`
-  is then `git merge-base <target sha> HEAD`, not the tip itself, which brings
-  in changes that are not yours.
+  diff it is `git merge-base <target sha> HEAD`, not the tip itself, which
+  brings in changes that are not yours.
 - If `git show <target sha>:REVIEW.md` finds a file, add: "Follow the review
   rules in `git show <target sha>:REVIEW.md`." Keep that SHA in every round.
   A change must not be judged by rules it edited itself.
@@ -72,8 +73,7 @@ confident are real, and say at the end what you could not check.
   second round is a new call with the diff since the reviewed commit and its
   own earlier findings in the brief. One pass by both reviewers is one round
   of the three. Quick allows two rounds.
-- The review has failed when the command exits non-zero, the report file is
-  missing or empty, or the time is up. Say so in the final report with the
-  reason, and go on without it. `model_not_found` often means that the CLI is
+- The review has failed when the script exits non-zero; it prints the reason.
+  Say so in the final report, and go on without it. `model_not_found` often means that the CLI is
   too old for the configured model; it can also be a wrong model name or an
   account without access to it.

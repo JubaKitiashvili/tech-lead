@@ -332,7 +332,7 @@ is installed.
 | `tech-lead:fast-worker` | `sonnet`: Sonnet 5.6 | `high` | Read, Grep, Glob, Write, Edit, Bash | Complete specs that have a check: repetitive multi-file edits, boilerplate, test and build runs. Stops on judgment calls |
 | `tech-lead:deep-reasoner` | `opus`: Opus 5.6, fresh context | `xhigh` | Read, Grep, Glob | Independent deep analysis of a well-scoped problem; panel seat A |
 | `tech-lead:triage` | `haiku`: Haiku 5.5 | `high`, set by the workflow | Read | The loop's escalate-only second check; runs only through its workflow |
-| Codex (`codex:codex-rescue`) | GPT, from `~/.codex/config.toml` | Set per call (panel: `xhigh`) | Codex CLI | A peer from another model family: the second reviewer (through `codex exec`), panel seat B, and the loop's L3 implementer |
+| Codex (`codex:codex-rescue`) | GPT, from `~/.codex/config.toml` | Set per call (panel: `xhigh`) | Codex CLI | A peer from another model family: the second reviewer (`scripts/codex-review.mjs`), panel seat B, and the loop's L3 implementer |
 
 **Always kept in the main session:**
 
@@ -1314,6 +1314,7 @@ scripts/
   lib/, checks/          loader, stub Workflow runtime, the loop's shared helpers, and the check modules
   loop-*.mjs             helpers the loop runs (text neutralizer, start point, Codex job, firing lock, recovery planner, clone)
   reflex-bundle.mjs      recovery bundles: save the clone's work, then reset it
+  codex-review.mjs       one read-only Codex review with a time limit
   gemini-media.mjs       runs agy, yt-dlp and ffmpeg for /tech-lead:media
   loop-review.mjs        your review of loop work: fetch and retire (your terminal only; no skill runs it)
 tests/                   unit tests (node --test "tests/**/*.test.mjs")
