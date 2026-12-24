@@ -10,7 +10,8 @@ Before 1.0.0 anything could change in any release. From 1.0.0 on, a release
 that breaks one of these raises the major version:
 
 - the command and skill names: `/tech-lead`, `/tech-lead:quick`,
-  `/tech-lead:panel`, `/tech-lead:research`, `/tech-lead:loop`;
+  `/tech-lead:panel`, `/tech-lead:research`, `/tech-lead:media`,
+  `/tech-lead:loop`;
 - the agent names (`tech-lead:fast-worker`, `tech-lead:deep-reasoner`,
   `tech-lead:triage`) and the registered workflow names with their
   documented `args`;
@@ -64,6 +65,14 @@ Code from 2.1.323 on refuses a plugin that asks for a newer version.
   recorded since 2026-11-18. `report-checks.jsonl` files are left in place.
 - README: a `high` task raises the reviewer only; the routing rule is
   installed where `CLAUDE_CONFIG_DIR` points.
+- New skill `/tech-lead:media`: Gemini, through the Antigravity CLI (`agy`),
+  watches a YouTube video or a local recording, listens to audio, compares
+  screenshots or reads a PDF, and returns a typed report that Claude checks.
+  Local files are uploaded to Google: the skill says so when you type the
+  command and asks first otherwise. `agy` gets copies in the run's own folder;
+  the README says what its settings do and do not guarantee. It needs `agy`,
+  signed in, plus `yt-dlp` for YouTube and `ffmpeg` with `ffprobe` for YouTube
+  and for larger or clipped recordings.
 
 ## 1.0.1 — 2026-11-24
 

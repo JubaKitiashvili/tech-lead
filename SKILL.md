@@ -535,13 +535,11 @@ model is fixed by its agent file or by the row.
 
 ## Sub-skills and resources
 
-- **`/tech-lead:quick`**: the fast Direct lane. Implement, verify, then
-  branch, commit, and open a draft PR.
-- **`/tech-lead:panel`**: a standalone high-stakes decision run through the
-  panel.
-- **`/tech-lead:research`**: multi-lane research with an adversarial
-  fact-check.
-- **`/tech-lead:loop`**: one iteration of the backlog executor.
+- **`/tech-lead:quick`**: fast Direct lane (implement, verify, draft PR).
+- **`/tech-lead:panel`**: standalone high-stakes decision panel.
+- **`/tech-lead:research`**: multi-lane research with adversarial fact-check.
+- **`/tech-lead:media`**: multimodal observation (video, audio, visual-diff, PDFs).
+- **`/tech-lead:loop`**: backlog executor (one iteration).
 - **`references/briefing-template.md`**: the brief template.
 - **`references/plan-graph.md`**: the plan file. It covers the draft format,
   the commands, and how to resume a run.
