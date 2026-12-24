@@ -19,18 +19,20 @@ reading of the diff: start no other reviewer there.
 
 ## The call
 
-Commit first. Start it at the same moment as the first reviewer, from the main
-session, as a background Bash command with `timeout: 900000`: a review takes 1
-to 6 minutes, and one that hangs is then stopped after 15.
+Commit first. Start it from the main session as a background Bash command, at
+the same moment as the first reviewer; in quick, at its own step.
 
 ```sh
-codex exec -s read-only --skip-git-repo-check -C "<checkout>" \
+perl -e 'alarm 900; exec @ARGV' codex exec -s read-only --skip-git-repo-check -C "<checkout>" \
   -o "<report file>" - < "<brief file>"
 ```
 
 - `<checkout>` is the checkout or worktree that has the head commit checked
-  out, not another copy of the repository: Codex opens files there. Change
-  nothing in it until the review is back.
+  out, not another copy of the repository: Codex opens files there. While
+  other work goes on in it, review from a temporary one instead:
+  `git worktree add --detach "<temp dir>" <head sha>`, removed afterwards.
+- A review takes 1 to 6 minutes. `alarm 900` ends one that hangs after 15; a
+  background command does not always have a time limit of its own.
 - The brief goes in through `-` and `<`. Do not put `--wait` in it: that is
   for `codex:codex-rescue` only. The brief and the report file live outside
   the repository.
@@ -51,11 +53,13 @@ confident are real, and say at the end what you could not check.
 ```
 
 - For a task, `<from sha>` is the commit the task started from. For the final
-  diff it is `git merge-base origin/<base branch> HEAD`, not the tip of the
-  base branch: the tip brings in changes that are not yours.
-- If the base branch has a `REVIEW.md`, add: "Follow the review rules in
-  `git show <merge base sha>:REVIEW.md`." Keep that SHA in every round, so
-  that a change cannot be judged by rules it edited itself.
+  diff, fetch the branch the PR goes to, from the remote it goes to (`origin`,
+  or `upstream` from a fork), and note its tip as `<target sha>`. `<from sha>`
+  is then `git merge-base <target sha> HEAD`, not the tip itself, which brings
+  in changes that are not yours.
+- If `git show <target sha>:REVIEW.md` finds a file, add: "Follow the review
+  rules in `git show <target sha>:REVIEW.md`." Keep that SHA in every round.
+  A change must not be judged by rules it edited itself.
 - Do not tell it what the first reviewer found, or which verdict you expect.
 
 ## The report

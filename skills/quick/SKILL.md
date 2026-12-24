@@ -139,7 +139,8 @@ names.
    - verification: the exact commands and their results, plus the UI check
      result or "UI not checked on a device";
    - Codex's review, when it ran or failed: what was fixed, and each finding
-     left open;
+     about this diff left open. A security problem that was there before goes
+     only into your report to the user, not into the PR;
    - risks and notes;
    - the PR attribution line from the system reminder, if there is one.
 
@@ -150,7 +151,8 @@ Report the following:
 - the PR URL (or "not pushed: awaiting approval");
 - the feature branch, and the branch the user started on;
 - a one-line summary of the change;
-- the verification results, and what Codex's review found or why it failed;
+- the verification results;
+- Codex's review, when it ran or failed: what it found, or why it failed;
 - anything that was not verified.
 
 Then add one line: on Claude Code v2.1.330 or later, the user can run
