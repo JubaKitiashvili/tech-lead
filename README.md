@@ -364,9 +364,9 @@ built-in skills it can start and names the others for you to type:
 | Watching a PR after it is open | `/steward` |
 | A web question with no adoption decision | `/deep-research` |
 
-Where the Codex CLI is installed, Codex does the review, and `/code-review` only
-adds the second look at a high-stakes task. On a Fable session an Opus reviewer
-takes the place of `/code-review`. A review ends when no Important finding is
+Codex does the review where it can, and `/code-review` where it cannot; a
+high-stakes task gets both. On a Fable session an Opus reviewer takes the place
+of `/code-review`. A review ends when no Important finding is
 open, or after three rounds (two in quick), with what is left brought to you.
 
 ### Models and effort
@@ -569,8 +569,8 @@ typed decisions whose policy lives in code, never in a model's confidence.
 3. **Dispatch in parallel.** Either several Agent calls or one Workflow run.
 4. **Verify against ground truth.** Check `git status` and `git diff`, then
    run the narrowest real check (typecheck or the affected tests) before
-   building on a result. Then the diff is reviewed: by Codex where its CLI is
-   installed, otherwise by `/code-review`, and on a `high` task by both.
+   building on a result. Then the diff is reviewed: by Codex where it can
+   run, otherwise by `/code-review`, and on a `high` task by both.
 5. **Synthesize and decide** in the main session.
 
 ### `/tech-lead:quick`
@@ -601,7 +601,7 @@ The fast lane for a small change that ships as a draft PR.
   - After two failed fix attempts it stops, and nothing is committed.
 - **Ship.**
   - It stages explicit paths only, makes one commit, has it reviewed by
-    Codex or, without the Codex CLI, by `/code-review`, pushes that branch, and opens a **draft** PR.
+    Codex or, without it, by `/code-review` (a high-stakes one by both), pushes that branch, and opens a **draft** PR.
   - It pushes only when you typed the command or asked for a PR. Otherwise it
     stops after the local commit and asks.
   - It never force-pushes, pushes to the base branch, or merges.

@@ -111,7 +111,7 @@ any delegate whose value is independence, is never a `fork`.
 
 Hand these over instead of doing them by hand. Start a review, `/verify`,
 `/run` or `/deep-research` yourself when it is offered to you as a skill;
-otherwise print it for the user to type. Always print `/batch`, `/goal` and
+otherwise print it for the user to type (a review: see Review). Always print `/batch`, `/goal` and
 `/steward`, never start them: they run unattended or open pull requests, so
 the user decides.
 

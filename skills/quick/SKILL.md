@@ -126,10 +126,12 @@ names.
      if there is one.
 3. **Authorization check.** If publishing is not authorized (see
    Authorization above), stop here and ask.
-4. **Have the commit reviewed:** by Codex when `command -v codex` finds it,
-   otherwise by `/code-review`; by both when the user said "proceed anyway" to
-   a high-stakes change. Follow
-   `${CLAUDE_PLUGIN_ROOT}/references/codex-review.md`. Fix an Important
+4. **Have the commit reviewed** as
+   `${CLAUDE_PLUGIN_ROOT}/references/codex-review.md` says: by Codex when
+   `command -v codex` finds it and the code may go there, otherwise by
+   `/code-review`. A commit that touches auth, secrets, billing, a migration or
+   data loss, concurrency or a public API is a `high` task there. If no
+   reviewer gives a usable report, stop and report that without pushing. Fix an Important
    finding that you confirm in the code, run the checks again, amend the
    commit, and have the change read once more. If one is still open after
    that, stop and report it without pushing.

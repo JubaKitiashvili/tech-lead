@@ -73,9 +73,13 @@ confident are real, and say at the end what you could not check.
 - For the final diff of a run without a PR, it is the commit the run started
   from.
 - For a diff the user asks about, it is the start of what they named; for the
-  last commit, its parent. Never commit their uncommitted work for a review:
-  name `git diff HEAD` and the untracked files in the brief instead of the
-  range, or run `/code-review high` without one.
+  last commit, its parent.
+- Never commit the user's uncommitted work for a review. Put the command that
+  shows exactly what they asked about in the brief instead of the range (`git
+  diff --cached` for staged changes, `git diff` for unstaged ones, and the names
+  of untracked files if they meant those), and review in their checkout, not in
+  a temporary worktree. `/code-review` cannot be held to such a part: without
+  Codex, the Opus reviewer gets this brief.
 - For the final diff before a PR, fetch the branch the PR goes to, from the
   remote it goes to (`origin`, or `upstream` from a fork). `<from sha>` is the
   `git merge-base` of its tip and HEAD, not the tip itself, which brings in
@@ -84,7 +88,8 @@ confident are real, and say at the end what you could not check.
   the PR goes to. When no PR is planned, it is the `<from sha>` of the whole
   run, or of the diff the user named. If `git show <rules sha>:REVIEW.md`
   finds a file, add: "Follow the review rules in `git show <rules sha>:REVIEW.md`." Keep that SHA in every review of the
-  run: a change must not be judged by rules it edited itself.
+  run; diffs the user names one by one each have their own. A change must not
+  be judged by rules it edited itself.
 - In a first round, do not tell it what another reviewer found. Never say which
   verdict you expect.
 
@@ -104,7 +109,10 @@ confident are real, and say at the end what you could not check.
   again, or after any other non-zero exit, the review has failed, and the
   script has printed why: say so in the final report, and use the reviewer
   from "Without Codex", unless its second look at this diff gave a usable
-  report. A report that says the diff or the files could not be read is a
-  failed review too, whoever wrote it.
-  `model_not_found` often means that the CLI is too old for the configured
+  report.
+- A report is usable when it covers the whole range. One that could not read
+  the diff, or read only a part of it, is a failed review too, whoever wrote
+  it. If the last reviewer in line fails as well, the diff is not reviewed: say
+  so first in the report, and open no PR without the user's word.
+- `model_not_found` often means that the CLI is too old for the configured
   model; it can also be a wrong model name or an account without access to it.
