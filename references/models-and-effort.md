@@ -54,10 +54,11 @@ a run. Re-check when the next Fable model ships.
 cost post (Sep 25, written before Sonnet 5.5) says to keep code edits, even
 mechanical multi-file ones, on Opus 5.5 at `low`, and to move only lookups
 down to Sonnet or Haiku. The Sonnet 5.5 material (Sep 28) places well-scoped
-coding that has a check on Sonnet 5.5. This plugin's choice: spec-complete
-edits that have a verify step go to `fast-worker` on Sonnet, and edits
-tangled with judgment calls stay in the main session (on a Fable session,
-see Core principle). A `high` task does not go to Sonnet because of risk, not
+coding that has a check on Sonnet 5.5. This plugin's choice: small edits stay
+with the lead, also when they are fully specified, because a brief and a
+report cost more than the edit; larger spec-complete edits that have a verify
+step go to `fast-worker` on Sonnet; edits tangled with judgment calls stay in
+the main session (on a Fable session, see Core principle). A `high` task does not go to Sonnet because of risk, not
 because of its coding score: in 103 replays that Anthropic chose for past
 misbehaviour, Sonnet 5.6 took a destructive action in 32% and Opus 5.6 in
 16%. These are not base rates.
@@ -75,19 +76,30 @@ carry over. Climb one step at a time:
 4. If Opus 5.6 at `xhigh` hits the same problem twice, change the approach
    (re-plan, split the problem, find the missing fact). Then get an
    independent look from the Codex peer or a fresh-context `deep-reasoner`.
-   If the problem is still open, tell the owner that moving the session to
-   Fable 5.2 (`/model fable`) is Anthropic's documented next step. It is the
-   owner's call, because it changes cost. `max` on Opus 5.6 is the last
-   effort step.
+   If the problem is still open, offer the owner one attempt at `max` for that
+   problem, and only then a move to Fable 5.2 (`/model fable`). Both are the
+   owner's call, because they change cost. The order was turned round for 5.6
+   (owner's decision, 2026-12-24): on coding Fable 5.2 is no longer the
+   stronger model, so it is offered as a different view.
 
-On a Fable 5.2 main session the ladder is shorter: `high` is the working
-level. If Fable 5.2 at `high` hits the same problem twice, change the
-approach and get the independent look. There is no stronger Claude model to
-climb to.
+On a Fable 5.2 main session `high` is the working level. If the same problem
+comes back twice there, change the approach, get the independent look, and for
+a coding problem offer the owner a move to Opus 5.6.
 
 `max` lasts only for the current session in Claude Code, and the docs call it
 "prone to overthinking". More effort catches missed edge cases; it does not
 fix a wrong approach, so change the approach first.
+
+**Cautions and objections.** Two rules in `SKILL.md` answer one documented
+habit. The Opus 5.6 system card (6.1.2.1) says the model "delays, narrows, or
+declines safe work that its user clearly wants it to do", does not always say
+so, and that this comes from "rules that are out of proportion to the risks"
+and grows with several agents. The 5.6 prompting guide adds that it "might
+also treat another agent's warning as a rule and leave the work unfinished".
+Hence: a written caution carries its scope, reason and exception, for every
+lead and not only on Fable; and a delegate's objection is a claim to check.
+Anthropic's own ready-made text against check-ins is not used: in its testing
+it also made the model less likely to follow instructions.
 
 **Skill effort.** The sub-skills set `effort` in their frontmatter: `high`
 for `quick`, `loop` and `panel`, and `medium` for `research`, where the lead

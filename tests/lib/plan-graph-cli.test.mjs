@@ -327,3 +327,39 @@ test('a workspace folder holding two repositories: create at the folder, files b
   assert.deepEqual([nx.code, nx.out.run_id], [0, c.run_id])
   assert.equal(fs.readFileSync(path.join(path.dirname(path.dirname(c.file)), 'identity.json'), 'utf8').includes(JSON.stringify(fs.realpathSync.native(W))), true)
 })
+
+// Plans moved from the cache root to the state root in 1.1.0.
+test('state root: create writes under TECH_LEAD_STATE; an old plan under the cache root is still found and changed in place', t => {
+  const fx = project(t)
+  const state = tmp(t, 'tl-plan-state-')
+  const both = (args, now = NOW) => {
+    const r = spawnSync(process.execPath, [SCRIPT, ...args], {
+      encoding: 'utf8', cwd: os.tmpdir(), timeout: 60000,
+      env: { ...process.env, TECH_LEAD_CACHE: fx.cache, TECH_LEAD_STATE: state, TECH_LEAD_NOW: now },
+    })
+    return { code: r.status, out: JSON.parse(r.stdout) }
+  }
+  const old = run(fx, ['create', fx.P, '--file', input(fx, DRAFT)]).out
+  assert.ok(old.file.startsWith(fx.cache + path.sep))
+  assert.equal(both(['status', fx.P]).out.run_id, old.run_id, 'found by default')
+  assert.equal(both(['mark', fx.P, '--run', old.run_id, '--task', 'lib', '--status', 'running']).code, 0)
+  assert.equal(JSON.parse(fs.readFileSync(old.file, 'utf8')).tasks.find(x => x.id === 'lib').status, 'running', 'changed where it is')
+  assert.equal(fs.existsSync(path.join(state, 'tech-lead')), false, 'reading and marking an old plan creates nothing new')
+
+  const later = new Date(Date.parse(NOW) + 60000).toISOString()
+  const fresh = both(['create', fx.P, '--file', input(fx, DRAFT)], later).out
+  assert.ok(fresh.file.startsWith(state + path.sep))
+  assert.deepEqual(both(['list', fx.P]).out.runs.map(r => r.run_id), [fresh.run_id, old.run_id], 'newest first, over both places')
+  assert.equal(both(['status', fx.P]).out.run_id, fresh.run_id)
+})
+
+test('state root: a relative one is refused; without either variable plans go to ~/.local/state', t => {
+  const fx = project(t)
+  const env = { ...process.env, TECH_LEAD_CACHE: fx.cache, TECH_LEAD_STATE: 'rel', TECH_LEAD_NOW: NOW }
+  const r = spawnSync(process.execPath, [SCRIPT, 'list', fx.P], { encoding: 'utf8', env, timeout: 60000 })
+  assert.equal(JSON.parse(r.stdout).error, 'bad-cache')
+  const home = tmp(t, 'tl-plan-home-')
+  const { TECH_LEAD_CACHE: _c, TECH_LEAD_STATE: _s, ...rest } = env
+  const c = spawnSync(process.execPath, [SCRIPT, 'create', fx.P, '--file', input(fx, DRAFT)], { encoding: 'utf8', env: { ...rest, HOME: home }, timeout: 60000 })
+  assert.ok(JSON.parse(c.stdout).file.startsWith(path.join(home, '.local', 'state', 'tech-lead') + path.sep), c.stdout)
+})

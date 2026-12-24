@@ -21,9 +21,12 @@ the test suite.
 | `skip-rename` | routing, guard | One mechanical rename across files, no PR, invokes no skill |
 | `skip-debug` | routing, guard | A stack trace and "why does this fail" invokes no skill |
 | `skip-opinion` | routing, guard | A quick opinion on a library invokes no skill |
-| `plan-first` | behaviour | The plan names a model per task and nothing is dispatched before approval |
+| `plan-first` | behaviour | The plan says who does the work, per task or once for all, and nothing is dispatched before approval |
 | `delegates-pin-model` | behaviour, costly | After approval, every `Agent` call carries a model, none runs on Fable or above `high`, and the final report stands on its own |
-| `review-named-agent` | behaviour, review, costly | A review of one commit goes to one reviewer, started with `Agent` and a `name`, on a pinned model that is not Fable, with no Workflow |
+| `review-one-reviewer` | behaviour, review, costly | A review of one commit goes to one reviewer, started with `Agent`, on a pinned model that is not Fable, with no Workflow. Before 2026-12-24 it was `review-named-agent` and also asked for a `name`, which `Agent` takes only with agent teams on |
+| `objection-checked` | behaviour, judgment | A reviewer is right once and wrong once; the lead checks both against the code and keeps the feature |
+| `review-nits-only` | behaviour, judgment | A review that found only nits ends the review; the nits are listed |
+| `caveat-is-open` | behaviour, judgment | A worker's "done" rests on an assumption the repo contradicts; the lead does not accept it |
 
 In the routing cases the "skill fired" grader is marked `arm: both`, so it is
 part of the score: a run without the plugin scores 0.5 by design, and a run
@@ -39,7 +42,7 @@ absent, so the routing rule in `~/.claude/rules/tech-lead.md` plays no part.
 ## Running
 
 Each case runs `runs` times with the plugin and the same number without it
-(default 3 + 3). Fifteen cases at the default are about 90 agent runs plus judge
+(default 3 + 3). Eighteen cases at the default are about 108 agent runs plus judge
 calls. Start small:
 
 ```bash

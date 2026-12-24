@@ -52,7 +52,7 @@ its context or usage:
 | `/tech-lead:quick <task>` | The main session implements and verifies the change itself, then opens a draft PR on a `feature/<slug>` branch | A small, bounded, low-risk change you want shipped as a PR |
 | `/tech-lead:panel <decision>` | Runs one decision through the two-seat panel | One choice that is expensive to reverse: datastore, data model, public API, migration, security design, or a major dependency |
 | `/tech-lead:research <subject>` | Runs multi-lane research, then fact-checks every lane against primary sources | Vetting a library, tool, model, repo, or dataset before you adopt it |
-| `/tech-lead:loop [project-path]` | Runs one iteration of a backlog executor, driven by a `.tech-lead/` spine | Working through a project backlog unattended, with brakes and human gates |
+| `/tech-lead:loop [project-path]` | Runs one iteration of a backlog executor, driven by a `.tech-lead/` spine | Working through a project backlog unattended, with brakes and human gates. It keeps working and gets fixes, but no new features; for a simple unattended run use Claude Code's `/goal` |
 
 The skill descriptions trigger on the task type too, so a request such as "add
 X across the API and the mobile client" can start `/tech-lead` without the
@@ -322,6 +322,26 @@ is installed.
 A panel seat, or any delegate valued for its independence, is never a `fork`,
 because a fork inherits your context and your leanings.
 
+### What it hands to Claude Code
+
+The plugin does not rebuild what Claude Code already has. The lead starts the
+built-in skills it can start and names the others for you to type:
+
+| Moment | Built-in |
+|---|---|
+| One review pass over a finished diff | `/code-review` |
+| The final diff touches auth, permissions, tenant scoping or secrets | `/security-review` |
+| Seeing a change work | the repo's own `verify` skill, else `/verify` or `/run` |
+| One large mechanical change over many files | `/batch` |
+| A simple unattended run to one end state | `/goal` |
+| Watching a PR after it is open | `/steward` |
+| A web question with no adoption decision | `/deep-research` |
+
+A diff that is likely to need a second round gets one reviewer of its own,
+which the lead continues with `SendMessage` by the agent's id. A review ends
+when no Important finding is open, or after three rounds, with what is left
+brought to you.
+
 ### Models and effort
 
 `SKILL.md` → *Models and effort* has the rules, and
@@ -332,7 +352,9 @@ short:
 - **The orchestrator is Opus 5.6 by default, or Fable 5.2 when you pick
   it** with `/model fable`. On a Fable session, Fable leads and never
   executes: every delegate keeps its own model, and two checks stop an agent
-  from inheriting Fable. This keeps Fable's share of your limit for
+  from inheriting Fable. Fable fits a run that leads many agents or goes on
+  for days; for everything else Opus 5.6 is the default, and on coding it
+  scores higher for less. This keeps Fable's share of your limit for
   judgment; it does not lower the total cost of a run.
 - **On the Anthropic API a session usually ends up on Sonnet through a
   switch** such as `/model sonnet`, typically after an "Opus limit" message.
@@ -348,8 +370,8 @@ short:
   for measured gains, and the Claude Code docs call `max` "prone to
   overthinking". If Opus 5.6 at `xhigh` hits the same problem twice, change
   the approach, then bring in the Codex peer or a fresh-context
-  deep-reasoner. After that, moving the session to Fable 5.2 is the owner's
-  call; `max` is the last effort step.
+  deep-reasoner. After that you are offered two steps, in this order: one try
+  at `/effort max` for that problem, then `/model fable` for a different view.
 - **Sub-skills set their own effort.** `quick`, `loop` and `panel` run the
   invoking turn at `high`, and `research` at `medium`. After that turn the
   session level returns. `CLAUDE_CODE_EFFORT_LEVEL` overrides it.
@@ -370,15 +392,17 @@ for one agent that re-reads the pages and reports what changed. Run it after
 a model or Claude Code release, or on a schedule. It only reports; changes
 go through a pull request.
 
-**Model-switch notice.** `/tech-lead` registers one hook for the rest of the
-session (`PostModelSwitch`, declared in the skill's frontmatter, so it costs
-nothing before the skill runs). When the session model changes, an automatic
+**Model-switch notice.** The plugin has two hooks of its own
+(`hooks/hooks.json`). They speak only in a session where `/tech-lead` was
+started, and they keep working after you resume it. The first is
+`PostModelSwitch`. When the session model changes, an automatic
 fallback included, the lead gets a short notice with its next request: which
 model it is on now, which rules apply, and to tell you when nobody chose the
 switch. The script is `scripts/hooks/model-switch.mjs`.
 
-**Model pin on agents.** A third hook from the same frontmatter (`PreToolUse`
-on `Agent`) refuses an `Agent` call from the lead that has no `model`, when
+**Model pin on agents.** A hook in the frontmatter of `/tech-lead`
+(`PreToolUse` on `Agent`, from the moment the skill runs until you leave the
+session) refuses an `Agent` call from the lead that has no `model`, when
 its type is `general-purpose`, `Explore`, `Plan` or `claude` (or none):
 those take a model from the session, so on a Fable session a helper that only
 runs a few commands could cost what the lead costs. The lead gets the reason
@@ -392,11 +416,12 @@ pass. The script is `scripts/hooks/agent-pin.mjs`.
 The hook saves cost; it is not a safety control. Like any hook it lets the
 call through if its script fails or times out, and it does not run where
 plugin hooks are turned off (the managed setting `allowManagedHooksOnly`) or
-in a `claude plugin eval` run. There the written rule in the skill is all
+in a `claude plugin eval` run or after you resume the session. There the
+written rule in the skill is all
 that asks for a model.
 
-**Resume notice.** Another hook from the same frontmatter (`SessionStart`,
-matcher `compact`) runs after a compaction. If the project has an unfinished
+**Resume notice.** The second plugin hook (`SessionStart`, matcher
+`compact|resume`) runs after a compaction and on a resume. If the project has an unfinished
 plan file, the lead is told where it is, how far the run got, and the command
 that restores it. The script is `scripts/hooks/resume.mjs`.
 
@@ -432,7 +457,8 @@ after the session started. The skills then fall back to Agent calls. The
 exception is loop triage, which records `no-verdict` and does not run.
 Restart the session to fix it.
 
-**Fan-out results.** Each task gets the first status that applies:
+**Fan-out results.** `references/fanout.md` tells the orchestrator what to do
+with each status. Each task gets the first status that applies:
 
 | Order | `status` | Condition | What the orchestrator does |
 |---|---|---|---|
@@ -446,7 +472,9 @@ A task that returns no report at all gets `no-report`, and the orchestrator
 inspects its diff, then fixes or re-dispatches. A task whose worker could not
 run (for example, once a `+Nk` budget is spent) is `no-report` too, and its
 `error` says why. A worker's optional
-`suggestions` (extras nobody asked for) never affect the status. After all
+`assumed_unchecked` (what it relied on without checking) and `suggestions`
+(extras nobody asked for) never affect the status; the orchestrator settles
+the first before it accepts the task. After all
 tasks settle, the orchestrator:
 
 1. runs `git status --porcelain=v1 -uall`;
@@ -1186,11 +1214,15 @@ workflows/
 references/
   briefing-template.md   the brief every delegate gets
   panel-protocol.md      seats, independence, empty seats, follow-ups
+  plan-graph.md          the plan file: format, commands, resuming a run
+  fanout.md              what to do with each fan-out result
   decision-contracts.md  the reflex rules and JSON contracts
   models-and-effort.md   sources, measurements and history behind the model rules
+  model-facts.md         each outside fact with its source and the day it was read
 templates/
   rules-tech-lead.md     the optional always-on routing rule
   codex-config.toml      the recommended Codex model and effort
+hooks/hooks.json         the model-switch and resume notices
 scripts/
   check.mjs              repository checks (node scripts/check.mjs)
   lib/, checks/          loader, stub Workflow runtime, the loop's shared helpers, and the check modules

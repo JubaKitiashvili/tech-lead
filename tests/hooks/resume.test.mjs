@@ -8,6 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { ROOT } from '../helpers.mjs'
+import { transcript } from './transcript-fixture.mjs'
 import { notice } from '../../scripts/hooks/resume.mjs'
 
 const SCRIPT = path.join(ROOT, 'scripts', 'hooks', 'resume.mjs')
@@ -20,10 +21,18 @@ const tmp = (t, prefix) => {
 const project = t => {
   const P = tmp(t, 'tl-resume-')
   execFileSync('git', ['init', '-q', P])
-  return { P, env: { ...process.env, TECH_LEAD_CACHE: tmp(t, 'tl-resume-cache-') } }
+  return { t, P, env: { ...process.env, TECH_LEAD_CACHE: tmp(t, 'tl-resume-cache-') } }
 }
 const cli = (fx, args) => JSON.parse(spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', env: fx.env }).stdout)
-const hook = (fx, input) => spawnSync(process.execPath, [SCRIPT], { input, encoding: 'utf8', env: fx.env })
+// The hook's input, with a transcript in which /tech-lead was started unless the case gives one.
+const hook = (fx, input) => {
+  let stdin = input
+  try {
+    const j = JSON.parse(input)
+    if (j.cwd && !('transcript_path' in j)) stdin = JSON.stringify({ ...j, transcript_path: transcript(fx.t) })
+  } catch { /* unusable input goes in as it is */ }
+  return spawnSync(process.execPath, [SCRIPT], { input: stdin, encoding: 'utf8', env: fx.env })
+}
 const DRAFT = JSON.stringify({
   goal: 'CSV export',
   tasks: [
@@ -74,20 +83,18 @@ test('notice: a long goal is cut to one line, and more than twelve open tasks en
   assert.equal(notice(null), '')
 })
 
-test('the root skill registers the hook on SessionStart for compact, by a path that exists', () => {
-  const md = fs.readFileSync(path.join(ROOT, 'SKILL.md'), 'utf8')
-  const fm = md.slice(0, md.indexOf('\n---\n', 4))
-  const m = /\n {2}SessionStart:\n {4}- matcher: "compact"\n {6}hooks:\n {8}- type: command\n {10}command: "node \\"\$\{CLAUDE_PLUGIN_ROOT\}\/([^"\\]+)\\""/.exec(fm)
-  assert.ok(m, 'SessionStart, matcher compact, node "${CLAUDE_PLUGIN_ROOT}/<path>"')
-  assert.equal(m[1], 'scripts/hooks/resume.mjs')
-  assert.ok(fs.existsSync(path.join(ROOT, m[1])))
+test('hooks.json registers the hook on SessionStart for compact and resume, by a path that exists', () => {
+  const [entry] = JSON.parse(fs.readFileSync(path.join(ROOT, 'hooks', 'hooks.json'), 'utf8')).hooks.SessionStart
+  assert.equal(entry.matcher, 'compact|resume')
+  assert.equal(entry.hooks[0].command, 'node "${CLAUDE_PLUGIN_ROOT}/scripts/hooks/resume.mjs"')
+  assert.ok(fs.existsSync(SCRIPT))
 })
 
 // A workspace folder holding two repositories, with a plan created at the folder itself.
 const workspace = t => {
   const W = tmp(t, 'tl-resume-ws-')
   for (const r of ['api', 'web']) execFileSync('git', ['init', '-q', path.join(W, r)])
-  return { P: W, env: { ...process.env, TECH_LEAD_CACHE: tmp(t, 'tl-resume-ws-cache-') } }
+  return { t, P: W, env: { ...process.env, TECH_LEAD_CACHE: tmp(t, 'tl-resume-ws-cache-') } }
 }
 const WS_DRAFT = JSON.stringify({ goal: 'cross-repo', tasks: [{ id: 'a', title: 't', executor: 'main', files: ['api/src/', 'web/src/'] }] })
 
@@ -117,4 +124,13 @@ test('silent, exit 0: seven levels below the plan\'s folder, or when its only pl
   cli(fx, ['mark', fx.P, '--task', 'a', '--status', 'done'])
   const r = hook(fx, JSON.stringify({ cwd: path.join(fx.P, 'web') }))
   assert.deepEqual([r.status, r.stdout], [0, ''])
+})
+
+test('silent in a session where /tech-lead was not started, or without a transcript', t => {
+  const fx = project(t)
+  cli(fx, ['create', fx.P, '--json', DRAFT])
+  for (const transcript_path of [transcript(t, 'other'), '/nonexistent.jsonl', null]) {
+    const r = hook(fx, JSON.stringify({ cwd: fx.P, transcript_path }))
+    assert.deepEqual([r.status, r.stdout], [0, ''])
+  }
 })

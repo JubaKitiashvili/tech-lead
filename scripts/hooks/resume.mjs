@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // scripts/hooks/resume.mjs
-// SessionStart hook (matcher: compact), registered by the tech-lead skill's frontmatter once the
-// skill has been invoked in a session. After a compaction the lead has only a summary of the
-// run. If the project has an unfinished plan file (scripts/plan-graph.mjs), this prints a short
+// SessionStart hook (matcher: compact|resume), registered in hooks/hooks.json. It speaks only in
+// a session where /tech-lead was started (scripts/lib/skill-used.mjs); it is not in the skill's
+// frontmatter, because those hooks do not come back when a session is resumed. After a compaction
+// the lead has only a summary of the run, and after a resume the run may be days old. If the project has an unfinished plan file (scripts/plan-graph.mjs), this prints a short
 // notice that Claude Code adds to the lead's context: where the plan is, how far it got, and the
 // command that restores it. The plan file is the record; the summary is not.
 //
@@ -13,7 +14,7 @@
 // candidate the CLI refuses (a folder below a repository's top level is not-toplevel) is
 // skipped. Every child has a timeout and the whole search a deadline (BUDGET_MS).
 //
-// stdin: the hook input JSON (cwd). stdout: the notice, or nothing when no candidate has an
+// stdin: the hook input JSON (cwd, transcript_path). stdout: the notice, or nothing when no candidate has an
 // unfinished plan, or anything fails. Always exits 0: a hook that fails here must never get in
 // the way of the session.
 import fs from 'node:fs'
@@ -21,6 +22,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { leadUsed } from '../lib/skill-used.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const CLI = path.join(HERE, '..', 'plan-graph.mjs')
@@ -79,7 +81,7 @@ export const notice = run => {
   lines.push(
     'The plan file is the record of this run; the conversation summary is not. Before you dispatch or mark anything, restore it:',
     `node "${CLI}" status "${run.P}"`,
-    'A task marked running may have finished or died while the context was compacted: check its result before you mark it.',
+    'A task marked running may have finished or died since: check its result before you mark it.',
   )
   return lines.join('\n')
 }
@@ -89,6 +91,7 @@ const main = async () => {
   for await (const chunk of process.stdin) raw += chunk
   let input
   try { input = JSON.parse(raw) } catch { return }
+  if (!input || !await leadUsed(input.transcript_path)) return
   const text = notice(openRun(input && input.cwd))
   if (text) process.stdout.write(text + '\n')
 }

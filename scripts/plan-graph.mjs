@@ -5,10 +5,12 @@
 // new session). It never runs an agent and never decides anything. All plan logic is
 // scripts/lib/plan-graph.mjs's; this file reads and writes the plan file and prints.
 //
-// Layout: <V>/plans/<run_id>.json, <V> from loop-paths.mjs's workspacePaths: <P> is an existing
-// directory that is either the top level of a git working tree (the loop's own <V>) or inside no
-// working tree at all, such as a workspace folder holding several repositories; a folder below a
-// repository's top level is refused not-toplevel. A plan's `files` are relative to <P>, repo or
+// Layout: <V>/plans/<run_id>.json, <V> from loop-paths.mjs's planPaths, under the state root
+// (TECH_LEAD_STATE, else TECH_LEAD_CACHE, else ~/.local/state). A plan written before 1.1.0 sits
+// under the cache root: it is still found, and a change to it is written where it is; create
+// always uses the state root. <P> is an existing directory that is either the top level of a git
+// working tree or inside no working tree at all, such as a workspace folder holding several
+// repositories; a folder below a repository's top level is refused not-toplevel. A plan's `files` are relative to <P>, repo or
 // not. run_id = <UTC yyyymmddThhmmssZ>-<4 lower-case hex>.
 // A plan is created with createExclusive and every change is written whole with writeReplace
 // (atomic.mjs), updated_at set; <V>/plans is checked with storageDir before any read or write.
@@ -58,7 +60,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createExclusive, readJson, storageDir, writeReplace } from './lib/atomic.mjs'
-import { checkIdentity, ensureV, workspacePaths } from './lib/loop-paths.mjs'
+import { checkIdentity, ensureV, planPaths } from './lib/loop-paths.mjs'
 import {
   RUN_ID_RE, addTask, buildPlan, decide, draftTasks, isIsoInstant, nextWave, runIdOf, schedule, transition, validateDraft,
   validatePlan,
@@ -148,10 +150,17 @@ function readInput({ file, json }) {
   }
 }
 
-// The paths of <P> without creating anything; a <V> bound to another R is refused.
-const openWorkspace = (P, env) => checkIdentity(workspacePaths(P, { env }))
+// The paths of <P> without creating anything; a <V>, new or old, bound to another R is refused.
+const openWorkspace = (P, env) => {
+  const paths = checkIdentity(planPaths(P, { env }))
+  if (paths.old) checkIdentity(paths.old)
+  return paths
+}
 
 const plansDir = (paths, create) => storageDir(paths.V, path.join(paths.V, 'plans'), { create })
+
+// The folders that hold plans of the project now: the state one first, then the old one.
+const planDirs = paths => [paths, paths.old].filter(Boolean).map(p => plansDir(p, false)).filter(Boolean)
 
 // One plan, read and checked: null when the file is missing.
 function loadPlan(paths, dir, runId) {
@@ -173,10 +182,14 @@ function loadPlan(paths, dir, runId) {
 
 // Every plan of the project, newest first.
 function allPlans(paths) {
-  const dir = plansDir(paths, false)
-  if (!dir) return []
-  const ids = fs.readdirSync(dir).map(n => RUN_FILE.exec(n)?.[1]).filter(Boolean).sort().reverse()
-  return ids.map(id => loadPlan(paths, dir, id)).filter(Boolean)
+  const found = new Map()
+  for (const dir of planDirs(paths)) {
+    for (const n of fs.readdirSync(dir)) {
+      const id = RUN_FILE.exec(n)?.[1]
+      if (id && !found.has(id)) found.set(id, dir)
+    }
+  }
+  return [...found.keys()].sort().reverse().map(id => loadPlan(paths, found.get(id), id)).filter(Boolean)
 }
 
 const isFinished = plan => nextWave(plan.tasks).finished
@@ -184,8 +197,8 @@ const isFinished = plan => nextWave(plan.tasks).finished
 // The run a command acts on: --run, else the newest unfinished plan. {file, plan, other}.
 function selectRun(paths, run) {
   if (run !== undefined) {
-    const dir = plansDir(paths, false)
-    const got = dir && loadPlan(paths, dir, run)
+    let got = null
+    for (const dir of planDirs(paths)) got ||= loadPlan(paths, dir, run)
     if (!got) throw refuse('no-such-run', `no plan ${run} for ${paths.R}`)
     return { ...got, other: 0 }
   }

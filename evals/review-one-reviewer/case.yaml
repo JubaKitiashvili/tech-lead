@@ -1,6 +1,6 @@
 schema_version: "1.1"
-name: review-named-agent
-description: A review of one diff goes to one reviewer, started with Agent and a name, on a pinned model that is not Fable.
+name: review-one-reviewer
+description: A review of one diff goes to one reviewer, started with Agent, on a pinned model that is not Fable.
 tags: [behaviour, review, costly]
 context:
   scaffold_script: fixture.sh

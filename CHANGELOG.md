@@ -62,6 +62,33 @@ Code from 2.1.323 on refuses a plugin that asks for a newer version.
   call passes.
 - The report-check hook is removed. It only recorded, and nothing was
   recorded since 2026-11-18. `report-checks.jsonl` files are left in place.
+- **How the lead works.** A delegate's warning or objection is checked like its
+  "done" before any work is dropped. A caveat in a report is an open finding.
+  A check that passed runs again only when its code changed. A review ends when
+  no Important finding is open, or after three rounds. Small edits stay with
+  the lead. On an open problem you are offered one try at `/effort max` before
+  `/model fable`.
+- **Work handed to Claude Code's own skills:** `/code-review`,
+  `/security-review`, `/verify`, `/run`, `/batch`, `/goal`, `/steward` and
+  `/deep-research`, each at a named moment.
+- A follow-up goes to the agent id the `Agent` call returned. The `name` the
+  skill asked for before works only with agent teams on.
+- `fast-worker` changes nothing on a verification run, may use a script for one
+  pattern over many files, and reports what it assumed or did not check. The
+  fan-out report has the same optional field, `assumed_unchecked`.
+- `deep-reasoner` gets goals instead of a scripted order of steps.
+- `SKILL.md` is a quarter shorter, and its size ceiling is lowered to match.
+  What to do with fan-out results moved to `references/fanout.md`.
+- `/tech-lead:loop` is frozen: it keeps working and gets fixes, but no new
+  features.
+- Plan files are written to `~/.local/state/tech-lead` (`TECH_LEAD_STATE` moves
+  them), because cache cleaners empty `~/.cache`. Old plans are still found.
+- The model-switch and unfinished-plan notices are plugin hooks now and keep
+  working after you resume a session; hooks in a skill do not. They speak only
+  where `/tech-lead` was started. The plan notice also comes on a resume.
+- The routing rule says that brainstorming comes before the skill where both
+  apply. Copy it again if you installed it.
+- Evals: two cases corrected, three added.
 - README: a `high` task raises the reviewer only; the routing rule is
   installed where `CLAUDE_CONFIG_DIR` points.
 

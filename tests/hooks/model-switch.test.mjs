@@ -8,6 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { ROOT } from '../helpers.mjs'
+import { transcript } from './transcript-fixture.mjs'
 import { notice } from '../../scripts/hooks/model-switch.mjs'
 
 const SCRIPT = path.join(ROOT, 'scripts', 'hooks', 'model-switch.mjs')
@@ -76,8 +77,11 @@ test('no notice when the model did not change or the input has no target model',
   assert.equal(notice(null), '')
 })
 
-test('as a process: prints the notice for valid input, prints nothing for garbage, exits 0 both times', () => {
-  const ok = run(JSON.stringify({ hook_event_name: 'PostModelSwitch', from_model: 'claude-fable-5-2', to_model: 'claude-opus-5-5', source: 'auto' }))
+test('as a process: prints the notice for valid input, prints nothing for garbage or in a session without /tech-lead, exits 0 each time', t => {
+  const input = { hook_event_name: 'PostModelSwitch', from_model: 'claude-fable-5-2', to_model: 'claude-opus-5-5', source: 'auto' }
+  const ok = run(JSON.stringify({ ...input, transcript_path: transcript(t) }))
+  assert.equal(run(JSON.stringify({ ...input, transcript_path: transcript(t, 'other') })).stdout, '', 'a session without /tech-lead')
+  assert.equal(run(JSON.stringify(input)).stdout, '', 'no transcript')
   assert.equal(ok.status, 0)
   assert.match(ok.stdout, /^\[tech-lead\] The session model changed/)
   for (const bad of ['', 'not json', '[]']) {
@@ -90,11 +94,13 @@ test('as a process: prints the notice for valid input, prints nothing for garbag
 test('as a process: works from a path with a space and through a symlink', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tl hook '))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
-  const copy = path.join(dir, 'model-switch.mjs')
+  fs.mkdirSync(path.join(dir, 'hooks')); fs.mkdirSync(path.join(dir, 'lib'))
+  const copy = path.join(dir, 'hooks', 'model-switch.mjs')
   fs.copyFileSync(SCRIPT, copy)
+  fs.copyFileSync(path.join(ROOT, 'scripts', 'lib', 'skill-used.mjs'), path.join(dir, 'lib', 'skill-used.mjs'))
   const link = path.join(dir, 'link.mjs')
   fs.symlinkSync(copy, link)
-  const input = JSON.stringify({ from_model: 'claude-opus-5-5', to_model: 'claude-sonnet-5-5', source: 'command' })
+  const input = JSON.stringify({ from_model: 'claude-opus-5-5', to_model: 'claude-sonnet-5-5', source: 'command', transcript_path: transcript(t) })
   for (const p of [copy, link]) {
     const r = spawnSync(process.execPath, [p], { input, encoding: 'utf8' })
     assert.equal(r.status, 0)
@@ -102,11 +108,9 @@ test('as a process: works from a path with a space and through a symlink', t => 
   }
 })
 
-test('the root skill registers the hook, and the registered path exists in the plugin', () => {
-  const md = fs.readFileSync(path.join(ROOT, 'SKILL.md'), 'utf8')
-  const fm = md.slice(0, md.indexOf('\n---\n', 4))
-  assert.match(fm, /\nhooks:\n {2}PostModelSwitch:\n/)
-  const m = /command: "node \\"\$\{CLAUDE_PLUGIN_ROOT\}\/([^"\\]+)\\""/.exec(fm)
-  assert.ok(m, 'the command is node "${CLAUDE_PLUGIN_ROOT}/<path>"')
-  assert.ok(fs.existsSync(path.join(ROOT, m[1])), m[1])
+test('hooks.json registers the hook, and the registered path exists in the plugin', () => {
+  const [entry] = JSON.parse(fs.readFileSync(path.join(ROOT, 'hooks', 'hooks.json'), 'utf8')).hooks.PostModelSwitch
+  assert.equal(entry.matcher, undefined, 'every model')
+  assert.equal(entry.hooks[0].command, 'node "${CLAUDE_PLUGIN_ROOT}/scripts/hooks/model-switch.mjs"')
+  assert.ok(fs.existsSync(SCRIPT))
 })

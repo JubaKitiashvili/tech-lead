@@ -100,9 +100,9 @@ After compaction, or in a new session on the same project:
 node <T>/scripts/plan-graph.mjs status <P>
 ```
 
-After a compaction, once `/tech-lead` has run in the session, a hook prints a
-notice with this command when the project has an unfinished plan. In a new
-session nothing reminds you: run it yourself.
+Once `/tech-lead` has run in a session, a hook prints a notice with this
+command after a compaction and when that session is resumed, if the project
+has an unfinished plan. In a new session nothing reminds you: run it yourself.
 
 It prints the goal, every task with its status and result, and the file path.
 Continue from `next`. `list <P>` shows every run, finished ones included.
@@ -113,6 +113,7 @@ Without `--run <id>` the commands use the newest unfinished plan.
 - One session owns a run. Two sessions writing the same plan at the same
   moment can lose an update.
 - The file lives outside the project folder, under
-  `~/.cache/tech-lead/<project>/plans/` (or `TECH_LEAD_CACHE`). It is on this
+  `~/.local/state/tech-lead/<project>/plans/` (`TECH_LEAD_STATE` moves it). A
+  plan from before 1.1.0 is still read from `~/.cache/tech-lead`. It is on this
   machine only. `<P>` must be a repository's top level or a folder in no
   repository; a repository's subfolder is `not-toplevel`.

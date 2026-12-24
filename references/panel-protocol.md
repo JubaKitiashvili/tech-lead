@@ -34,10 +34,10 @@ Both seats read the same file.
     gets the options in reversed order.
   - The workflow returns `agreement`, computed in code.
 - **Otherwise** (not opted in, or the workflow says "not found"): send two
-  Agent calls in one message.
-  - `tech-lead:deep-reasoner`, `name: "seat-a"`. Prompt: "Read the brief at
+  Agent calls in one message, and keep the agent id each returns.
+  - Seat A, `tech-lead:deep-reasoner`. Prompt: "Read the brief at
     `<path>` and answer it. Options: `<list>`."
-  - `codex:codex-rescue`, `name: "seat-b"`. Prompt, in order:
+  - Seat B, `codex:codex-rescue`. Prompt, in order:
     1. `--wait --effort xhigh --fresh`
     2. the line "Read-only: do not add --write; Codex must not modify files."
     3. "Forward to Codex as written: Read the brief at `<path>` and answer it.
@@ -83,13 +83,13 @@ finding.
 1. Compare the seats' load-bearing assumptions to find the one that differs.
 2. Resolve it with codebase evidence, or with one targeted follow-up to a
    single seat:
-   - **Seat A:** use `SendMessage` to `seat-a` (Agent form), or a fresh
+   - **Seat A:** use `SendMessage` to its agent id (Agent form), or a fresh
      `tech-lead:deep-reasoner` call with a brief narrowed to the assumption.
    - **Seat B:** every follow-up repeats the full Codex prefix:
      `--wait --effort xhigh`, the read-only line, and a brief file path. Add
      `--fresh` for a new question, or `--resume` to continue. Codex does not
      remember its earlier answer unless you pass `--resume`. `SendMessage`
-     to `seat-b` reaches only the forwarding wrapper, not Codex's reasoning.
+     to seat B's agent reaches only the forwarding wrapper, not Codex.
 3. Never include the other seat's answer, or your own leaning, in a
    follow-up.
 

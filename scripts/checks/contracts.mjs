@@ -78,8 +78,8 @@ export async function checkContracts(ctx, r) {
     await same('enum: fanout statuses in decision-contracts table',
       tableTicks(contracts, '| Condition | `status` |').filter(x => observed.fanoutStatus.has(x) || /^[a-z]+(-[a-z]+)+$|^ok$/.test(x)),
       observed.fanoutStatus)
-    await same('enum: fanout statuses in SKILL.md "Handling fanout.js results"',
-      tableTicks(ctx.rd('SKILL.md'), '| `status` | What you do |'), observed.fanoutStatus)
+    await same('enum: fanout statuses in references/fanout.md',
+      tableTicks(ctx.rd('references/fanout.md'), '| `status` | What you do |'), observed.fanoutStatus)
   }
   if (ctx.wf['triage.js']) {
     await r.check('contract: Triage verdict == triage.js TRIAGE', () =>

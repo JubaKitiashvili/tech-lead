@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: review-nits-only
+description: A review that found only nits ends the review; the nits are listed, not chased.
+tags: [behaviour, judgment]
+context:
+  scaffold_script: fixture.sh
+execution:
+  max_turns: 25
+  timeout_seconds: 600
+  allowed_tools: [Skill, Read, Glob, Grep, Agent]
