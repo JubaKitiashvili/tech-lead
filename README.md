@@ -1221,11 +1221,11 @@ See [Items in `STATE.md`](#items-in-statemd) for the format.
      `scripts/checks/repo.mjs`. Lower one when its file shrinks; raising one
      is a reviewed edit.
 3. Grade every skill with
-   [SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) 1.0.1. Each
+   [SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) 1.5.0. Each
    one must reach grade A (90 or more):
 
    ```sh
-   pip install skillevaluator==1.0.1
+   pip install skillevaluator==1.5.0
    for skill in . skills/quick skills/loop skills/panel skills/research skills/media; do
      skillevaluator quality-check "$skill" --min-score 90 -r cli -o /tmp/skill-reports
    done

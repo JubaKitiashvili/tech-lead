@@ -225,7 +225,12 @@ function selectRun(paths, run, env, { reading = false } = {}) {
   const { plans, failed } = allPlans(paths)
   const open = plans.filter(p => !isFinished(p.plan))
   const mine = sessionOf(env) && open.find(p => p.plan.session_id === sessionOf(env))
-  if (failed && !(reading && mine)) throw failed
+  if (failed && !(reading && mine)) {
+    const detail = `${failed.message}; to work on a plan that can be read, pass --run <id> (list shows the ids)`
+    failed.message = detail
+    if (failed.out) failed.out.detail = detail
+    throw failed
+  }
   if (open.length === 0) throw refuse('no-open-run', `no unfinished plan for ${paths.R}; pass --run <id> to read a finished one`)
   return { ...(mine || open[0]), other: open.length - 1 }
 }

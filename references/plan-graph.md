@@ -110,7 +110,8 @@ yourself.
 It prints the goal, every task with its status and result, and the file path.
 Continue from `next`. `list <P>` shows every run, finished ones included.
 Without `--run <id>` the commands use this session's own unfinished plan, else
-the newest one. `mark` and `add` make the plan this session's, so before the
+the newest one. When some plan file cannot be read, `next`, `mark` and `add`
+need `--run <id>`. `mark` and `add` make the plan this session's, so before the
 first `mark` or `add` on a plan you did not start, check that its session is
 over. Pass `--run <id>` when `other_open_runs` is printed.
 

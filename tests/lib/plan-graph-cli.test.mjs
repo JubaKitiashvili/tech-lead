@@ -359,7 +359,9 @@ test('state root: create writes under TECH_LEAD_STATE; an old plan under the cac
   assert.equal(both(['mark', fx.P, '--run', fresh.run_id, '--task', 'lib', '--status', 'running'], later, { CLAUDE_CODE_SESSION_ID: 's1' }).code, 0)
   assert.equal(both(['status', fx.P], later, { CLAUDE_CODE_SESSION_ID: 's1' }).out.run_id, fresh.run_id)
   for (const args of [['next', fx.P], ['mark', fx.P, '--task', 'lib', '--status', 'done'], ['add', fx.P, '--json', JSON.stringify(main('x'))]]) {
-    assert.equal(both(args, later, { CLAUDE_CODE_SESSION_ID: 's1' }).out.error, 'corrupt-plan', args[0])
+    const refused = both(args, later, { CLAUDE_CODE_SESSION_ID: 's1' }).out
+    assert.equal(refused.error, 'corrupt-plan', args[0])
+    assert.match(refused.detail, /pass --run <id>/)
   }
   assert.equal(both(['status', fx.P, '--run', fresh.run_id]).code, 0)
   const list = both(['list', fx.P]).out

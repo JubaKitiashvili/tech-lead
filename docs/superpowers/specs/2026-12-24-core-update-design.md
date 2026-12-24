@@ -168,8 +168,8 @@ a score is taken out.
 **How that is decided.** Written down on 2026-12-24, after the baseline and
 before any run of the new version.
 
-1. The new version gets three attempts on each of the seven behaviour cases
-   and on every routing case, the six live loop scenarios once, and three
+1. The new version gets three attempts on each of seven behaviour cases (all
+   but `plan-file`, which the eval sandbox cannot run) and on every routing case, the six live loop scenarios once, and three
    benchmark runs. Same Claude Code version as the baseline (2.1.358), same
    `--model opus`, the same grader files on both sides.
 2. Every failed or split verdict of an `llm` grader is read by hand, on both
