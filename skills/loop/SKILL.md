@@ -621,7 +621,7 @@ short:
       that stays open. CronCreate enqueues into that session and inherits
       its working directory and settings; it cannot start a new process.
       Jobs are session-only (CronCreate has no durable mode), and recurring
-      jobs expire after 7 days, so re-arm them.
+      jobs expire after 30 days, so re-arm them.
     - (b) OS cron or launchd running
       `cd <P> && CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=3600000 claude -p 'Run /tech-lead:loop <P>'`.
   - Cloud routines are not supported: they cannot see the local tree.

@@ -113,13 +113,16 @@ export function loadWorkflowSource(src, file = '<workflow>') {
     { filename: file, lineOffset: -1 })
   const hosts = HOST_APIS.map(hostStub)
 
-  async function run(args, responder = () => null) {
+  async function run(args, responder = () => null, { throwNow = false } = {}) {
     const calls = [], logs = [], phases = []
-    const agent = async (prompt, opts = {}) => {
+    const call = (prompt, opts = {}) => {
       if (opts.schema !== undefined) checkSchema(opts.schema)
       calls.push({ prompt, opts })
       return responder(prompt, opts, calls.length - 1)
     }
+    // Live, a failing agent() rejects. `throwNow` makes it throw before it returns a promise, to
+    // test that a script's error handling covers the call itself too.
+    const agent = throwNow ? call : async (...a) => call(...a)
     const parallel = thunks => Promise.all(thunks.map(t => Promise.resolve().then(t).catch(() => null)))
     const pipeline = (items, ...stages) => Promise.all(items.map(async (item, i) => {
       try {

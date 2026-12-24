@@ -1,6 +1,6 @@
 # Re-checking the model facts
 
-A read-only task for one agent with web access. Sonnet 5.5 is enough: the
+A read-only task for one agent with web access. Sonnet is enough: the
 work is reading pages and comparing sentences.
 
 ```
@@ -34,6 +34,10 @@ A table: id | verdict | quote | what to change in the plugin (file and the
 sentence), or "nothing". Then a list of new releases found. Then one line:
 how many confirmed, changed, gone, unreachable.
 ```
+
+On the day a new Claude model ships, run the full re-check at once, whatever
+`facts-check.mjs stale` says: `stale --days 0` lists every row that was not
+checked today.
 
 After the report:
 

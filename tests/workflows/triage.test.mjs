@@ -33,6 +33,15 @@ test('no verdict fails open as no-verdict', async () => {
   assert.equal(r.agreement, 'no-verdict'); assert.equal(r.checker, null)
 })
 
+test('an agent that fails with an error is no-verdict too, and the run does not fail', async () => {
+  for (const throwNow of [false, true]) {
+    const { result, logs } = await T.run({ item: { title: 't', notes: 'n' }, orchestratorClass: 'hard' }, () => { throw new Error('usage limit') }, { throwNow })
+    assert.equal(result.agreement, 'no-verdict'); assert.equal(result.checker, null)
+    assert.equal(result.error, 'usage limit')
+    assert.ok(logs.includes('triage failed: usage limit'), logs.join('\n'))
+  }
+})
+
 test('rejects bad args', async () => {
   await assert.rejects(T.run({ item: {}, orchestratorClass: 'hard' }))
   await assert.rejects(T.run({ item: { title: 'x' }, orchestratorClass: 'trivial' }))
