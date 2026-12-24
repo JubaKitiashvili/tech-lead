@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-24-doctor-design.md`. This plan covers its build order steps 0 and 1. Stages 2 to 4 get their own plans.
 
-**Where the facts come from:** lab runs on 2026-12-24 on fixtures and on real repositories, then a Codex review of the first draft and a second set of trials. The prototypes are on the owner's Mac in `~/.claude/kits/tech-lead-doctor-lab/` (`round2/` for Tasks 8 and 9); they are throwaway code, useful to read, not to copy unseen. If they are gone, this plan is enough.
+**Where the facts come from:** lab runs on 2026-12-24 on fixtures and on real repositories, then a Codex review of the first draft and a second set of trials. The prototypes are on the owner's Mac in `~/.claude/kits/tech-lead-doctor-lab/` (`round3/` for Tasks 8 and 9); they are throwaway code, useful to read, not to copy unseen. If they are gone, this plan is enough.
 
 ## Where the plan differs from the spec
 
@@ -21,9 +21,9 @@
 | A secret's keyed hash is part of the finding id | The id is check, path and rule. The hashes are the finding's evidence | Hits are grouped by file and rule. An accepted group returns when a new value appears in it, and stays quiet when a line moves |
 | A secret in a public repository is urgent | Only a value of a certain kind (a known token format, a private key) is urgent. A value that only looks like a secret is at most important | Keeps the "1 in 10" limit for urgent items |
 | The session checks a secret from a masked excerpt | From facts about it: kind, variable name, length, place. No text of the line | An excerpt can show a second secret that no rule knows |
-| `gitleaks` scans files and history | We read the files and every old version ourselves and pass the text to `gitleaks` | Planted test: `gitleaks git` found 1 of 7 keys (not in merges, stashes, changed file types, or behind `-diff`), and 0 with `color.ui=always`, each time without an error. Our reader found 7 of 7. Nine real repositories: the same hits plus three more, the largest in 15 s |
-| The scan counts what the project hides | Counts comments and `.gitleaksignore`; a project's own `.gitleaks.toml` is named, not counted | Loading that file lets the project choose what we open |
-| Vulnerable packages through `npm`, `pnpm`, `uv` | We read the lockfile and ask the public OSV database | The tools can run project code or be sent to another server by it. On a sample of 697 packages OSV gave all 138 advisories of `npm audit` and one more, in 9 s instead of 49 s |
+| `gitleaks` scans files and history | We read the files and every old version ourselves and pass the text to `gitleaks` | Planted test: `gitleaks git` found 1 of 7 keys (not in merges, stashes, changed file types, or behind `-diff`), and 0 with `color.ui=always`, each time without an error. Our reader found 7 of 7 in nine hostile settings. On 41 real repositories every reported line was right; the largest took 8 s |
+| The scan counts what the project hides | It counts lines with an allow comment, and names `.gitleaksignore` and `.gitleaks.toml` when they exist | An exact count for the two files would mean loading them, and the project could then choose what we open |
+| Vulnerable packages through `npm`, `pnpm`, `uv` | We read the lockfile and ask the services that these tools ask: npm's advisory address, and OSV for Python | The tools can run project code or be sent to another server by it, and `uv audit` sends private names. On a sample the answer was the same 138 advisories as `npm audit`, in 0.4 s |
 | One state file per repository | One folder per repository, one small file per check and per judgement | Two sessions can then write at once without a lock |
 | Step 0 tries the channels until one works | Step 0 tries the mod only; the status bar item is tried in stage 2 if the mod fails | Stage 1 does not depend on it |
 | All hand-offs in the table "Who does what" are in stage 1 | Only those for security, review and fixes. Instruction files, model ids, evals, permission prompts and `/doctor` hints come with the checks that find them, in stage 3 | Without the check there is nothing to hand over |
@@ -47,7 +47,7 @@
 - No name, path or person from the owner's other projects in code, tests, docs or commit messages. Fake secrets in tests are built by joining parts, so that no scanner flags this repository.
 - Commit messages end with `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`. Push, PR and merge only on the owner's word.
 
-**Known limits, stated in the README, not bugs to fix here:** two versions of a file that differ only in white space or in the executable bit count as the same work; deletions alone are never reported; a text over 512 KB is not searched for secrets, and the report says how many there were; git itself refreshes the date (not the content) of a split index's `sharedindex` file when anything reads the repository.
+**Known limits, stated in the README, not bugs to fix here:** two versions of a file that differ only in white space or in the executable bit count as the same work; deletions alone are never reported; a private key in a test, fixture, example or docs folder is counted in one line, as the design asks for test data, and not shown as an item; a text over 512 KB, a UTF-16 text, a commit message and a version that no branch, tag, stash or reflog holds are not searched for secrets, and the report gives the number of the first two; git itself refreshes the date (not the content) of a split index's `sharedindex` file when anything reads the repository.
 
 ## Review Focus
 
@@ -72,7 +72,7 @@ scripts/lib/doctor/state.mjs           saved results and judgements
 scripts/lib/doctor/run.mjs             check runner, report
 scripts/lib/doctor/gitleaks.mjs        gitleaks config, feeding and reading of hits
 scripts/lib/doctor/lockfiles.mjs       readers for npm, pnpm and uv lockfiles
-scripts/lib/doctor/osv.mjs             OSV client
+scripts/lib/doctor/advisories.mjs      npm and OSV clients, version ranges
 scripts/lib/doctor/checks/index.mjs    the list of checks
 scripts/lib/doctor/checks/*.mjs        one file per check family (Tasks 5 to 10)
 skills/doctor/SKILL.md                 the skill
@@ -108,25 +108,26 @@ Accept the folder trust question. Expected: a line with `PROBE A`. Type `/exit`.
 **Interfaces:**
 - Produces:
   - `childEnv(env, roots) -> object`: an allowlist, not a scrub: `PATH` (cleaned), `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_*`, `TMPDIR`, `XDG_CONFIG_HOME`, proxy variables, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`. So no inherited `GIT_*`, `GITLEAKS_*` or token reaches a child; a caller adds what one tool needs.
-  - `cleanPath(PATH, roots) -> string`: drops empty and relative entries, entries whose real path is inside a root, and any `node_modules/.bin`. `roots` are the scanned folder and each of its parents that holds a `.git`, found by looking at the file system before git is first run, then every worktree.
-  - `tool(cmd, args, {input?, env?, cwd?, timeoutMs, onStdout?}) -> Promise<{code, signal, stdout, stderr, missing, timedOut}>`: asynchronous `spawn` in its own process group; default `cwd` is `/`; `input` may be an async iterable; output in memory up to 64 MB, never logged; on timeout the group is killed.
+  - `cleanPath(PATH, roots) -> string`: drops empty and relative entries, entries whose real path is inside a root, and any `node_modules/.bin`. `roots` are the scanned folder, each of its parents that holds a `.git`, and the main checkout that a `.git` file names, all found by looking at the file system before git is first run, then every worktree.
+  - `tool(cmd, args, {input?, env?, cwd?, timeoutMs, roots}) -> Promise<{code, signal, stdout, stderr, missing, timedOut}>`: finds `cmd` itself in the cleaned `PATH` and refuses a file whose real path is inside a root (a link in a good folder can point into the project), which counts as `missing`; asynchronous `spawn` of that file in its own process group; default `cwd` is `/`; `input` may be an async iterable; output in memory up to 64 MB, never logged; on timeout the group is killed.
   - `readInside(root, rel, {max = 1 MB}) -> {ok: true, text, mtimeMs} | {ok: false, why: 'missing' | 'link' | 'special' | 'too-big' | 'binary' | 'outside'}`: `lstat` on every component, open with `O_NOFOLLOW | O_NONBLOCK`, then `fstat` must say regular file. It never follows a link and never blocks on a pipe.
   - `readGit(cwd, args, {input?, buffer?, env?, timeoutMs = 10000}) -> Promise<string | Buffer>`; throws with `code` `TIMEOUT`, `UNSAFE_CONFIG`, or the exit status.
   - `readBlobs(cwd, oids, onBlob) -> Promise<void>`: one `cat-file --batch` process, `onBlob(oid, Buffer)` in the given order, waiting for a returned promise.
-  - `openRepo(dir, {env}) -> Promise<Repo>`, `Repo = {top, common, head, branch, shallow, partial, git(args, opts?), gitIn(cwd, args, opts?), worktrees: [{path, id, head, branch, detached, locked, prunable, main}], remotes: [{name, url, offsite}]}`. `head` is null without commits, `branch` null when detached. Throws `NOT_A_REPO`, `NOT_OWNED`, `TIMEOUT`, `UNSAFE_CONFIG`.
+  - `openRepo(dir, {env, deadline}) -> Promise<Repo>`, `Repo = {top, common, head, branch, shallow, partial, git(args, opts?), gitIn(cwd, args, opts?), worktrees: [{path, id, head, branch, detached, locked, prunable, main}], remotes: [{name, url, offsite, refs}]}`; `refs` is the pattern of its tracking refs, or null when they cannot be trusted. Every read gets the time left until `deadline`, at most 10 s. `head` is null without commits, `branch` null when detached. Throws `NOT_A_REPO`, `NOT_OWNED`, `TIMEOUT`, `UNSAFE_CONFIG`. After it the git file itself is checked against all worktrees.
   - Fixture, which imports `../helpers.mjs` (a repository test requires it): `makeRepo(t, {files?, commit?, remote?}) -> {dir, git(...args), write(path, text), commit(msg, {date?})}`, `fakeHome(t) -> {home, state, env}`, `treeHash(dir) -> string` (content, mtime, inode and mode of every file, `.git` included; for `.git/sharedindex.*` without the mtime).
 
 Every git call gets the variables `GIT_OPTIONAL_LOCKS=0`, `GIT_NO_LAZY_FETCH=1`, `GIT_ALLOW_PROTOCOL=none`, `GIT_PAGER=cat`, `GIT_TERMINAL_PROMPT=0`, `GIT_NO_REPLACE_OBJECTS=1`, `GIT_TRACE2=0`, `GIT_TRACE2_PERF=0`, `GIT_TRACE2_EVENT=0`, and this config through `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n`, which beats every config file: `core.hooksPath=/dev/null`, `core.fsmonitor=false`, `core.untrackedCache=false`, `core.pager=cat`, `core.quotePath=true`, `color.ui=never`, `log.showSignature=false`, `log.showRoot=true`, `submodule.recurse=false`, `protocol.allow=never`, `diff.external=`, `credential.helper=`.
 
 Filter drivers are read and switched off per working folder, because a linked worktree can have its own: `config -z --name-only --get-regexp '^filter[.]'` in that folder (exit 1 means none); for each driver name, the empty name included, `clean`, `smudge` and `process` become empty and `required` false. A name that is not valid UTF-8 throws `UNSAFE_CONFIG`.
 
-`openRepo` runs `git --exec-path` once and puts that folder first in `PATH` (on macOS this halves the time of each call). Worktrees come from `worktree list --porcelain -z`; `id` is 8 hex of the SHA-256 of the real path. A remote's URL is the one after `insteadOf` (`remote -v`). It is `offsite` when it has a scheme other than `file`, or the form `host:path` with the colon before the first slash and a host longer than one letter; everything else, `backup.git` included, is a place on this Mac. Exit 128 with "dubious ownership" is `NOT_OWNED`; never set `safe.directory`.
+`openRepo` runs `git --exec-path` once and puts that folder first in `PATH` (on macOS this halves the time of each call). Worktrees come from `worktree list --porcelain -z`; `id` is 8 hex of the SHA-256 of the real path. A remote's URL is its fetch URL after `insteadOf` (`remote get-url`), because tracking refs follow fetches. `refs` is `refs/remotes/<name>/` only when its single fetch rule is the usual `+refs/heads/*:refs/remotes/<name>/*`. A URL is `offsite` when it has a scheme other than `file`, or the form `host:path` with the colon before the first slash and a host longer than one letter; everything else, `backup.git` included, is a place on this Mac. Exit 128 with "dubious ownership" is `NOT_OWNED`; never set `safe.directory`.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```js
 test('a tool planted in the project is not run', async t => {
-  // <repo>/node_modules/.bin/git and <repo>/bin/gh create `ran`; PATH starts with both, with '' and with '.'
+  // <repo>/node_modules/.bin/git and <repo>/bin/gh create `ran`; PATH starts with both, with '' and with '.';
+  // a good folder on PATH holds a link `gh` that points into the repository; the same from a linked worktree
 })
 test('childEnv drops GIT_DIR, GIT_CONFIG_COUNT, GITLEAKS_CONFIG, GH_TOKEN and an unknown variable', ...)
 test('readInside refuses', async t => {
@@ -222,34 +223,34 @@ test('review focus 3: names become one clean line', () => {
 **Interfaces:**
 - Consumes: `cleanText` (Task 2); `tempFile`, `commitExclusive`, `readJson`, `storageDir` (`scripts/lib/atomic.mjs`); `canonicalJson`, `sha256Hex` (`scripts/lib/canonical.mjs`); `Repo` (Task 1).
 - Produces:
-  - `finding({check, group, rule, path, target, evidence, count, text, next, line?, seen?, scope?, family?, secret?, cls?}) -> Finding`. `group`: `'security' | 'work'`. `target`: what the check looked at: a worktree id, a lockfile, a GitHub endpoint, or `'repo'`. `evidence`: strings, hashes for secrets. `seen`: the facts a reviewer needs, required when `cls` can be urgent (secrets: `facts(hit)` plus `where` and the number of old versions; others: named in their task). `scope`: `'repo'` (default) or `'machine'`. `family`: `'secret'`, `'package'` or none. `secret`: `{certainty, exposure: 'here' | 'unknown' | 'private' | 'public', shipped, rule: boolean, test}`. `cls`: `'urgent' | 'important' | 'convenient'`, given by the check except for secrets. `next`: `{kind: 'owner' | 'edit' | 'quick' | 'tech-lead' | 'skill' | 'print', text, skill?, command?}`. Adds `id`. Throws when `text` or `next` is missing: an item with no action is not a finding.
-  - `classify(f) -> cls | 'collapsed'`; `rev(f) -> 8 hex` of `sha256Hex(canonicalJson([sorted evidence, cls]))`
-  - `joinRepeats(findings) -> Finding[]`. Secrets: the same value in several findings gives each of them the strongest `exposure`, `shipped` and `certainty` seen for it; then of two findings with the same path and the same evidence the one of the earlier check in `CHECKS` stays. Packages: one advisory, package and lockfile folder reported by both OSV and GitHub is one. A value or an advisory in another file or lockfile is never dropped. The result does not depend on the order of the input
+  - `finding({check, group, rule, path, target, evidence, count, text, fix, line?, seen?, scope?, family?, values?, saved?, test?, cls?, clsPublic?}) -> Finding`. `group`: `'security' | 'work'`. `target`: `{wt, name}`, what the check looked at; `wt` is the worktree id for everything read from one checkout (its files, its lockfiles), null for what belongs to the whole repository (history, remotes, branches, GitHub, and `uncommitted`, where `name` is the worktree). `evidence`: hashes (`ctx.hash`), never raw paths or names. `seen`: the facts a reviewer needs, required when the class can be urgent (secrets: `facts(hit)`, `where` and the number of old versions; others: named in their task). `scope`: `'repo'` (default) or `'machine'`. `family`: `'secret'`, `'package'` or none. For secrets `values: [{hash, certainty, on: [remote], unsure, shipped}]`, one per value; `on` names the remotes that hold it (`owner/repo`, or a hash for another host), `unsure` is true when a remote could not be asked; `list` turns the two into `exposure`: `'here' | 'unknown' | 'private' | 'public'`; `saved` for a permission rule. For the rest `cls`: `'urgent' | 'important' | 'convenient'`, and `clsPublic` when a public repository changes it. `fix`: a key of the table in Task 10; it throws on an unknown one: an item with no action is not a finding. Adds `id`.
+  - `classify(f, visibility) -> cls | 'collapsed'`: for a secret the most severe class among its values, each judged alone, so that a certain local key and a doubtful public one do not add up; `rev(f) -> 8 hex` of `sha256Hex(canonicalJson([sorted evidence, sorted values, cls]))`
+  - `joinRepeats(findings) -> Finding[]`. Secrets: the same value in several findings gets in each of them the strongest `exposure`, `shipped` and `certainty` seen for it; then of two findings with the same path and the same values the one of the earlier check in `CHECKS` stays. Packages: a GitHub alert goes when a lockfile finding in the same folder has the same advisory and package. A value or an advisory in another file or lockfile is never dropped. The result does not depend on the order of the input
   - `rank(findings) -> Finding[]`: class, then `certain` before `look`, then security before work, then id
-  - `openState(repo, {env, now}) -> Store`: `key` (Buffer for `secretHash`), `info`, `saveInfo(patch)`, `saveTarget(check, target, findings)`, `keepOnly(check, targets)`, `list(checks?) -> Finding[]` with `cls`, `rev` and a status each, `judge([{id, rev, as, reason}]) -> [{id, status, cls}]`
+  - `openState(repo, {env, now, wt}) -> Store`: `key` (Buffer for `secretHash`), `saveTarget(check, target, findings)`, `prune(check, targets)`, `visibility(slug, value?)`, `firstTime(what) -> boolean`, `list({checks?, tried?, done?}) -> Finding[]` with `cls`, `rev`, `status` and `stale` each, `judge([{id, rev, as, reason}]) -> [{id, status, cls}]`
 
-Id: prefix plus the first 8 hex of `sha256Hex(canonicalJson([check, path, rule]))`. Fixed vector for the test: compute it once with these two functions and write it in.
+Id: prefix plus the first 8 hex of `sha256Hex(canonicalJson([check, path, rule]))`; the path of an `uncommitted` finding is its worktree. The same file in two worktrees has one id on purpose: a key dismissed once is not asked about again in every new worktree, while another key there has another `rev` and opens. Fixed vector for the test: compute it once with these two functions and write it in.
 
-**Files of the state, no lock.** Below `doctor/`: `key` (32 random bytes, created exclusively; when another process won, its key is read), `machine/` and one folder per repository, named by the first 16 hex of the SHA-256 of the real path of the git common folder. In each: `info.json` `{v: 1, common, dev, ino, birthtimeMs, visibility: {<owner/repo>: {value, at}}, shown: []}`, `checks/<check>.<8 hex of target>.json` `{at, target, findings, fixed}`, `judged/<id>.<rev>.json` `{id, evidence, cls, as, reason, at}`. Every write is a whole new file and a rename (`tempFile`, write, `fsync`, rename; this keeps 0600 under any umask). Two sessions never change the same bytes: the last scan of a target wins, a judgement is its own file.
+**Files of the state, no lock.** Below `doctor/`: `key` (32 random bytes, created exclusively; when another process won, its key is read), `machine/` and one folder per repository, named by the first 16 hex of the SHA-256 of the real path of the git common folder. In each: `info.json` `{v: 1, common, dev, ino, birthtimeMs}`, written once; `visibility/<hash of owner/repo>.json` `{value, at}`; `shown/<hash>`, empty, created exclusively; `checks/<check>.<hash of target>.json` `{started, target, findings, fixed}`; `judged/<id>.<rev>.json` `{id, evidence, values, cls, as, reason, at}`. `common` is null when `maskText` would change it. Every write is a whole new file and a rename (`tempFile`, write, `fsync`, rename; this keeps 0600 under any umask), so no writer reads a file in order to change it. A result is not written over one whose scan `started` later. If two scans still cross in the moment between that look and the rename, the next scan of the target puts it right; a judgement cannot be lost that way.
 
-- Findings are saved as the check gave them. `list` reads all of them, runs `joinRepeats` and `classify`, and only then keeps the asked checks, so that `scan` and `judge` see the same class and the same `rev`.
-- A target that was checked: its file is replaced, and ids that are gone add to `fixed`. A target that could not be checked: its file stays and its findings are listed as `stale`. `keepOnly` removes the files of targets that no longer exist (a deleted worktree or lockfile).
-- A finding is quiet when some judgement of its id covers it: `dismissed`, every present evidence is in the judged list, and the class now is not more severe than the judged one. The newest matching judgement wins. So a moved line or a removed value stays quiet; a new value, or a key that has since been pushed, comes back.
+- Findings are saved as the check gave them. `list` reads the targets of this worktree and of the whole repository, waits for nothing, runs `joinRepeats` and `classify` with the visibility known by then, adds `next`, and only then keeps the asked checks. `scan` calls it after all checks have ended, `judge` before it writes, so both see the same class and the same `rev`.
+- A target that was checked: its file is replaced, and ids that are gone add to `fixed`. A target that could not be checked: its file stays. `stale` is true for a finding whose check was tried in this scan and whose target was not finished. `prune` removes the files of targets that no longer exist; it is called only when the check could list all of them.
+- Which judgement counts: of those with the finding's id, the newest that covers it. It covers when every present evidence is in the judged list, no value is more exposed, more certain or newly shipped, and the class before judging is not more severe. `dismissed` hides the finding, `important` and `convenient` set its class, `confirmed` leaves it. So a moved line or a removed value stays quiet; a new value, or a key that has since been pushed, comes back.
 - `judge` takes only an id and `rev` that are in the saved findings now: else refused, `unknown-id` or `changed`, and nothing of that call is written. `as`: `'confirmed' | 'dismissed' | 'important' | 'convenient'`. `reason` is one of `verified`, `test-data`, `placeholder`, `public-by-design`, `revoked`, `not-used`, `accepted-risk`, `wrong-match`; free text is refused, because it could carry a value.
 - A folder whose stored `dev`, `ino` and `birthtimeMs` do not match the repository now at that path belongs to another repository: it is renamed to `<name>.old-<date>` and a new one starts. A repository without a folder takes over one whose `common` no longer exists and whose three numbers match (it was moved).
-- The root must be absolute, and its real path must lie outside every worktree and the git folder: else refused, `bad-state-root`. A link anywhere below it is refused (`storageDir` checks the parts below its root; check the root itself here).
+- The root must be absolute, and its real path must lie outside every worktree and the git folder: else refused, `bad-state-root`. A link anywhere below it is refused (`storageDir` checks the parts below its root; check the root itself here). An existing `doctor/` or `key` that belongs to another user, or that group or others can open, is refused too, with the `chmod` that puts it right.
 - A file that does not parse is left as it is: error `corrupt-state` with its path.
 
 Class of a secret, first row that matches:
 
 | Fact | Class |
 |---|---|
-| `test` and not a provider's token | collapsed into one line |
+| `test`, and `look` or a private key | collapsed into one line |
 | `shipped` or exposure `public`, and `certain`, and not `test` | urgent |
 | `shipped` or `public` otherwise; exposure `private` or `unknown`; a saved permission rule | important |
 | `here` | convenient; the text says "no copy found outside this Mac, as far as this clone knows" |
 
-Exposure looks at every remote that is not on this Mac: a value on any public one is `public`; on one whose visibility was never seen, `unknown`. In a shallow clone, or when no usable remote refs exist but a remote does, a value that is not found on a remote is `unknown`, not `here`.
+Exposure looks at every remote that is not on this Mac: a value on any public one is `public`; on one whose visibility was never seen, `unknown`. In a shallow clone, or when some offsite remote has no usable `refs`, a value that is not found on a remote is `unknown`, not `here`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -258,23 +259,27 @@ test('class table', () => { for (const [secret, want] of CLASS_ROWS) assert.equa
 test('id vector', ...)
 test('files are 0600 and folders 0700 under umask 000', ...)
 test('review focus 1: a target that did not finish closes nothing, its neighbour does', () => {
-  s.saveTarget('packages', 'a.lock', [fa]); s.saveTarget('packages', 'b.lock', [fb])
-  s.saveTarget('packages', 'a.lock', [])                       // b.lock timed out: not saved
-  assert.deepEqual(s.list().map(f => f.id), [fb.id])
+  s.saveTarget('packages', A, [fa]); s.saveTarget('packages', B, [fb])
+  s.saveTarget('packages', A, [])                       // B timed out: not saved
+  assert.deepEqual(s.list({ tried: ['packages'], done: [A] }).map(f => [f.id, f.stale]), [[fb.id, true]])
 })
 test('one worktree\'s clean scan does not close another worktree\'s finding; a removed worktree does', ...)
 test('review focus 5: what brings a dismissed item back', () => {
   s.judge([{ id: a.id, rev: rev(a), as: 'dismissed', reason: 'test-data' }])
   assert.equal(quiet({ ...a, line: 90 }), true); assert.equal(quiet({ ...a, evidence: ['h1'] }), true)
   assert.equal(quiet({ ...a, evidence: ['h1', 'h2', 'h3'] }), false)
-  assert.equal(quiet({ ...a, secret: { ...a.secret, exposure: 'public' } }), false)
+  for (const more of [{ exposure: 'public' }, { shipped: true }, { certainty: 'certain' }]) assert.equal(quiet(with1(a, more)), false)
 })
 test('review focus 4: 8 processes judge 8 findings while 2 scan: all 8 judgements are there, every file parses', ...)
 test('review focus 4: a judgement for a value that was replaced meanwhile is refused as changed', ...)
+test('dismissed, then confirmed: the newer one counts; important lowers an urgent item until its value is pushed', ...)
+test('a certain key here and a doubtful one in public: important, not urgent', ...)
+test('a slow scan that started earlier does not replace a newer result', ...)
+test('a dismissed key in one worktree is quiet in the other; another key in the same file there opens', ...)
 test('8 processes start on an empty state folder: one key', ...)
 test('a reason outside the list is refused and not echoed', ...)
 test('another repository at the same path starts fresh; a moved one keeps its judgements', ...)
-test('a relative root, a root inside the project and a root that links into it are refused', ...)
+test('a relative root, a root inside the project and a root that links into it are refused; so are a key others can read and a folder others can write', ...)
 ```
 
 - [ ] **Step 2:** Run `node --test tests/doctor/state.test.mjs`. Expected: FAIL.
@@ -286,14 +291,14 @@ test('a relative root, a root inside the project and a root that links into it a
 
 ### Task 4: Runner, report and CLI
 
-**Files:** Create `scripts/lib/doctor/run.mjs`, `scripts/lib/doctor/checks/index.mjs`, `scripts/doctor.mjs`; Test `tests/doctor/cli.test.mjs`
+**Files:** Create `scripts/lib/doctor/run.mjs`, `scripts/lib/doctor/checks/index.mjs`, `scripts/doctor.mjs`, `tests/doctor/fake-fetch.mjs`; Test `tests/doctor/cli.test.mjs`
 
 **Interfaces:**
 - Consumes: Tasks 1 to 3.
 - Produces:
   - `Check = {id, group, when: 'quick' | 'full', runsProjectCode: false, needsNetwork: boolean, needsDatabase: false, timeoutMs, applies(ctx) -> boolean, run(ctx) -> Promise<CheckResult>}`
-  - `CheckResult = {done: [{target, findings}], keep: [target], collapsed?: [{text, count}], notChecked?: [{reason, kind: 'needs-you' | 'not-available', text, fix?}], offers?: Offer[], facts?: object}`. `done`: targets checked to the end. `keep`: targets that exist and were not checked, now or by this checkout. `Offer = {skill, args, mode: 'start' | 'ask' | 'print', text, command?}`
-  - `ctx = {repo, env, home, configDir, now, left() -> ms, hash(value), tool, fetch, files() -> {tracked, untracked}, texts(path) -> [{where: 'file' | 'staged', text}], exposure(oid) -> 'here' | 'unknown' | 'private' | 'public', facts}`. `files()` is `ls-files -s -z` and `ls-files --others --exclude-standard -z`, read once. `texts` gives the working copy and, when it differs, the staged version, so a key that was staged and then blanked in the folder is still seen
+  - `CheckResult = {done: [{target, findings}], partial?: [{target, findings}], targets: [target] | null, collapsed?: [{text, count}], notChecked?: [{reason, kind: 'needs-you' | 'not-available', text, fix?}], offers?: Offer[], facts?: object}`. `done`: targets checked to the end, saved. `partial`: found before time ran out; shown in this report, not saved, closing nothing. `targets`: all that exist now, for `prune`; null when they could not all be listed. `Offer = {skill, args, mode: 'start' | 'ask' | 'print', text, command?}`
+  - `ctx = {repo, env, home, configDir, now, left() -> ms, hash(value), tool, fetch, files() -> Promise<{tracked: [{path, oid, mode}], untracked: [path]}>, texts(path) -> Promise<{texts: [{where: 'file' | 'staged', oid?, text}], refused?: why}>, onRemotes(oid) -> Promise<{on, unsure}>, facts}`. `files()` is `ls-files -s -z` and `ls-files --others --exclude-standard -z`, read once. `texts` gives the working copy and, when it differs, the staged version, so a key that was staged and then blanked in the folder is still seen; `refused` is the `why` of `readInside`
   - `runChecks(ctx, checks) -> {findings, collapsed, notChecked, offers, checksRun, facts}`
   - `CHECKS: Check[]` in `checks/index.mjs` (Tasks 5 to 10 add to it). `runChecks` takes the list as an argument, so tests pass fake checks; the CLI knows no way to add one
 
@@ -303,7 +308,7 @@ CLI: `doctor.mjs scan [security|work]... [--dir <path>] [--quick] [--offline] [-
 
 All checks of a scan run at the same time, at most four git processes at once. The scan ends at 9 s (`--quick`) or 55 s; what is not ready then is `needs-you` with its id and the word `timeout`. A check that throws is the same with an error code; the message text of the error is not printed.
 
-- [ ] **Step 1: Write the failing tests** (the runner with fake checks, the CLI with `spawnSync` and `fakeHome`; `judge` on a state written by `saveTarget`)
+- [ ] **Step 1: Write the failing tests** (the runner with fake checks, the CLI with `spawnSync` and `fakeHome`, and `node --import tests/doctor/fake-fetch.mjs`, a preload that replaces `globalThis.fetch` by recorded answers and fails on any other address; `judge` on a state written by `saveTarget`)
 
 ```js
 test('one JSON line, exit 0 with findings, 2 on bad usage and bad TECH_LEAD_NOW, 3 on a plain folder', ...)
@@ -311,6 +316,8 @@ test('a throwing check and one that never ends are needs-you, the others report,
 test('twelve urgent and three convenient: twelve items, more counts three; --all prints fifteen', ...)
 test('not-available is printed on the first scan only, needs-you on both', ...)
 test('judge: known id, unknown id, wrong rev, broken JSON', ...)
+test('a public repository learned from GitHub in the same scan raises a workflow finding, whichever check ends first', ...)
+test('partial findings are in the report and not in the state', ...)
 test('joinRepeats: a key in an ignored settings file and in an old public commit is urgent in both orders of the checks', ...)
 test('joinRepeats: one advisory in two lockfiles stays two items; the same one from OSV and GitHub is one', ...)
 test('texts: a staged key behind a blanked working copy', ...)
@@ -332,7 +339,7 @@ test('a check whose runsProjectCode is not false is refused by the registry', ..
 
 **Files:** Create `scripts/lib/doctor/checks/work.mjs`; Modify `checks/index.mjs`; Test `tests/doctor/work.test.mjs`
 
-**Interfaces:** Consumes `Repo`, `finding`, `keyOf` (`scripts/lib/loop-paths.mjs`), `validatePlan` and `RUN_ID_RE` (`scripts/lib/plan-graph.mjs`), `cwdSweep` (`scripts/lib/loop-proc.mjs`). Produces checks `no-remote`, `unpushed`, `uncommitted`, `stashes`, `worktrees`, `unfinished-plan`, all `when: 'quick'`. Below, "the remotes" are only those outside this Mac: `--remotes=<name>` for each `offsite` one, never a bare `--remotes`.
+**Interfaces:** Consumes `Repo`, `finding`, `keyOf` (`scripts/lib/loop-paths.mjs`), `validatePlan` and `RUN_ID_RE` (`scripts/lib/plan-graph.mjs`). Produces checks `no-remote`, `unpushed`, `uncommitted`, `stashes`, `worktrees`, `unfinished-plan`, all `when: 'quick'`. Below, "the remotes" are the offsite ones with usable `refs`: `--remotes=<name>` for each, never a bare `--remotes`. When an offsite remote has none, `unpushed` and `stashes` are `needs-you`: "cannot tell what is on <name>".
 
 | Check | Rule | Class |
 |---|---|---|
@@ -340,7 +347,7 @@ test('a check whose runsProjectCode is not false is refused by the registry', ..
 | `unpushed` | Tips whose oldest unpushed commit is 7 days or older, after the "already there" test below. One line per repository, with "as of the last fetch N days ago" from the mtime of `FETCH_HEAD`; without that file, or with several remotes: "age of the last fetch not known" | important if the newest unpushed commit is under 90 days old, the upstream is not gone and more than 25% of the files are missing from the remotes; else convenient |
 | `uncommitted` | Per worktree, which is the target: tracked, not deleted files changed 7 days ago or more (file mtime). Only untracked files left: convenient, one line | important if the newest change is under 90 days old, else convenient |
 | `stashes` | Every entry (`rev-list --walk-reflogs refs/stash`), 7 days or older, with at least one file version that is in no branch or remote. The versions of an entry are those of its commit, of its second parent (staged) and of its third (untracked) that differ from the first parent. One line | convenient |
-| `worktrees` | Linked worktrees only. Dead records: one line. Leftover: clean, no open unpushed tip, HEAD and its log untouched for 14 days. One line that names each, with "locked" or "in use" beside those that are (`cwdSweep` on its folder; when that answers `unknown`: "not known whether in use"). The next step covers only unlabelled ones; when all carry a label there is no finding. Never reported: below Orca's workspace folder (`~/orca/workspaces` unless Orca's settings name another) or below `/.claude/worktrees/` | convenient |
+| `worktrees` | Linked worktrees only, never the one being scanned. Dead records: one line. Leftover: clean, no open unpushed tip, HEAD and its log untouched for 14 days. One line that names each, with "locked" or "in use" beside those that are (a process whose working folder is in it: `lsof -a -u <uid> -d cwd -Fpn` through `tool`, 2 s; if that fails: "not known whether in use"). The next step covers only unlabelled ones; when all carry a label there is no finding. Never reported: below Orca's workspace folder (`~/orca/workspaces` unless Orca's settings name another) or below `/.claude/worktrees/` | convenient |
 | `unfinished-plan` | A tech-lead plan that is not finished, `updated_at` 7 days or older | convenient |
 
 Commands and algorithm, fixed because the obvious ones are slow or wrong:
@@ -386,7 +393,7 @@ test('a plan in a store of another project is not reported', ...)
 | `permission-rules` | Every `.claude/settings.json` and `settings.local.json` in the checkout, tracked, untracked and ignored, and `<configDir>/settings.json` as scope `machine` | Every string in the file, one by one, through `scanString`: the permission rules, but also hook commands, `statusLine` and `env` (as `NAME=value`). The strings of one list also go through `joinedKeys`. The finding gives file and rule numbers. Next: delete the rule; revoke the key if it is live |
 | `mcp-config` | Every `.mcp.json` outside `node_modules`, tracked, untracked or ignored; `mcpServers` in the user's `.claude.json` (scope `machine`); this project's entry there | `literal`: a real value in `env`, `headers`, `args`, `url` (query, password, long path segment). A `${VAR}` is not one. `unpinned`: `npx`, `bunx`, `pnpm dlx`, `uvx` with no exact version or commit; convenient, one line per file |
 | `tracked-secrets` | Tracked `.env*`, `*.env`, `.envrc`, `.dev.vars`, and key files (`id_*`, `.pem`, `.key`, `.p8`, `.p12`, `.pfx`, `.jks`, `.keystore`, `.ppk`) | By content: an env line is certain when its value has a certain format, in a sample file too, and `look` when only its name says so (8 characters or more). Keys through `pemKind`; `.p12`, `.pfx`, `.jks`, `.keystore` by name, `look`. Certificates, public keys and `debug.keystore` are not findings. `look` values and private keys in sample files and test folders: collapsed; a provider's token there stays an item |
-| `public-names` | Names with `EXPO_PUBLIC_`, `NEXT_PUBLIC_`, `NUXT_PUBLIC_`, `VITE_`, `REACT_APP_`, `GATSBY_`, `PUBLIC_` in tracked code (`git grep -zoIwE`, which keeps the paths), and local env files next to a `package.json` | `hard`: SECRET, PRIVATE_KEY, SERVICE_ROLE, PASSWORD, a database URL, or an AI, mail or cloud provider's KEY or TOKEN; also any certain value behind such a prefix. `shipped` is true only when tracked code reads the name and a value is set; `certain` only through `judgeValue`, so a password-like text is `look`. The name alone in the code: `look`, important. `soft`: ends in TOKEN, CREDENTIALS, API_SECRET, ACCESS_KEY; collapsed. Not findings: ANON, PUBLISHABLE, SITE_KEY, CLIENT_ID, DSN, Firebase, maps and analytics keys, and names ending in URL, ID, NAME and the like |
+| `public-names` | Names with `EXPO_PUBLIC_`, `NEXT_PUBLIC_`, `NUXT_PUBLIC_`, `VITE_`, `REACT_APP_`, `GATSBY_`, `PUBLIC_` in tracked code (`git grep --cached --no-textconv -zoawE`: staged versions, so no file is opened; changed files through `ctx.texts`), and local env files next to a `package.json` | `hard`: SECRET, PRIVATE_KEY, SERVICE_ROLE, PASSWORD, a database URL, or an AI, mail or cloud provider's KEY or TOKEN; also any certain value behind such a prefix. `shipped` is true only when a value is set and code, outside comments, reads it as `process.env.NAME`, `process.env['NAME']`, `import.meta.env.NAME` or an import from `$env/static/public`; otherwise the text says "would ship if the code reads it"; `certain` only through `judgeValue`, so a password-like text is `look`. The name alone in the code: `look`, important. `soft`: ends in TOKEN, CREDENTIALS, API_SECRET, ACCESS_KEY; collapsed. Not findings: ANON, PUBLISHABLE, SITE_KEY, CLIENT_ID, DSN, Firebase, maps and analytics keys, and names ending in URL, ID, NAME and the like |
 
 `secretName` and these lists are measured on real files; keep them as data at the top of the module, one list per rule.
 
@@ -427,7 +434,7 @@ test('no planted value is in stdout, stderr or any state file', ...)
 
 | Rule | Finds | Class |
 |---|---|---|
-| `pr-head-checkout` | `pull_request_target` or `workflow_run`, and a checkout whose `ref` is the pull request's head | urgent in a public repository, else important. `seen`: trigger, job, the `ref` expression, line |
+| `pr-head-checkout` | `pull_request_target` or `workflow_run`, and a checkout whose `ref` is the pull request's head | important, `clsPublic` urgent. `seen`: trigger, job, line, and which kind of `ref` (`head sha`, `head branch`, `merge ref`, `other`), never its text |
 | `event-text-in-run` | `${{ }}` in `run:` with a title, body, message, label, branch or author text from `github.event`, or `github.head_ref` | important |
 | `write-all` | `permissions: write-all` | important |
 | `unpinned-action` | `uses:` that is not `./`, `actions/*`, `github/*` or `docker://...@sha256:` and has no 40-character commit. Not counted for a workflow that `.github/workflows/actions.lock` lists under `workflows:`; calls to reusable workflows always count | convenient, one line with a count |
@@ -457,35 +464,42 @@ test('one of two workflows is in actions.lock: only the other one counts', ...)
 
 **Files:** Create `scripts/lib/doctor/gitleaks.mjs`, `scripts/lib/doctor/checks/leaks.mjs`; Modify `checks/index.mjs`; Test `tests/doctor/leaks.test.mjs`
 
-**Interfaces:** Consumes `ctx.tool`, `readBlobs`, `readInside`, `judgeValue`, `facts`, `finding`. Produces the check `leaks` (`when: 'full'`, 45 s), with two targets: this worktree for what is in the files now, `'repo'` for what is only in old versions; `gitleaksConfig() -> TOML text`; `searchTexts(source, {processes, deadline}) -> Promise<{hits: [{text: Source, line, rule, value, allowComment}], partial}>`, where `source` is an async iterable of `{oid?, path, text}`.
+**Interfaces:** Consumes `ctx.tool`, `readBlobs`, `readInside`, `judgeValue`, `pemKind`, `joinedKeys`, `facts`, `finding`. Produces the check `leaks` (`when: 'full'`, 45 s), with two targets: `{wt, name: 'files'}` for what is in this checkout now, `{wt: null, name: 'history'}` for what is only in old versions; `gitleaksConfig() -> TOML text`; `searchTexts(source, {processes, deadline}) -> Promise<{hits: [{oid?, path, line, rule, value, allowComment}], healthy, finished, skipped: {big, utf16, missing}}>`, where `source` is an async iterable of `{oid?, path, text}`.
 
-`gitleaks` never sees the project. It gets text on stdin and answers with rule, line and value; which files exist, which versions there were, what git settings say, is ours.
+`gitleaks` never sees the project. It gets text on stdin and answers with rule, line and value; which files exist, which versions there were, what git settings say, is ours. Each rule below comes from a planted value that was lost without it.
 
-- **What is read,** in this order: working copies that differ from the staged version, and untracked files (`readInside`); ignored files under `.claude/`; then every version git holds: `rev-list --objects --all --reflog --indexed-objects`, sizes from `cat-file --batch-check`, contents through `readBlobs`. That covers merges, all stash entries, staged versions, deleted files and changed file types, and no `.gitattributes` or git setting can hide a file. An ignored `.env` is not read: secrets belong there. Left out: binary files (by ending, or a zero byte in the first 8,000), nested repositories, `.claude/worktrees`. Texts over 512 KB are counted and said.
-- **Only new lines are sent.** For each path, a line that an earlier version of the same path had is dropped, except lines with `-----`; one line before and after each new one is kept. A table maps the sent lines back to path, version and line. This turns 1 GB of old versions into 50 to 150 MB.
-- **Processes:** `gitleaks stdin --ignore-gitleaks-allow -f json -r - --no-banner --no-color -l warn --exit-code 9 -i /var/empty`, `cwd` an empty temporary folder, config in `GITLEAKS_CONFIG_TOML`; as many as the machine has cores minus two, from 1 to 5, texts dealt out in turn. Waiting for `drain` keeps memory flat. Largest repositories tried: 15 s, 0.7 GB at most.
-- **Config:** `gitleaks`' own rules without `sourcegraph-access-token` (it takes any 40 hex characters). Added: `tl-supabase-secret`, `tl-provider-token` (the certain formats of Task 2 that `gitleaks` has no rule for) and `tl-password-in-url` (local hosts and common development passwords allowed). `generic-api-key` counts only for the files as they are now: in one history it gave 149 of 153 hits.
-- **Result:** good only when every process ended with 9 or 0, its stdout parses as a list and no stderr line has ` ERR ` or ` FTL `. At the deadline feeding stops, the hits so far are reported, and the targets are `needs-you`, "only part was searched". A shallow clone: "only the downloaded history". A partial clone: `needs-you`, "this clone does not hold all old files"; nothing is fetched. Tool missing, or older than 8.30.1: `needs-you` with `brew install gitleaks`.
-- **Judging:** each value goes through `judgeValue`: `skip` is dropped (on the owner's repositories all 82 `private-key` hits were shell text). From `generic-api-key` also drop hashes, UUIDs, constant names, words, and names that `secretName` refuses. Firebase client files collapse into one line. `test` is true for tests, fixtures, examples and docs; the class table decides what that means, so a provider's token there is still an item.
-- **Second look:** for the few values found, read all versions of their path again in memory and note which hold the value. Exposure is the strongest `ctx.exposure(oid)` among them: a version is on a remote when `rev-list --objects` of that remote's refs lists it. A value is "in the files now" when the working copy, staged or committed version has it, else "only in old versions, last in commit …" (`log --all --find-object=<oid> -1 --format=%H`).
-- **Findings:** one per file and rule, with a count. Values are hashed in the function that reads them, then dropped; `seen` has `facts(hit)`, `where` and the number of versions.
-- **What the project hides:** of our own hits, those with a `gitleaks:allow` comment on the line and those that a line of `.gitleaksignore` names by file and rule. One line: "This project hides N of these from secret scans". A `.gitleaks.toml` is added as "and has its own rules, which were not used"; it is never loaded.
+- **What is read,** in this order: the files of this checkout (staged versions from `ls-files -s -z`, working copies that differ, untracked files, ignored files under `.claude/`); then history, `rev-list --objects --all --reflog --missing=print` into `cat-file --batch-check` and `readBlobs`. That covers merges, all stash entries, deleted files and changed file types, and no `.gitattributes` or git setting can hide a file. An ignored `.env` is not read: secrets belong there. Left out: a text with a zero byte in the first 8,000 (never by file ending), texts over 512 KB, nested repositories, `.claude/worktrees`.
+- **Names.** git gives one path for a version, also when several files share it. So findings in the current files take their paths from `ls-files`, one per file; findings in history say "an old version of <path>".
+- **Only new lines are sent.** A line already sent for the same path is dropped (64-bit hash of path and line, in a typed array: a `Set` ends at 16 million). One line before and after each new one is kept, and up to five earlier ones while they end with `\`. A YAML text with the word `Secret` is sent whole. A table maps the sent lines back to path, version and line.
+- **Between two pieces** that were not neighbours: a line with only `\x1e` and an empty line; after a text with `curl` or `data:` 210 times `\x1e` and 12 line ends. A hit that covers such a line is thrown away. A piece ends within 24 KB (longer ones are split, two lines shared), and a line over 8 KB is cut into windows of 24 KB that share 4 KB: `gitleaks` cuts its input anywhere otherwise.
+- **Private keys are ours,** not `gitleaks`': every `BEGIN … PRIVATE KEY` to its own `END`, with no other `BEGIN` between, also inside a JSON string and across permission rules, judged by `pemKind`. Its rule `private-key` is off.
+- **Processes:** five of `gitleaks stdin --ignore-gitleaks-allow -f json -r - --no-banner --no-color -l warn --exit-code 9 -i /var/empty`, fewer when the machine has fewer than seven cores; `cwd` an empty temporary folder, config in `GITLEAKS_CONFIG_TOML`; about 64 KB per write, to the process that waits longest. Each stream starts with 33 KB of lines `#`, because `gitleaks` stops without a word when its input looks like a PDF, an archive or a disk image, and it looks as far as byte 32,774.
+- **Proof of life:** a random word per run, with a rule of its own, stands at the start and the end of each stream. A process is healthy only with exit 9, a list that parses, and both words found. Anything else makes the check `needs-you`, and nothing is closed.
+- **Config:** `gitleaks`' own rules without `sourcegraph-access-token` (it takes any 40 hex characters) and `private-key`. `freemius-secret-key`, `hashicorp-tf-password`, `kubernetes-secret-yaml` and `nuget-config-password` need a file name, which stdin does not have: give them the path `.*` and test the path here. Added: `tl-supabase-secret`, `tl-provider-token` (the certain formats of Task 2 that `gitleaks` has no rule for) and `tl-password-in-url` (local hosts and common development passwords allowed). `generic-api-key` counts only for the files of this checkout: in one history it gave 149 of 153 hits.
+- **Time:** one deadline for listing and feeding. When it comes, stop git, close stdin and wait up to 2 s: the hits so far always arrived within 0.4 s. They go into `partial`, with "searched N of M versions". A shallow clone: "only the downloaded history". Missing objects in a partial clone: `needs-you`, "this clone does not hold N old versions"; nothing is fetched. Tool missing, or older than 8.30.1: `needs-you` with `brew install gitleaks`.
+- **Judging:** each value goes through `judgeValue`; `skip` is dropped. From `generic-api-key` also drop hashes, UUIDs, constant names, words, and names that `secretName` refuses. Firebase client files collapse into one line. `test` is true for tests, fixtures, examples and docs; the class table decides what that means, so a provider's token there is still an item.
+- **Second look:** for the few values found, read all versions of their path again in memory and note which hold the value; `on` and `unsure` are the union of `ctx.onRemotes(oid)` over them (a version is on a remote when `rev-list --objects` of that remote's `refs` lists it).
+- **Findings:** one per file and rule, with a count and one entry in `values` for each. Values are hashed in the function that reads them, then dropped; `seen` has `facts(hit)`, `where` and the number of versions.
+- **What the project hides:** hits with a `gitleaks:allow` comment on their line are counted. One line: "This project hides N of these with a comment; it also has a `.gitleaksignore` and its own `.gitleaks.toml`. None of this was used."
 
 - [ ] **Step 1: Write the failing tests** (they are skipped, and say so, when `gitleaks` is missing; Task 11 adds it to CI)
 
 ```js
 test('seven places, seven keys: deleted file, merge resolution, both stash entries, staged only, link turned into a file, behind -diff', ...)
 test('the same seven with color.ui=always, diff.noprefix, format.pretty=%G? and info/attributes', ...)
-test('found although hidden by a comment, .gitleaksignore or .gitleaks.toml; the count is right; extend.path is not opened', ...)
+test('found although hidden by a comment, .gitleaksignore or .gitleaks.toml; extend.path is not opened', ...)
 test('an ignored .env is not read; an ignored .claude/settings.local.json is', ...)
-test('a commit made in a linked worktree; the same old hits from both worktrees', ...)
+test('five files with the same content, one of them named x.png: five findings', ...)
+test('a key staged in another worktree is not reported here', ...)
 test('the reported line is the line of the value, in the first and in the last of 40 versions', ...)
-test('a private key of 30 lines that arrives in a later version is found whole', ...)
-test('exposure: on a public remote, on an unseen one, only here, first here and later removed from the newest pushed version', ...)
+test('a private key whose body was seen before without its BEGIN line; two keys in a row; one cut short before a whole one', ...)
+test('a curl header three lines below its curl line changes; a value in the middle of a 60 KB line', ...)
+test('a repository whose first file starts with %PDF-1.4, and one with "ustar" at byte 257 of the first text', ...)
+test('on: a public remote, an unseen one, none, pushed earlier and since removed from the newest pushed version', ...)
 test('a key-shaped text in a shell script is dropped; eight real key kinds, also JSON-escaped, are kept', ...)
 // with a fake gitleaks:
-test('not checked, never clean: exit 0 with ERR on stderr, exit 1, 126, killed, broken JSON, version 8.18.0, missing, one of three processes failing', ...)
-test('at the deadline: the hits so far, marked as partial, and earlier findings stay', ...)
+test('not checked, never clean: exit 0, exit 1, 126, killed, broken JSON, only the first word found, version 8.18.0, missing, one of five processes failing', ...)
+test('at the deadline: the hits so far in partial, earlier findings stay', ...)
 ```
 
 - [ ] **Step 2:** Run `node --test tests/doctor/leaks.test.mjs`. Expected: FAIL.
@@ -497,45 +511,60 @@ test('at the deadline: the hits so far, marked as partial, and earlier findings 
 
 ### Task 9: Vulnerable packages
 
-**Files:** Create `scripts/lib/doctor/lockfiles.mjs`, `scripts/lib/doctor/osv.mjs`, `scripts/lib/doctor/checks/packages.mjs`; Modify `checks/index.mjs`; Test `tests/doctor/packages.test.mjs`
+**Files:** Create `scripts/lib/doctor/lockfiles.mjs`, `scripts/lib/doctor/advisories.mjs`, `scripts/lib/doctor/checks/packages.mjs`; Modify `checks/index.mjs`; Test `tests/doctor/lockfiles.test.mjs`, `tests/doctor/packages.test.mjs`
 
-**Interfaces:** Consumes `ctx.fetch`, `ctx.texts`. Produces checks `packages` (`when: 'full'`, `needsNetwork: true`, 40 s, one target per lockfile) and `other-lockfiles` (`when: 'quick'`), plus:
-- `readLock(kind: 'npm' | 'pnpm' | 'uv', lockText, {manifests, scopes}) -> {ok, packages: [{name, version, ecosystem: 'npm' | 'PyPI', direct: [{name, dev, importer}]}], leftOut, stale, reason?}`, pure
-- `askOsv(packages, {fetch, deadline}) -> {ok, hits: [{package, id, aliases, severity, fixed, malware}], partial}`
+**Interfaces:** Consumes `ctx.fetch`, `ctx.texts`. Produces checks `packages` (`when: 'full'`, `needsNetwork: true`, 40 s, one target per lockfile, `{wt, name: <hash of its path>}`) and `other-lockfiles` (`when: 'quick'`), plus:
+- `readLock(kind: 'npm' | 'pnpm' | 'uv', lockText, {manifests, registries}) -> {ok, packages: [{name, version, direct: [{name, importer, dev}]}], leftOut, unknownLines, older: [name], reason?}`, pure
+- `askNpm(packages, {fetch, deadline})` and `askOsv(packages, {fetch, deadline})`, both `-> {ok, hits: [{package, version, id, severity, fixed: string | null, lastBad: string | null, malware}], unread: [package], reason?}`
+- `inRange(version, range) -> boolean | null` for npm ranges (`<`, `<=`, `>`, `>=`, `=`, spaces and `||`, prerelease order); null when the range has another form
 
-No package tool runs. The lockfile is text:
+**Lockfiles.** No package tool runs. Versions read: `package-lock.json` 2 and 3, `pnpm-lock.yaml` 9.x, `uv.lock` 1.
 
-- npm: `package-lock.json` version 2 or 3, `packages`; each entry resolves its dependencies by walking up the `node_modules` path, as node does.
-- pnpm: lockfile version 9, a line reader for the parts `importers`, `packages` and `snapshots` that pnpm itself writes; any line it does not know: not ok.
-- uv: `[[package]]` tables with `name`, `version`, `source` and `dependencies`, read by a line reader for the form uv writes.
-- `direct`: for every package the direct dependencies of each importer that lead to it; `dev` only when all of them are development ones.
-- `stale`: the names the manifest asks for are not those the lockfile starts from. Then `needs-you`: "the lockfile is older than `package.json`; run the install, then scan again", beside the findings.
+- npm: JSON; a package's dependencies are found by walking up the `node_modules` path, as node does; `dev` is the lockfile's own flag, because walking disagrees through peers.
+- pnpm: a line reader for `importers`, `packages`, `snapshots` and `overrides`; values in braces may span lines; of two documents in one file the last with `importers` counts. uv: a line reader for `[[package]]` and its tables. `dev` for these two: no production entry leads to it.
+- `direct`: the direct dependencies of each importer that lead to a package, over normal edges first, over optional peers only when nothing else does. A link into another workspace package ends there: that package has its own manifest.
+- A line that the reader does not know, or an error: the target is `needs-you` with line numbers, never "no vulnerable packages"; the text of a parse error is not printed, because it quotes the file. Objects have no prototype: a package can be called `constructor`.
+- `older`: names or requirements in the manifest that the lockfile was not made from. Compare content, never commit dates. First make both sides equal in form: npm: a name in two sections counts once; pnpm: apply overrides and catalogs, ignore the section, accept optional peers; uv: names in lower case with `-`, `_` and `.` equal, extras and version parts sorted, no spaces, markers ignored, sources from `tool.uv.sources` equal; skip it when dependencies are `dynamic`. Then `needs-you`: "the lockfile does not match `package.json` (N names); run the install, then scan again", beside the findings.
 
-**Only public packages leave this Mac.** npm: only entries whose `resolved` starts with `https://registry.npmjs.org/`. pnpm: only entries without a `tarball`, `directory` or `repo`, whose scope has no registry of its own, and none at all when a general `registry` other than npmjs is set; settings are read as key names and hosts from the project's `.npmrc`, `pnpm-workspace.yaml` and the owner's `~/.npmrc`, never the token lines. uv: only `source = { registry = "https://pypi.org/simple" }`. What is left out is counted: "N private packages were not checked". (`uv audit` was seen to send private names; that is one more reason not to use it.)
+On 163 real lockfiles this read everything except the four of version 1 and left no package without a parent.
 
-**OSV:** `POST https://api.osv.dev/v1/querybatch` with `{queries: [{package: {name, ecosystem}, version}]}`, at most 1,000 per call, following `next_page_token`; then `GET /v1/vulns/<id>`, twelve at a time. No header, name or path of the project is sent. Entries with one GHSA id in `aliases` are one. `severity` from `database_specific.severity`, else "not rated". `fixed`: the lowest fixed version above the installed one. `malware`: an id with `MAL-`, or CWE-506. Any status other than 200, an answer of another shape, or fewer results than queries: `needs-you`, never clean.
+**What leaves this Mac.** npm and pnpm names go only to `registry.npmjs.org`, which hosts these packages, private ones too, so it learns nothing new. npm: entries whose `resolved` starts with `https://registry.npmjs.org/`, and those without `resolved` when no other registry is set. pnpm: entries without a `tarball`, `directory` or `repo`; a scope with a registry of its own is left out, and everything is when the general `registry` is another one. Registry settings are key names and hosts from the project's `.npmrc` and `pnpm-workspace.yaml` and the owner's `~/.npmrc`; token lines are skipped. uv names go to OSV only with `source = { registry = "https://pypi.org/simple" }`, where every package is public. What is left out is counted: "N packages from other places were not checked". No header, name or path of the project is sent.
 
-One finding per lockfile and direct dependency: name, worst severity, number of advisories, and the next step: a direct package gets its fixed version and whether that is a new major version (below 1.0: a new minor one); an indirect one "update <direct>, which brings <name> <version>". Important; malware urgent, also when development-only, with `seen`: package, version, advisory, direct dependency. Other development-only ones collapse into one count. Evidence: `<GHSA id> <package>`; family `package`. `other-lockfiles` names yarn, bun, deno, poetry, pdm, Pipenv, requirements, Cargo, Go, Ruby, Composer, CocoaPods, Swift, Gradle, Dart, NuGet and older pnpm lockfiles as `not-available`.
+**npm:** one `POST https://registry.npmjs.org/-/npm/v1/security/advisories/bulk`, `content-type: application/json`, body `{"<name>": ["<version>", …]}`, at most 10 MB. The answer is `{<name>: [{url, severity, vulnerable_versions, cwe}]}`.
+- It does not say which version was hit, so `inRange` decides; on null the advisory is reported as possible.
+- It is silent about most prereleases: for `a.b.c-x` send `a.b.c-x`, `a.b.c` and the version just below `a.b.c`, and let `inRange` decide.
+- `{}` is also its answer for a version it cannot read: only full `x.y.z` versions are sent, others go to `unread` and are counted.
+- `id` is the GHSA id at the end of `url`. `fixed` is X from an ending `<X`; an ending `<=X` gives `lastBad`, "a version after X". When a direct package has several, take the highest and ask once more about it, so that the advice is not itself vulnerable.
 
-- [ ] **Step 1: Write the failing tests.** Lockfiles and OSV answers are recorded in `tests/doctor/fixtures/packages/` (public packages only); `fetch` is a fake that records what it was sent:
+**OSV:** `POST https://api.osv.dev/v1/querybatch` with `{queries: [{package: {name, ecosystem: 'PyPI'}, version}]}`, at most 1,000 per call, following `next_page_token`; then `GET /v1/vulns/<id>`, twelve at a time. Records that share an alias are one; its id is the GHSA one, else the first by name; severity from the record that has one, else "not rated"; `fixed` null when no range has one: "no fixed version yet".
+
+`malware`: CWE-506, CWE-912, or an id with `MAL-`, whatever the severity. Any status other than 200, an answer of another shape, or fewer results than queries: `needs-you`, never clean.
+
+One finding per lockfile, importer and direct dependency: name, worst severity, number of advisories, and the next step: a direct package gets its fixed version and whether that is a new major version (below 1.0: a new minor one); an indirect one "update <direct>, which brings <name> <version>". Important; malware urgent, also when development-only, with `seen`: package, version, advisory, direct dependency. Other development-only ones collapse into one count. Evidence: hashes of `<id> <package>`; family `package`; `fix` `package`. `other-lockfiles` names yarn, bun, deno, poetry, pdm, Pipenv, requirements, Cargo, Go, Ruby, Composer, CocoaPods, Swift, Gradle, Dart, NuGet and other versions of the three as `not-available`.
+
+- [ ] **Step 1: Write the failing tests.** Lockfiles and answers are recorded in `tests/doctor/fixtures/packages/` (public packages only); `fetch` is a fake that records what it was sent:
 
 ```js
-test('npm: nested versions, a workspace, a link, an alias (npm:other@1)', ...)
-test('pnpm: two importers, one runtime and one dev, for the same package: runtime wins; peer suffixes (a@1.0.0(b@2.0.0))', ...)
+test('npm: nested versions, a workspace, a link, an alias (npm:other@1), the dev flag', ...)
+test('pnpm: two importers, one runtime and one dev, for the same package; peer suffixes (a@1.0.0(b@2.0.0)); braces over several lines; two documents', ...)
 test('uv: extras, dependency groups as dev, a git source, a workspace member', ...)
-test('sent names: no private host, private scope, git, link or workspace package in any of the three; the count of those left out', ...)
+test('a package called constructor; conflict markers; a line of another form; broken JSON: never ok and never quoted', ...)
+test('inRange', () => { for (const [v, r, want] of RANGES) assert.equal(inRange(v, r), want, `${v} ${r}`) }) // prereleases, ||, <=, *, an unknown form
+test('sent names: npm and pnpm only to npmjs, uv only pypi.org ones to OSV; no other registry, scope with a registry, git, link or workspace package; the count of those left out', ...)
 test('sent requests hold no project name, path or header of ours', ...)
-test('15 vulnerable packages become 4 lines, one per direct dependency; two apps with the same package stay two items', ...)
-test('malware in a dev dependency is urgent; other dev ones are one collapsed count', ...)
-test('a manifest with a new dependency and an old lockfile is needs-you, not clean', ...)
-test('not clean: 500, a cut answer, a second page that fails, no network, an unknown lockfile version, a line the reader does not know', ...)
+test('a prerelease is asked with its two neighbours and judged here', ...)
+test('advice: <X, <=X, a fix that has an advisory itself, no fix, a new major version', ...)
+test('15 vulnerable packages become 4 lines; two importers with the same package stay two items', ...)
+test('malware in a dev dependency is urgent; other dev ones are one collapsed count; a PYSEC record without a GHSA alias', ...)
+test('older: a new name, ^1 changed to ^2; not older: a name in two sections, a pnpm override, uv spelling', ...)
+test('not clean: 400, 500, a cut answer, a second page that fails, no network, an unknown lockfile version, a version that is not x.y.z', ...)
 test('one lockfile fails, the other succeeds: only the second closes its old findings', ...)
 test('yarn.lock is named as not available', ...)
 ```
 
-- [ ] **Step 2:** Run `node --test tests/doctor/packages.test.mjs`. Expected: FAIL.
+- [ ] **Step 2:** Run both test files. Expected: FAIL.
 - [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run it again. Expected: PASS. Then compare once with `npm audit` on a made-up project in a temporary folder (`round2/cmp.mjs` in the kit does this): no advisory that npm knows is missing.
+- [ ] **Step 4:** Run them again. Expected: PASS. Then compare once with `npm audit` on a made-up project in a temporary folder: no advisory that npm knows is missing.
 - [ ] **Step 5:** Commit `feat(doctor): vulnerable packages from the lockfile alone`.
 
 ---
@@ -544,7 +573,7 @@ test('yarn.lock is named as not available', ...)
 
 **Files:** Create `scripts/lib/doctor/checks/github.mjs`, `scripts/lib/doctor/checks/offers.mjs`; Modify `checks/index.mjs`; Test `tests/doctor/github.test.mjs`, `tests/doctor/offers.test.mjs`
 
-**Interfaces:** Produces `parseRemote(url, resolveSshHost?) -> {kind: 'github' | 'other-host' | 'local' | 'unparsed', owner?, repo?, credential}`; checks `remote-credential` (quick), `github` (full, network, 10 s per call), `sensitive-branch` (quick), `deep-scan` (full); `ctx.facts.visibility`, one value per remote repository (`owner/repo`), saved in `info.json` with its date and used by `ctx.exposure` in later quick scans; a remote never seen is `unknown`; `ctx.facts.deepScan`, printed as `deep_scan`; offers.
+**Interfaces:** Produces `parseRemote(url, resolveSshHost?) -> {kind: 'github' | 'other-host' | 'local' | 'unparsed', owner?, repo?, credential}`; checks `remote-credential` (quick), `github` (full, network, 10 s per call), `sensitive-branch` (quick), `deep-scan` (full); `ctx.facts.visibility`, one value per remote repository (`owner/repo`), saved through `Store.visibility` and used by `list`, in later quick scans too; a remote never seen is `unknown`; `ctx.facts.deepScan`, printed as `deep_scan`; offers.
 
 - **Calls:** `gh api --hostname github.com -i <path>` in a temporary folder, for every GitHub remote the first call and for `origin` the rest; the child gets the owner's `GH_TOKEN`, `GITHUB_TOKEN` and `GH_CONFIG_DIR` if set, `GH_PROMPT_DISABLED=1`, `GH_NO_UPDATE_NOTIFIER=1`, `NO_COLOR=1`. First `repos/{o}/{r}`; then in parallel `dependabot/alerts?state=open&per_page=100`, `secret-scanning/alerts?state=open&per_page=100&hide_secret=true`, `code-scanning/alerts?state=open&per_page=100`, and, for a public repository, `branches/{default}`. The `Link` header is followed up to five pages; if there are more, or a later page fails, that endpoint is not done and closes nothing. Each endpoint is a target. Never `gh auth status` or `gh auth token`, never GraphQL (it answers 0 without permission), never the text `gh` prints on stderr.
 - **Answers:**
@@ -559,20 +588,19 @@ test('yarn.lock is named as not available', ...)
 | The same without admin, 403 "not authorized", 404 "no analysis found", secret scanning on a private repository | `not-available` |
 | Anything else | `needs-you` with the status number, never clean |
 
-- **Findings:** Dependabot alerts go through the same rules as Task 9: one finding per manifest and direct package, family `package`, evidence `<GHSA id> <package>`, `dependency.scope` `development` collapsed, malware urgent. An alert that Task 9 reports for a lockfile in the same folder is not shown twice. Open secret-scanning alerts: `certain`, exposure from the visibility; the value is never asked for, `seen` is the alert's number, type, `validity`, date and the kind of place (commit, issue, comment) from its locations address; next: open the alert, revoke the key. Code scanning: important from `high` up. Default branch without protection: only public, not a fork, not archived, admin; convenient. A renamed repository: convenient, with the new URL as a command. `remote-credential`: a token or password inside a remote URL; important; the URL is never printed.
+- **Findings:** Dependabot alerts: one finding per manifest, "GitHub reports N more vulnerable packages in <manifest>, worst: <severity>", because the alert does not say which direct dependency brings the package; those that Task 9 reports for the same folder are taken out first; `dependency.scope` `development` collapsed; malware is its own urgent item. Open secret-scanning alerts: `certain`, exposure from the visibility; the value is never asked for, `seen` is the alert's number, type, `validity`, date and the kind of place (commit, issue, comment) from its locations address; next: open the alert, revoke the key. Code scanning: important from `high` up. Default branch without protection: only public, not a fork, not archived, admin; convenient. A renamed repository: convenient, with the new URL as a command. `remote-credential`: a token or password inside a remote URL; important; the URL is never printed.
 - **`sensitive-branch`:** files changed since the merge base with `origin/HEAD` whose path has a word such as auth, login, session, oauth, permission, role, policy, payment, billing, checkout, webhook, secret, token, crypto; tests, docs and design tokens left out. Important, evidence is the paths, so a judged item returns only when more such files change. Next: `/security-review`. Needs `rev-parse --verify --quiet refs/remotes/origin/HEAD^{commit}`. Without it the check is `needs-you`: with `refs/remotes/origin/main` or `master` there, "run `git remote set-head origin <branch>`"; with neither, "run `git fetch origin`, then `git remote set-head origin --auto`"; without `origin` the check does not apply. The text says that it reviews committed changes only.
-- **`deep-scan`:** folders `CLAUDE-SECURITY-<8 digits>-<6 digits>` in each worktree root, in each the file `CLAUDE-SECURITY-REVISION-*.json`, read through `readInside` as data. A whole scan has `mode` `scan.full`, an empty `scope` and an empty `scan_prefix`. Take the newest by `generated_at` whose `revision.commit` is a full commit id that is an ancestor of HEAD (`merge-base --is-ancestor`): date and `rev-list --count <commit>..HEAD`, plus "with uncommitted changes" when `revision.dirty`. If only others exist: "scanned on another branch on <date>"; none: `never`. Offer `claude-security:claude-security` with mode `ask`. Installed: key `claude-security@claude-plugins-official` in `<configDir>/plugins/installed_plugins.json`; not installed: the install line, once.
+- **`deep-scan`:** folders `CLAUDE-SECURITY-<8 digits>-<6 digits>` in each worktree root, in each the file `CLAUDE-SECURITY-REVISION-*.json`, read through `readInside` as data. A whole scan has `mode` `scan.full`, an empty `scope`, an empty `scan_prefix` and no `revision.sparse`. Take the newest by `generated_at` whose `revision.commit` is a full commit id that is an ancestor of HEAD (`merge-base --is-ancestor`): date and `rev-list --count <commit>..HEAD`, plus "with uncommitted changes" when `revision.dirty`. If only others exist: "scanned on another branch on <date>"; none: `never`. Offer `claude-security:claude-security` with mode `ask`. Installed: key `claude-security@claude-plugins-official` in `<configDir>/plugins/installed_plugins.json`; not installed: the install line, once.
 
-- **Which hand-off,** `nextFor(finding, {clean, offsite}) -> next`, the only place that chooses:
+- **Which hand-off,** `nextFor(fix, facts, {quickReady}) -> {kind: 'owner' | 'edit' | 'quick' | 'tech-lead' | 'skill' | 'print', text, skill?, command?}`, the only place that chooses. `facts` are the finding's name, version and path, cleaned. `quickReady`: a GitHub remote, `gh` present and a clean tree, which `tech-lead:quick` asks for.
 
-| Finding | Clean tree and an offsite remote | Otherwise |
+| `fix` | `quickReady` | Otherwise |
 |---|---|---|
-| Delete a permission rule, ignore a file, prune dead worktree records | `edit`, after a yes | the same |
-| Pin an MCP package or an action, small code change | `quick`; the owner's "do it" covers the change, the PR is asked about by that skill | `edit` in this session |
-| A key in code or shipped to clients, a new major version of a package, tables without row-level security | `tech-lead`, stakes high | the same |
-| A minor or patch update of a package | `quick` | `edit` |
-| Sensitive files changed | `skill`: `/security-review` | the same |
-| Revoke a key, change a GitHub setting, push or keep work | `owner`, with the exact steps | the same |
+| `drop-rule`, `ignore-file`, `prune-worktrees` | `edit`, after a yes | the same |
+| `pin` (an MCP package or an action) | `quick`; it asks before it pushes | `edit` in this session |
+| `key-in-code`, `workflow`, `table-security`, `package` | `tech-lead`, stakes high; `quick` stops on security work | the same |
+| `review` (sensitive files) | `skill`: `/security-review` | the same |
+| `revoke`, `github-setting`, `keep-work` | `owner`, with the exact steps | the same |
 
 - [ ] **Step 1: Write the failing tests.** `gh` is a fake on `PATH` that answers from a table of recorded status lines and bodies (owner and repository names replaced):
 
@@ -584,7 +612,7 @@ test('visibility from a full scan decides the class in a later quick scan', ...)
 test('no alert text, URL with a credential or gh stderr is in the output', ...)
 test('sensitive-branch: src/auth/login.ts yes; docs/auth.md, tests/auth.test.ts, design-tokens.json no', ...)
 test('sensitive-branch: no origin/HEAD, a dangling one, no origin/main either, no origin', ...)
-test('deep-scan: never; 12 commits since; a scan of one folder and one of a list are ignored; another branch; a dirty one; a stamp that is not JSON', ...)
+test('deep-scan: never; 12 commits since; a scan of one folder, one of a list and one of a sparse checkout are ignored; another branch; a dirty one; a stamp that is not JSON', ...)
 test('an alert on page two is reported; when page two fails, an old alert stays open', ...)
 test('two remotes, one private and one public: a key on both is public', ...)
 test('nextFor: every row, both columns', ...)
@@ -629,7 +657,7 @@ It also holds the sections SkillEvaluator asks for: Purpose, Prerequisites, Inst
 
 ### Task 12: Acceptance on real repositories
 
-**Files:** Create `tests/doctor/acceptance.test.mjs`; Modify `README.md` (measured numbers, known limits)
+**Files:** Create `tests/doctor/acceptance.test.mjs`, recorded answers for `tests/doctor/fake-fetch.mjs` (Task 4); Modify `README.md` (measured numbers, known limits)
 
 - [ ] **Step 1: End-to-end tests** through the CLI with `--all`, over fixtures whose faults can exist together, each with a clean twin:
 
@@ -642,13 +670,13 @@ It also holds the sections SkillEvaluator asks for: Purpose, Prerequisites, Inst
 
 ```js
 test('each fixture: exactly the planted (check, rule, path) triples; its clean twin: none', ...)
-test('no eight characters of any planted secret in stdout, stderr or the state folder; also when a check throws or times out', ...)
+test('no eight characters of any planted secret in stdout, stderr, the state folder or any file written to the temporary and home folders; also when a check throws or times out', ...)
 test('the repository is the same after quick and full scans (treeHash)', ...)
 ```
 
 - [ ] **Step 2:** Run `node --test tests/doctor/*.test.mjs` and `node scripts/check.mjs`. Expected: PASS.
 - [ ] **Step 3:** Run `scan` on the owner's repositories (list, output and notes outside this repository). Record per repository the time of `--quick` and of the full scan. Limits: 10 s and 60 s.
 - [ ] **Step 4:** Check by hand every urgent item and every important one (`--all`). Limits: at most 1 in 10 urgent and 1 in 5 important items not worth acting on. Over the limit: fix the rule, add its case to that task's tests, run again. Only counts go into this repository.
-- [ ] **Step 5:** One live session with ultracode on, in a copy of the `shared` fixture: `/tech-lead:doctor` starts no agent and no workflow, opens no project file, stops after the report, and `/security-review` starts after the next message. Then search the session's transcript, tool calls included, and the state folder for every planted value: none.
+- [ ] **Step 5:** One live session with ultracode on, in a copy of the `shared` fixture: `/tech-lead:doctor` starts no agent and no workflow, opens no project file, stops after the report, and `/security-review` starts after the next message. A second one where `gitleaks` is missing and `gh` never answers, and a third stopped in the middle of the scan. Then search all three transcripts, tool calls and results included, Claude Code's log folder and the state folder for every planted value: none.
 - [ ] **Step 6:** Review by Codex as in `references/codex-review.md`, with `/code-review high` as the second look (this handles secrets, so the stakes are high). At most three rounds.
 - [ ] **Step 7:** Commit `test(doctor): acceptance`, then ask the owner about the PR.
