@@ -64,7 +64,7 @@ claude plugin eval . --tag behaviour --runs 1 --model opus --scaffold \
 ## Results so far
 
 `--model opus` meant Opus 5.5 on Claude Code 2.1.280 to 2.1.353 and means Opus 5.6 from
-2.1.354 on, so every entry before 2026-12-24 was measured on Opus 5.5.
+2.1.354 on, so every `opus` entry before 2026-12-24 was measured on Opus 5.5.
 
 - 2026-11-11, plugin 0.7.2, Claude Code 2.1.322, `--tag routing --runs 1 --model opus`:
   6 of 6 cases passed, the right skill fired in all four routing cases, no

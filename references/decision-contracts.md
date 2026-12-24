@@ -59,9 +59,9 @@ The script also returns:
   position cannot anchor both seats the same way;
 - `seatA.error`: each failure of the seat, with the model it happened on, or
   `null`. After a fallback it says why the seat is not on Opus;
-- `seatB.empty_reason`, and `seatB.unmapped`: `true` when Codex answered but
-  the answer could not be turned into a verdict. The answer is in
-  `seatB.raw`, and `agreement` did not count it.
+- `seatB.empty_reason`, and `seatB.unmapped`: `true` when Codex returned
+  text that could not be turned into a verdict. The text is in `seatB.raw`,
+  and `agreement` did not count it.
 
 ### Execution report (`tech-lead:fast-worker` via `workflows/fanout.js`)
 
@@ -117,7 +117,7 @@ Derive a class from the signals with a fixed rule:
 
 `checker = max(class, derived)`. Output that is missing or does not parse
 gives the verdict `no-verdict`, and the check fails open: the orchestrator's
-class stands.
+class stands. When the agent failed, the result's `error` says why.
 
 ## Calibration
 

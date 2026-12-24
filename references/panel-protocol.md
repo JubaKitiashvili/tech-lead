@@ -62,10 +62,11 @@ Seat B is empty when any of these holds:
 When seat B is empty, run with seat A alone and tell the user why the second
 seat was empty.
 
-**`seatB.unmapped: true` is not an empty seat.** Codex answered, and only the
-step that turns the answer into fields failed. Read `seatB.raw`, take its
-RECOMMENDATION line, and compare it with seat A yourself; the workflow's
-`agreement` did not count it. Say so when you present the panel.
+**`seatB.unmapped: true` may not be an empty seat.** Codex returned text, and
+the step that turns it into fields failed. Read `seatB.raw`. If it is an
+analysis, take its RECOMMENDATION line and compare it with seat A yourself;
+the workflow's `agreement` did not count it, and say so when you present the
+panel. If it is a job notice or an error, the seat is empty.
 
 Seat A is empty when its verdict is still null after the retry. With one seat,
 say which seat was empty and why. With `no-seats`, no panel ran: say so, do

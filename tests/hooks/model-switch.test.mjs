@@ -60,6 +60,7 @@ test('a switch to Sonnet or Haiku says the lead is below its tier, from Fable to
 
 test('an automatic switch between Sonnet versions says the sonnet delegates follow', () => {
   assert.match(notice({ from_model: 'claude-sonnet-5-6', to_model: 'claude-sonnet-5', source: 'auto' }), /`sonnet` delegates, `fast-worker` included/)
+  assert.doesNotMatch(notice({ from_model: 'claude-opus-5-6', to_model: 'claude-sonnet-5-6', source: 'auto' }), /`sonnet` delegates/)
 })
 
 test('every notice keeps the delegate pins and points at Core principle', () => {

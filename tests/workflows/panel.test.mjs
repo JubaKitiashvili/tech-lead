@@ -90,7 +90,10 @@ test('seat B that fails with an error is an empty seat with that reason; seat A 
 })
 
 test('a normalizer that fails or returns nothing keeps both answers: seat A typed, seat B raw', async () => {
-  for (const [normalize, why] of [[down('haiku limit'), /normalizer failed: haiku limit/], [() => null, /normalizer returned nothing/]]) {
+  for (const [normalize, why] of [
+    [down('haiku limit'), /normalizer failed: haiku limit/], [() => null, /normalizer returned nothing/],
+    [() => ({ empty: false }), /normalizer gave no verdict/],
+  ]) {
     const { result } = await withB(() => 'RECOMMENDATION: b', normalize)
     assert.equal(result.seatA.verdict.recommendation, 'a')
     assert.equal(result.seatB.raw, 'RECOMMENDATION: b')
