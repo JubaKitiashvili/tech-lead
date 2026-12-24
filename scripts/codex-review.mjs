@@ -5,7 +5,7 @@
 // The whole process group is ended, not only the process started here: the npm launcher of Codex
 // can leave its worker behind. A command that Codex itself put in another group is not reached.
 import { spawn } from 'node:child_process'
-import { closeSync, existsSync, openSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 
 const KILL_AFTER_MS = 3000
@@ -28,10 +28,10 @@ let brief
 try { brief = readFileSync(opts.brief, 'utf8') } catch (e) { done(2, `cannot read the brief: ${e.message}`) }
 if (!brief.trim()) done(2, 'the brief is empty')
 // Taken for this run alone: an older report, or one of a second review, must not pass for this one.
+// It is never deleted here; after a failure the next try takes a new path.
 try { closeSync(openSync(out, 'wx')) } catch (e) {
   done(2, e.code === 'EEXIST' ? `the report file already exists: ${out}` : `cannot write the report file: ${e.message}`)
 }
-const fail = (code, text) => { rmSync(out, { force: true }); done(code, text) }
 
 const group = process.platform !== 'win32'
 // No `cwd` here: with a relative folder in PATH the checkout could then supply its own `codex`.
@@ -48,21 +48,21 @@ function end(code, text) {
   if (ending) return
   ending = true
   signal('SIGTERM')
-  setTimeout(() => { signal('SIGKILL'); fail(code, text) }, KILL_AFTER_MS)
+  setTimeout(() => { signal('SIGKILL'); done(code, text) }, KILL_AFTER_MS)
 }
 const timer = setTimeout(() => end(124, `stopped after ${limit} seconds`), limit * 1000)
 for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => end(1, `stopped by ${s}`))
 
 child.on('error', e => {
   clearTimeout(timer)
-  fail(e.code === 'ENOENT' ? 127 : 1, e.code === 'ENOENT' ? 'codex is not on PATH' : e.message)
+  done(e.code === 'ENOENT' ? 127 : 1, e.code === 'ENOENT' ? 'codex is not on PATH' : e.message)
 })
 child.on('exit', (code, sig) => {
   if (ending) return
   clearTimeout(timer)
   signal('SIGKILL') // a worker that outlived its launcher
-  if (code !== 0) return fail(1, `codex ended with ${sig ?? `exit code ${code}`}\n${tail}`)
+  if (code !== 0) return done(1, `codex ended with ${sig ?? `exit code ${code}`}\n${tail}`)
   const report = existsSync(out) ? readFileSync(out, 'utf8') : ''
-  if (!report.trim()) return fail(1, `codex wrote no report\n${tail}`)
+  if (!report.trim()) return done(1, `codex wrote no report\n${tail}`)
   process.stdout.write(report.endsWith('\n') ? report : `${report}\n`, () => process.exit(0))
 })

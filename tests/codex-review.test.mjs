@@ -60,7 +60,7 @@ test('no codex, an old report, an empty brief and a bad argument are told apart'
 
 test('the time limit ends the worker behind the launcher too', async t => {
   const s = setup(t, HANG)
-  const r = s.run('--limit-seconds', '2')
+  const r = s.run('--limit-seconds', '6') // enough for two Node starts on a busy machine
   assert.equal(r.status, 124, r.stderr)
   assert.ok(existsSync(path.join(s.dir, 'ready')), 'the worker was running')
   const pid = Number(readFileSync(path.join(s.dir, 'pid'), 'utf8'))
@@ -73,14 +73,15 @@ setInterval(() => { if (fs.existsSync(dir + '/ready')) process.exit(7) }, 20)`)
   const r = s.run()
   assert.equal(r.status, 1)
   assert.match(r.stderr, /exit code 7/)
-  assert.equal(existsSync(s.out), false, 'a failed run leaves no report file')
   const pid = Number(readFileSync(path.join(s.dir, 'pid'), 'utf8'))
   assert.ok(await until(() => !alive(pid)), 'the worker is gone')
 })
 
 test('the checkout cannot supply its own codex', t => {
   const s = setup(t, `fs.writeFileSync(out, 'from the checkout')`)
-  const r = spawnSync(process.execPath, s.args, { cwd: os.tmpdir(), env: { ...s.env, PATH: './bin' }, encoding: 'utf8' })
+  const empty = path.join(s.dir, 'empty')
+  mkdirSync(empty)
+  const r = spawnSync(process.execPath, s.args, { cwd: empty, env: { ...s.env, PATH: './bin' }, encoding: 'utf8' })
   assert.equal(r.status, 127, r.stdout)
 })
 

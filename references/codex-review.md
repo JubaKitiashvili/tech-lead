@@ -33,10 +33,9 @@ node "<plugin>/scripts/codex-review.mjs" --cwd "<checkout>" \
   `git worktree add --detach "<temp dir>" <head sha>`, removed afterwards.
 - `<plugin>` is the folder that holds the `references/` folder of this file.
 - It runs `codex exec` in a read-only sandbox and prints the report. A review
-  takes 1 to 6 minutes; the script ends one that hangs after 15. A failed one
-  leaves no report file.
-- The brief and the report file live outside the repository. Each round takes
-  a new report file. Put no `--wait` in the brief: that is for
+  takes 1 to 6 minutes; the script ends one that hangs after 15.
+- The brief and the report file live outside the repository. Every call
+  takes a report path that does not exist yet, so not one from `mktemp`. Put no `--wait` in the brief: that is for
   `codex:codex-rescue` only.
 - Model and effort come from the user's Codex configuration.
 
@@ -74,7 +73,8 @@ confident are real, and say at the end what you could not check.
   second round is a new call with the diff since the reviewed commit and its
   own earlier findings in the brief. One pass by both reviewers is one round
   of the three. Quick allows two rounds.
-- The review has failed when the script exits non-zero; it prints the reason.
-  Say so in the final report, and go on without it. `model_not_found` often means that the CLI is
+- Exit 2 is a wrong call: correct it and run it again. After any other non-zero
+  exit the review has failed, and the script has printed why: say so in the
+  final report, and go on without it. `model_not_found` often means that the CLI is
   too old for the configured model; it can also be a wrong model name or an
   account without access to it.
