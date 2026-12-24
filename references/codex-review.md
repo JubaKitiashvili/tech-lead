@@ -2,7 +2,8 @@
 
 Codex is another model family, so it finds other defects than a Claude
 reviewer; the README has the comparison. It reads beside the first reviewer
-and never replaces it.
+and never replaces it. In `/tech-lead:quick` the first review is your own
+reading of the diff: start no other reviewer there.
 
 ## When
 
@@ -13,51 +14,62 @@ and never replaces it.
 - Not when `command -v codex` finds nothing: go on without it and leave it out
   of the report.
 - Not when the user, `CLAUDE.md` or a repository rule says that the code may
-  not go to another provider. Codex sends OpenAI the diff and the files it
-  reads.
+  not go to another provider. Codex sends the diff and the files it reads to
+  the provider it is configured for, OpenAI by default.
 
 ## The call
 
-Commit first. Start it at the same moment as the first reviewer, as a
-background Bash command, from the main session:
+Commit first. Start it at the same moment as the first reviewer, from the main
+session, as a background Bash command with `timeout: 900000`: a review takes 1
+to 6 minutes, and one that hangs is then stopped after 15.
 
 ```sh
-codex exec -s read-only -C <repo> -o <report file outside the repo> \
-  "$(cat <brief file>)" < /dev/null
+codex exec -s read-only --skip-git-repo-check -C "<checkout>" \
+  -o "<report file>" - < "<brief file>"
 ```
 
-- `-s read-only` keeps it from changing files. Never raise it for a review.
-- `< /dev/null` matters: without it Codex can wait for input for ever.
-- Pass no model. Model and effort come from `~/.codex/config.toml`.
-- A review takes 1 to 6 minutes. Stop one that runs for 15 and count it as
-  failed.
+- `<checkout>` is the checkout or worktree that has the head commit checked
+  out, not another copy of the repository: Codex opens files there. Change
+  nothing in it until the review is back.
+- The brief goes in through `-` and `<`. Do not put `--wait` in it: that is
+  for `codex:codex-rescue` only. The brief and the report file live outside
+  the repository.
+- `-s read-only` keeps the commands it runs from changing files. Never raise
+  it for a review.
+- Pass no model. Model and effort come from the user's Codex configuration.
 
 The brief file:
 
 ```
-You are the code reviewer for <base sha>..<head sha> of this repository
-(git diff <base sha>..<head sha>). This is read-only work: change no file.
-Done when: <the plan's line>.
+You are the code reviewer for <from sha>..<head sha> of this repository
+(git diff <from sha>..<head sha>). This is read-only work: change no file.
+Done when: <the plan's line; in quick, the acceptance check>.
 Report every defect that this diff adds, most serious first. For each one
 give file:line, what is wrong, a concrete input or sequence that shows it, and
 one mark: Important, Nit or Pre-existing. Report only defects you are
 confident are real, and say at the end what you could not check.
 ```
 
-If the repository has a `REVIEW.md`, add: "Follow the review rules in
-`git show <base sha>:REVIEW.md`." Do not tell it what the first reviewer
-found, or which verdict you expect.
+- For a task, `<from sha>` is the commit the task started from. For the final
+  diff it is `git merge-base origin/<base branch> HEAD`, not the tip of the
+  base branch: the tip brings in changes that are not yours.
+- If the base branch has a `REVIEW.md`, add: "Follow the review rules in
+  `git show <merge base sha>:REVIEW.md`." Keep that SHA in every round, so
+  that a change cannot be judged by rules it edited itself.
+- Do not tell it what the first reviewer found, or which verdict you expect.
 
 ## The report
 
 - Check each finding against the code before you act on it. Codex reports many
-  small ones; list those, and do not fix them in the same run unasked.
+  small ones; list those for the user, and do not fix them in the same run
+  unasked.
 - Merge the two reports. A defect both name is one finding.
 - Only an Important finding earns another round. Codex remembers nothing: a
   second round is a new call with the diff since the reviewed commit and its
-  own earlier findings in the brief. The limit of three rounds counts both
-  reviewers together.
+  own earlier findings in the brief. One pass by both reviewers is one round
+  of the three. Quick allows two rounds.
 - The review has failed when the command exits non-zero, the report file is
   missing or empty, or the time is up. Say so in the final report with the
-  reason, and go on with the first reviewer alone. `model_not_found` means the
-  CLI is too old for the configured model.
+  reason, and go on without it. `model_not_found` often means that the CLI is
+  too old for the configured model; it can also be a wrong model name or an
+  account without access to it.

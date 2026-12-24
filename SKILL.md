@@ -96,8 +96,8 @@ reviews and synthesizes, and no delegate runs on Fable.
 | Codex (`codex:codex-rescue`) | GPT, via the Codex CLI config | Peer engineer from a different model family. Seat B of the panel. |
 | `tech-lead:triage` | Haiku 5.5, `effort: high` set by the workflow, read-only | The loop's second check only. |
 
-**Codex prompts.** Start a brief whose answer you need in this turn with
-`--wait`; otherwise the wrapper may return only a job id. For analysis, add a
+**Codex prompts.** Start a `codex:codex-rescue` brief whose answer you need now
+with `--wait`; otherwise the wrapper may return only a job id. For analysis, add a
 line saying the work is read-only; otherwise the wrapper adds `--write`. Put a
 long brief in a file and tell Codex to read it.
 
@@ -265,8 +265,8 @@ rules on the commit, on stopping and on reporting hold for both:
   asked for.
 - **Codex is the standing second reviewer.** When `command -v codex` finds it,
   it also reads the diff of every `high` task and the final diff before a PR
-  opens, beside the first reviewer. `references/codex-review.md` has the call.
-  If it fails, say so in the report and go on.
+  opens: follow `references/codex-review.md`. If it fails, report that and go
+  on.
 - **Use `Agent`, not a Workflow,** and keep its id. A workflow agent cannot be
   sent a message, so its second round would start from nothing.
 - **Brief it with the commit:** base and head SHA, and the plan's "Done
@@ -287,7 +287,7 @@ obstacle: work through it. Do not end the turn with a list of what remains or
 an offer to continue. Stop only where the run cannot move without the user:
 the plan stop in step 1, a decision that is theirs, a destructive or
 irreversible step, or a blocker a person put there on purpose (leave it alone
-and say what you found). Other work continues meanwhile.
+and say what you found). Work that does not need the answer continues.
 
 **Report for a reader who saw none of it.** Before the first dispatch, say in
 a sentence what you are about to do; during the run, give a short update when

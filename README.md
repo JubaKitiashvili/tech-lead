@@ -210,15 +210,15 @@ machine nor ones that the repository's `.claude/settings.json` turns on.
 The Codex plugin's README lists its account and Node.js requirements.
 
 With the Codex CLI installed, Codex is the standing second reviewer. It reads
-the diff of every high-stakes task and the final diff before a PR opens,
-`/tech-lead:quick` included, beside the Claude reviewer. One review takes 1 to
-6 minutes, uses your OpenAI plan, and sends OpenAI the diff and the files it
-reads. To keep a project's code away from it, say so in that project's
-`CLAUDE.md`.
+the diff of every high-stakes task and the final diff before a PR opens, beside
+the Claude review; `/tech-lead:quick` included, where that review is the lead's
+own reading. One review takes 1 to 6 minutes and sends the diff and the files
+it reads to the provider in your Codex configuration, OpenAI by default. To
+keep a project's code away from it, say so in that project's `CLAUDE.md`.
 
 Without Codex:
 
-- reviews run with the Claude reviewer alone;
+- the Claude review stands alone;
 - panels run with seat A alone, and the result says why the second seat was
   empty;
 - the loop parks L3 implementation items as `waiting-infra`.
@@ -363,9 +363,10 @@ built-in skills it can start and names the others for you to type:
 | A web question with no adoption decision | `/deep-research` |
 
 A diff that is likely to need a second round gets one reviewer of its own,
-which the lead continues with `SendMessage` by the agent's id. A review ends
-when no Important finding is open, or after three rounds, with what is left
-brought to you.
+which the lead continues with `SendMessage` by the agent's id. Where the Codex
+CLI is installed, Codex reads the diff of a `high` task and the final diff
+before a PR too. A review ends when no Important finding is open, or after three
+rounds (two in quick), with what is left brought to you.
 
 ### Models and effort
 
@@ -567,7 +568,8 @@ typed decisions whose policy lives in code, never in a model's confidence.
 3. **Dispatch in parallel.** Either several Agent calls or one Workflow run.
 4. **Verify against ground truth.** Check `git status` and `git diff`, then
    run the narrowest real check (typecheck or the affected tests) before
-   building on a result.
+   building on a result. Then the diff is reviewed, by Codex as well where its
+   CLI is installed and the task is `high` or a PR follows.
 5. **Synthesize and decide** in the main session.
 
 ### `/tech-lead:quick`
@@ -597,8 +599,8 @@ The fast lane for a small change that ships as a draft PR.
     device.
   - After two failed fix attempts it stops, and nothing is committed.
 - **Ship.**
-  - It stages explicit paths only, makes one commit, pushes that branch, and
-    opens a **draft** PR.
+  - It stages explicit paths only, makes one commit, has Codex read it where
+    the Codex CLI is installed, pushes that branch, and opens a **draft** PR.
   - It pushes only when you typed the command or asked for a PR. Otherwise it
     stops after the local commit and asks.
   - It never force-pushes, pushes to the base branch, or merges.

@@ -124,13 +124,13 @@ names.
      changed and why;
    - end the message with the commit attribution from the system reminder,
      if there is one.
-3. **Codex reads the commit,** when `command -v codex` finds it: follow
+3. **Authorization check.** If publishing is not authorized (see
+   Authorization above), stop here and ask.
+4. **Codex reads the commit,** when `command -v codex` finds it: follow
    `${CLAUDE_PLUGIN_ROOT}/references/codex-review.md`. Fix an Important
    finding that you confirm in the code, run the checks again, amend the
    commit, and have the change read once more. If one is still open after
    that, stop and report it without pushing.
-4. **Authorization check.** If publishing is not authorized (see
-   Authorization above), stop here and ask.
 5. `git push -u origin feature/<slug>`.
 6. `gh pr create --draft --base <base> --title "<commit subject>" --body …`.
    The body contains:
@@ -138,6 +138,8 @@ names.
    - the changes;
    - verification: the exact commands and their results, plus the UI check
      result or "UI not checked on a device";
+   - Codex's review, when it ran or failed: what was fixed, and each finding
+     left open;
    - risks and notes;
    - the PR attribution line from the system reminder, if there is one.
 
@@ -148,7 +150,7 @@ Report the following:
 - the PR URL (or "not pushed: awaiting approval");
 - the feature branch, and the branch the user started on;
 - a one-line summary of the change;
-- the verification results;
+- the verification results, and what Codex's review found or why it failed;
 - anything that was not verified.
 
 Then add one line: on Claude Code v2.1.330 or later, the user can run
