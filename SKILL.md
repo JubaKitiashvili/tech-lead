@@ -252,17 +252,17 @@ measured there on this plugin's tasks.
 
 **Review.** The diff of a `high` task, the final diff of a run and any diff the
 user asks about get a review. Run the tests, the build and the linter first,
-and commit.
+and commit your own work.
 
 - **Codex is the main reviewer** when `command -v codex` finds it: follow
   `references/codex-review.md`.
 - **Without Codex** (not installed, it failed, or the code may not go to
   another provider) it is `/code-review high <base>..<head>`: without a range
-  it reviews the whole branch, without a level the last one the user typed. On
-  a Fable session, where it can run on Fable, or when it is not offered, start
-  one Opus reviewer with `Agent` and keep its id.
-- **A `high` task gets both,** at the same time: `/code-review` once, as the
-  second look, and Codex for every round.
+  it reviews the whole branch, without a level the last one the user typed.
+- **A `high` task gets both,** where Codex may read the code: at the same time,
+  `/code-review` once, as the second look, and Codex for every round.
+- **`/code-review` can run on Fable.** On a Fable session, or when it is not
+  offered, one Opus reviewer (`Agent`, keep its id) takes its place.
 - **Otherwise one reviewer, more rounds.** Do not fan one diff out over several
   reviewers or lenses: a second round finds more for less. The exceptions are
   `/security-review` for the areas named above, and a review shape the user
@@ -348,7 +348,7 @@ workflow") picks the skill, not Workflow: use the Agent-call forms.
 | High-stakes panel | `Workflow({name: "tech-lead:panel-seats", args: {briefPath, options: [{id, label}, …]}})` |
 | Evaluating an external tool, library, model, or repo | `/tech-lead:research`, which runs `Workflow({name: "tech-lead:research-lanes", …})` |
 | 3+ independent mechanical tasks with disjoint file sets, in one working tree | `Workflow({name: "tech-lead:fanout", args: {repo, tasks: [{id, brief, files: [abs paths]}]}})`; read `references/fanout.md` for its results |
-| One delegate you read as prose, a diff's reviewer included | A plain Agent call |
+| One delegate you read as prose | A plain Agent call. A diff's reviewer: see Review |
 
 When the shape matches, run the script, also for a small run. Always pass
 workflows by `name`, never a `scriptPath` into the plugin folder. If the tool

@@ -126,8 +126,9 @@ names.
      if there is one.
 3. **Authorization check.** If publishing is not authorized (see
    Authorization above), stop here and ask.
-4. **One reviewer reads the commit:** Codex when `command -v codex` finds it,
-   otherwise `/code-review`. Follow
+4. **Have the commit reviewed:** by Codex when `command -v codex` finds it,
+   otherwise by `/code-review`; by both when the user said "proceed anyway" to
+   a high-stakes change. Follow
    `${CLAUDE_PLUGIN_ROOT}/references/codex-review.md`. Fix an Important
    finding that you confirm in the code, run the checks again, amend the
    commit, and have the change read once more. If one is still open after

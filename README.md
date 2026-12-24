@@ -364,9 +364,10 @@ built-in skills it can start and names the others for you to type:
 | Watching a PR after it is open | `/steward` |
 | A web question with no adoption decision | `/deep-research` |
 
-Where the Codex CLI is installed, Codex does the review, not a built-in. On a
-Fable session an Opus reviewer takes the place of `/code-review`. A review ends when no Important finding is open, or after three
-rounds (two in quick), with what is left brought to you.
+Where the Codex CLI is installed, Codex does the review, and `/code-review` only
+adds the second look at a high-stakes task. On a Fable session an Opus reviewer
+takes the place of `/code-review`. A review ends when no Important finding is
+open, or after three rounds (two in quick), with what is left brought to you.
 
 ### Models and effort
 
@@ -557,8 +558,8 @@ typed decisions whose policy lives in code, never in a model's confidence.
 1. **Plan.** Restate the goal, decompose it, and tag each task with who does
    it and with its stakes, `normal` or `high`. A `high` task (auth, billing,
    a migration, concurrency, a public API, a second attempt, or `deep` in
-   your request) raises its Opus reviewer from `high` to `xhigh`, leaves the
-   implementer at `high`, and never goes to Sonnet. When such a task needs the lead's own judgment and your
+   your request) gets a second look from `/code-review` beside Codex, and never
+   goes to Sonnet. When such a task needs the lead's own judgment and your
    session is below `xhigh`, the plan ends with a recommendation to switch
    with `/effort xhigh`; the skill cannot switch for you.
    The plan is shown before anything runs, unless you said to just go.
@@ -599,8 +600,8 @@ The fast lane for a small change that ships as a draft PR.
     device.
   - After two failed fix attempts it stops, and nothing is committed.
 - **Ship.**
-  - It stages explicit paths only, makes one commit, has Codex read it where
-    the Codex CLI is installed, pushes that branch, and opens a **draft** PR.
+  - It stages explicit paths only, makes one commit, has it reviewed by
+    Codex or, without the Codex CLI, by `/code-review`, pushes that branch, and opens a **draft** PR.
   - It pushes only when you typed the command or asked for a PR. Otherwise it
     stops after the local commit and asks.
   - It never force-pushes, pushes to the base branch, or merges.
