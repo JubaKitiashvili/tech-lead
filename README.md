@@ -367,8 +367,8 @@ built-in skills it can start and names the others for you to type:
 Codex does the review where it can, and `/code-review` where it cannot; a
 high-stakes task gets both. An Opus reviewer takes the place of
 `/code-review` on a Fable session, where that skill is not available, and for a
-diff that is not committed. A review ends when no Important finding is
-open, or after three rounds (two in quick), with what is left brought to you.
+diff that is not committed. A review ends when no Important finding is open, or
+after three rounds (two in quick), with what is left brought to you.
 
 ### Models and effort
 

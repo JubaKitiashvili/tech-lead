@@ -129,13 +129,13 @@ names.
 4. **Have the commit reviewed** as
    `${CLAUDE_PLUGIN_ROOT}/references/codex-review.md` says: by Codex when
    `command -v codex` finds it and the code may go there, otherwise by
-   `/code-review`. A commit is a `high` task there when it touches auth, permissions,
-   secrets, billing, a migration, possible data loss, concurrency, or an API or
-   contract that other code depends on, when it is a second attempt, or when the
-   user wrote `deep`. If no
-   reviewer gives a usable report, stop and report that without pushing. Fix an Important
-   finding that you confirm in the code, run the checks again, amend the
-   commit, and have the change read once more. If one is still open after
+   `/code-review`. A commit is a `high` task there when it touches auth,
+   permissions, secrets, billing, a migration, possible data loss, concurrency,
+   or an API or contract that other code depends on, when it is a second
+   attempt, or when the user wrote `deep`. If no reviewer gives a usable report,
+   stop and report that without pushing. Fix an Important finding that you
+   confirm in the code, run the checks again, amend the commit, and have the
+   change read once more. If one is still open after
    that, stop and report it without pushing.
 5. `git push -u origin feature/<slug>`.
 6. `gh pr create --draft --base <base> --title "<commit subject>" --body …`.
