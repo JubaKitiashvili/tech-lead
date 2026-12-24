@@ -8,11 +8,12 @@
 // writes, shell commands, URLs, browser downloads, MCP tools, and reads of the home folder and the
 // temp folders. They are merged with the grants saved in ~/.gemini, so a saved `read_file` grant
 // for a path outside the denied folders still counts, and the home folder is not denied when the
-// run's folder is under it. The `search_web` tool has no permission rule and stays possible.
+// run's folder is under it; the same goes for a temp folder that holds the run's folder. The `search_web` tool has no permission rule and stays possible.
 //
 // The run's folder is deleted when the script ends, also on a timeout, SIGTERM, SIGINT or SIGHUP.
-// It stays after a SIGKILL or when the deletion fails, which the result then says. Helpers of a
-// tool are stopped with it, except one that starts a process group of its own. `agy` keeps its
+// It stays when the deletion fails, which the result then says, and after a SIGKILL, which also
+// leaves a running tool alone. Helpers of a tool are stopped with it, except one that starts a
+// process group of its own. `agy` keeps its
 // own copy of the conversation and its media under ~/.gemini/antigravity-cli.
 //
 // Usage (prints one JSON object on stdout; exit 0 ok, 1 runtime error, 2 usage, 3 unavailable):
@@ -44,6 +45,8 @@ const LOCAL_TRANSCODE_THRESHOLD_BYTES = 4 * 1024 * 1024
 const DOWNLOAD_TIMEOUT_MS = 240_000
 const PROBE_TIMEOUT_MS = 30_000
 const TRANSCODE_TIMEOUT_MS = 180_000
+// For all attempts at one recording together.
+const CONVERT_BUDGET_MS = 2 * TRANSCODE_TIMEOUT_MS
 // After a tool ends, how long a helper of it may keep the output open.
 const DRAIN_MS = 1000
 const MAX_DETAIL_CHARS = 500
@@ -120,9 +123,8 @@ export const MEDIA_SCHEMA = {
 }
 
 // Both spellings of a path that is or goes through a symlink, such as /tmp on macOS.
-const pathForms = p => {
-  try { return [...new Set([p, fs.realpathSync(p)])] } catch { return [p] }
-}
+const realPath = p => { try { return fs.realpathSync(p) } catch { return p } }
+const pathForms = p => [...new Set([p, realPath(p)])]
 const holds = (dir, p) => p === dir || p.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep)
 
 // Settings for one `agy` run (docs/cli/permissions, docs/settings). In `agy`, deny beats ask and
@@ -139,7 +141,7 @@ const holds = (dir, p) => p === dir || p.startsWith(dir.endsWith(path.sep) ? dir
 //   input. Any other path has to be asked for, which ends a headless run without a report, unless
 //   the user saved a grant for it.
 export function agySettings(readable, home = os.homedir(), scratch = null) {
-  const closed = [...new Set([home, os.tmpdir(), '/tmp', scratch].filter(Boolean).flatMap(pathForms))].filter(d => !holds(d, readable))
+  const closed = [...new Set([home, os.tmpdir(), '/tmp', scratch].filter(Boolean).flatMap(pathForms))].filter(d => !holds(realPath(d), realPath(readable)))
   return {
     agentMode: '',
     toolPermission: 'request-review',
@@ -217,7 +219,7 @@ export function shiftTimestampString(loc, offsetSec) {
 // range or a list in one mark, [t=00:05–00:07] or [t=00:10, 00:20].
 export function resolveMarkedTimes(text, offsetSec) {
   if (typeof text !== 'string') return text
-  return text.replace(/\[t=([\d:.,;\s\u2010-\u2015-]*\d:\d\d[\d:.,;\s\u2010-\u2015-]*)\]/g, (_all, t) => shiftTimestampString(t, offsetSec))
+  return text.replace(/\[t=([\d:.,;\s\u2010-\u2015-]{4,100})\]/g, (mark, t) => (/\d:\d\d/.test(t) ? shiftTimestampString(t, offsetSec) : mark))
 }
 
 export function shiftReportTimestamps(report, offsetSec) {
@@ -416,7 +418,7 @@ async function killGroup(pid, graceMs) {
 export function runCmd(bin, args, { cwd, timeoutMs, env, signal, graceMs = 2000 } = {}) {
   return new Promise(resolve => {
     const name = path.basename(bin)
-    let stdout = '', stderr = '', timer = null, ending = false
+    let stdout = '', stderr = '', timer = null, ending = false, tooLong = false, stopDrain = null
     if (signal?.aborted) return resolve({ status: null, stdout, stderr, error: new Error('interrupted') })
     const child = spawn(bin, args, { cwd, env: env || process.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
     const closed = new Promise(done => { child.on('close', done) })
@@ -425,28 +427,65 @@ export function runCmd(bin, args, { cwd, timeoutMs, env, signal, graceMs = 2000 
       ending = true
       clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
-      if (drainMs) await Promise.race([closed, sleep(drainMs)])
+      if (drainMs && !tooLong) {
+        let drainTimer = null
+        await Promise.race([closed, new Promise(done => { stopDrain = done; drainTimer = setTimeout(done, drainMs) })])
+        clearTimeout(drainTimer)
+      }
       if (child.pid) await killGroup(child.pid, graceMs)
       // A process that left the group may still hold these pipes and keep this script alive.
       child.stdout?.destroy()
       child.stderr?.destroy()
-      resolve({ status, stdout, stderr, error })
+      // Also when it was a helper that printed too much, after the tool itself had ended.
+      if (tooLong && !error) resolve({ status: null, stdout, stderr, error: new Error(`${name} printed too much output`) })
+      else resolve({ status, stdout, stderr, error })
     }
     const onAbort = () => end(null, new Error('interrupted'))
     signal?.addEventListener('abort', onAbort, { once: true })
     if (timeoutMs) timer = setTimeout(() => end(null, new Error(`${name} timed out after ${Math.round(timeoutMs / 1000)}s`)), timeoutMs)
-    const tooLong = () => { if (stdout.length + stderr.length > MAX_OUTPUT_CHARS) end(null, new Error(`${name} printed too much output`)) }
-    child.stdout?.setEncoding('utf8').on('data', d => { stdout += d; tooLong() })
-    child.stderr?.setEncoding('utf8').on('data', d => { stderr += d; tooLong() })
+    // Past the limit nothing is kept, whether the tool still runs or its output is being drained.
+    const take = (sofar, d) => {
+      const room = MAX_OUTPUT_CHARS - stdout.length - stderr.length
+      if (tooLong || d.length <= room) return tooLong ? sofar : sofar + d
+      tooLong = true
+      stopDrain?.()
+      end(null)
+      return sofar + d.slice(0, room)
+    }
+    child.stdout?.setEncoding('utf8').on('data', d => { stdout = take(stdout, d) })
+    child.stderr?.setEncoding('utf8').on('data', d => { stderr = take(stderr, d) })
     child.on('error', e => end(null, e))
     child.on('exit', (code, sig) => end(code, sig ? new Error(`${name} was ended by ${sig}`) : undefined, DRAIN_MS))
   })
 }
 
-// Error text for the result: a fixed length, and the end of it, because tools print banners first
-// and the reason last. Proxy URLs may carry a password.
+// Error text comes from tools that saw the user's proxy password, cookies or sign-in, so values that
+// look like a credential are masked: by the name in front of them, or by their own form. Only the
+// value goes, quoted or not, also in JSON that is escaped or cut off.
+const SECRET_NAME = '(?:token|secret|password|passwd|passphrase|signature|credential)[\\w.-]{0,40}'
+  + '|key(?:s|[_.-]?(?:id|value|data|string))?|(?<![a-z])(?:sig|pwd|pass|auth)|session[_-]?id'
+const SECRET_VALUE = '(\\\\*["\'])[\\s\\S]*?(?:(?<!\\\\)\\2|$)|[[{][^\\]}]*[\\]}]?|[^\\s"\'&}\\])]+'
+const SECRET_PAIR = new RegExp(`((?:${SECRET_NAME})[\\\\"']*\\s*(?:=>|[:=]|%3[ad])\\s*)(?:${SECRET_VALUE})`, 'gi')
+const SECRET_FLAG = new RegExp(`(--?[\\w-]{0,40}(?:${SECRET_NAME})\\s+)(?!-)[^\\s"']+`, 'gi')
+const maskSecrets = text => text
+  .replace(/:\/\/[^\s/@]+@/g, '://***@')
+  .replace(/((?:set-)?cookie[\\"']*\s*:\s*[\\"'[]*)[^\r\n"']+/gi, '$1***')
+  .replace(/(authorization[\\"']*\s*(?:[:=]|%3[ad])\s*[\\"'[]*)(?:digest\s[^\r\n]+|(?:[a-z][\w-]*(?:\s|%20)+)?[^\s"'\\}\])]+)/gi, '$1***')
+  .replace(/(\bbearer(?:\s|%20)+(?:tokens?\s+)?["']?)(?!(?:tokens?|auth\w*|is|was|has|not|or|and|for|missing|invalid|required|expired|realm|scheme|error)\b)[^\s"'\\,;&}\])]+/gi, '$1***')
+  // A count, such as "input_tokens": 520, is no secret.
+  .replace(SECRET_PAIR, (all, name) => (/tokens?[\w.-]*[\\"']*\s*[:=]\s*\d{1,9}[,;]*$/i.test(all) && /tokens|count/i.test(name) ? all : `${name}***`))
+  .replace(SECRET_FLAG, '$1***')
+  // Google, JWT, OpenAI and GitHub forms, for a value with no name in front.
+  .replace(/\b(?:ya29\.|AIza|eyJ|sk-|gh[pousr]_)[\w.~+/-]{10,}=*/g, '***')
+
+// Error text for the result: masked, a fixed length, and the end of it, because tools print banners
+// first and the reason last.
+const MAX_MASK_CHARS = 64 * 1024
 const tail = (text, max = MAX_DETAIL_CHARS) => {
-  const t = String(text ?? '').replace(/:\/\/[^\s/@]+@/g, '://***@').trim()
+  let t = String(text ?? '')
+  // A cut can separate a value from its name, so the first word after it goes too.
+  if (t.length > MAX_MASK_CHARS) t = t.slice(-MAX_MASK_CHARS).replace(/^\S+/, '')
+  t = maskSecrets(t).trim()
   return t.length > max ? `…${t.slice(-max)}` : t
 }
 
@@ -467,7 +506,10 @@ const unavailable = (missing, why = '') => ({
 // The variables a media tool gets. They read files from strangers and their messages end up in the
 // result, so the keys and tokens in the user's environment stay out.
 const pick = (env, names) => Object.fromEntries(names.filter(n => env[n] !== undefined).map(n => [n, env[n]]))
-const PROXY_VARS = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'].flatMap(n => [n, n.toLowerCase()])
+const NETWORK_VARS = [
+  ...['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'].flatMap(n => [n, n.toLowerCase()]),
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'REQUESTS_CA_BUNDLE',
+]
 
 export function requiredTools({ mode, opts, fileSizes = [] }) {
   if (mode === 'youtube') return ['agy', 'yt-dlp', 'ffmpeg', 'ffprobe']
@@ -477,7 +519,7 @@ export function requiredTools({ mode, opts, fileSizes = [] }) {
   return needsFfmpeg ? ['agy', 'ffmpeg', 'ffprobe'] : ['agy']
 }
 
-// What a recording holds: { audio: <number of tracks>, pictures: <bool> }, cover art not counted.
+// What a recording holds: { audio, pictures }, the number of tracks of each kind, cover art not counted.
 // Returns { failure } for a file that is no recording, whatever its name says.
 async function probe(src, { ffprobe, exec }) {
   const res = await exec(ffprobe, [
@@ -491,35 +533,44 @@ async function probe(src, { ffprobe, exec }) {
   }
   return {
     audio: streams.filter(x => x.codec_type === 'audio').length,
-    pictures: streams.some(x => x.codec_type === 'video' && !x.disposition?.attached_pic),
+    pictures: streams.filter(x => x.codec_type === 'video' && !x.disposition?.attached_pic).length,
   }
 }
+
+// Puts every sample at its time in the recording: a track that starts late or has a gap would
+// otherwise be heard too early, against the wrong pictures.
+const ON_TIME = 'aresample=async=1:first_pts=0'
 
 // Writes the file `agy` gets: a small video, or a mono audio track, without the metadata of the
 // original (titles, comments, place). Returns { file, warnings } or { failure }.
 async function transcode(src, { outDir, audioOnly, tracks, clip, fps, height, ffmpeg, exec }) {
   const file = path.join(outDir, audioOnly ? 'prepared.m4a' : 'prepared.mp4')
-  const attempt = mix => {
+  const until = Date.now() + CONVERT_BUDGET_MS
+  // `track` is a number, or 'mix' for all of them.
+  const attempt = track => {
     const args = ['-hide_banner', '-v', 'error', '-nostdin', '-nostats', '-progress', 'pipe:1', '-y', ...ONLY_LOCAL_MEDIA]
     if (clip) args.push('-ss', clip.startStr, '-t', String(clip.durationSec))
     args.push('-i', src)
     // The short side gets the size, so an upright phone recording stays readable.
-    if (!audioOnly) args.push('-map', '0:V:0', '-r', String(fps), '-vf', `scale='if(gt(iw,ih),-2,${height})':'if(gt(iw,ih),${height},-2)'`, '-c:v', 'libx264', '-preset', 'fast', '-crf', '28')
-    if (mix) {
-      const all = Array.from({ length: tracks }, (_, i) => `[0:a:${i}]`).join('')
-      args.push('-filter_complex', `${all}amix=inputs=${tracks}:duration=longest[mix]`, '-map', '[mix]')
-    } else if (tracks) args.push('-map', '0:a:0')
+    if (!audioOnly) args.push('-map', '0:V:0', '-r', String(fps), '-vf', `scale='if(gt(iw,ih),-2,${height})':'if(gt(iw,ih),${height},-2)'`, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'fast', '-crf', '28')
+    if (track === 'mix') {
+      const each = Array.from({ length: tracks }, (_, i) => `[0:a:${i}]${ON_TIME}[t${i}];`).join('')
+      const all = Array.from({ length: tracks }, (_, i) => `[t${i}]`).join('')
+      args.push('-filter_complex', `${each}${all}amix=inputs=${tracks}:duration=longest:normalize=0[mix]`, '-map', '[mix]')
+    } else if (tracks) args.push('-map', `0:a:${track}`, '-af', ON_TIME)
     if (tracks) args.push('-ac', '1', '-b:a', '32k', '-c:a', 'aac')
     args.push('-map_metadata', '-1', '-map_metadata:s', '-1', '-map_chapters', '-1', file)
-    return exec(ffmpeg, args, TRANSCODE_TIMEOUT_MS)
+    return exec(ffmpeg, args, Math.min(TRANSCODE_TIMEOUT_MS, until - Date.now()))
   }
   const warnings = []
   // Left alone, ffmpeg keeps one track, so a call recorded as system sound plus microphone would
   // lose a side.
-  let res = await attempt(tracks > 1)
-  if (tracks > 1 && !res.error && res.status !== 0) {
-    warnings.push(`the recording has ${tracks} audio tracks and mixing them failed; only the first one was analyzed`)
-    res = await attempt(false)
+  let res = await attempt(tracks > 1 ? 'mix' : 0)
+  const failed = () => !res.error && res.status !== 0
+  if (tracks > 1 && failed()) {
+    let used = -1
+    while (failed() && used + 1 < tracks && Date.now() < until) res = await attempt(++used)
+    warnings.push(`the recording has ${tracks} audio tracks and mixing them failed; only track ${used + 1} was analyzed`)
   }
   if (res.error || res.status !== 0) return { failure: fail('transcode-failed', describeError(res.error) || res.stderr || 'ffmpeg failed') }
   // ffmpeg exits 0 and writes a file with no content when the clip starts after the end, so read
@@ -639,7 +690,10 @@ async function prepare({ inputs, opts, needed, tools, shareDir, workDir, exec })
     // yt-dlp already cut a YouTube clip.
     clip: opts.mode === 'youtube' ? null : opts.clip,
   })
-  return made.failure ? made : { files: [made.file], fps, warnings: made.warnings }
+  if (made.failure) return made
+  const warnings = [...made.warnings]
+  if (!audioOnly && has.pictures > 1) warnings.push(`the recording has ${has.pictures} picture streams; only the first one was sent`)
+  return { files: [made.file], fps, warnings }
 }
 
 // The reason a report cannot be used, or null. Checks types and required fields; an unknown `kind`
@@ -668,7 +722,7 @@ async function observe({ inputs, opts, needed, model, tools, shareDir, workDir, 
   const exec = (bin, args, timeoutMs) => run(bin, args, {
     cwd: workDir,
     timeoutMs,
-    env: { ...pick(env, ['PATH', 'HOME', 'LANG', ...(bin === tools.ytDlp ? PROXY_VARS : [])]), TMPDIR: workDir },
+    env: { ...pick(env, ['PATH', 'HOME', 'LANG', ...(bin === tools.ytDlp ? NETWORK_VARS : [])]), TMPDIR: workDir },
     signal,
   })
   const ready = await prepare({ inputs, opts, needed, tools, shareDir, workDir, exec })
@@ -808,6 +862,10 @@ export async function runMedia(argv, { env = process.env, home = os.homedir(), r
         timeout_seconds: opts.timeout,
         required_tools: needed,
         missing_tools: missing,
+        // Counting the tracks means opening the file, which a dry run does not do.
+        ...(RECORDING_MODES.has(opts.mode) && !needed.includes('ffmpeg')
+          ? { provisional: 'the tool list can grow: a recording with several audio tracks, or with pictures in audio mode, also needs ffmpeg' }
+          : {}),
       },
     }
   }
@@ -832,7 +890,7 @@ export async function runMedia(argv, { env = process.env, home = os.homedir(), r
   try {
     fs.rmSync(runDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   } catch (e) {
-    result.out.warnings = [...(result.out.warnings || []), `could not delete ${runDir} (${e.code || e.message}); it may still hold copies of the media, delete it by hand`]
+    result.out.warnings = [...(result.out.warnings || []), `could not delete ${runDir} (${e.code || tail(e.message)}); it may still hold copies of the media, delete it by hand`]
   }
   return result
 }

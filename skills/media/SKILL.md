@@ -80,7 +80,7 @@ goes in one piece: `--question='--force does what?'`.
 
 Run it with `run_in_background: true` and `timeout: 1200000`, then wait for it
 to finish. The steps may take up to 840 s together (download 240 s, a look at
-the tracks 30 s, up to two conversions of 180 s, model 210 s), which is more
+the tracks 30 s, conversions 360 s, model 210 s), which is more
 than a foreground command gets. With `--timeout <seconds>` for a longer model
 step, allow that number plus 800 s.
 
@@ -96,13 +96,16 @@ step, allow that number plus 800 s.
 - **Override:** `TECH_LEAD_GEMINI_MODEL` overrides both.
 - **What `agy` may do:** read the copies of the inputs in the run's own
   private folder. The settings deny file writes, shell commands, URLs, browser
-  downloads, MCP tools, and reads of the home folder and the temp folders. Two
-  things stay open: a `read_file` grant the user saved in `agy` for a path
-  outside those folders still counts, and `search_web` has no permission rule.
+  downloads, MCP tools, and reads of the home folder and the temp folders.
+  Three things stay open: a `read_file` grant the user saved in `agy` for a
+  path outside those folders still counts; the home folder or a temp folder is
+  not denied when the run's folder (`/var/tmp/...`) is inside it; and
+  `search_web` has no permission rule.
 - **Symlinks:** the script refuses a symlink as input and names the real file.
   Ask the user before sending that file instead.
-- **`warnings` in the result:** pass them on. They name audio tracks that were
-  left out, actions `agy` refused, or a run folder that could not be deleted.
+- **`warnings` in the result:** pass them on. They name audio tracks or
+  picture streams that were left out, actions `agy` refused, or a run folder
+  that could not be deleted.
 - **`blocked-action` error:** the model tried to go outside those limits and
   `agy` ended the run without a report. It can be a wrong turn of the model or
   text in the media that asked for it; tell the user both. Never rerun `agy`

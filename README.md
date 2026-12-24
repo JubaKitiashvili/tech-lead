@@ -586,20 +586,24 @@ your Google AI subscription — no `GEMINI_API_KEY` required.
   do not guarantee:
   - `agy` merges them with the permissions you saved in it. A saved
     `read_file` grant for a path outside the denied folders still counts.
-  - The home folder is not denied when the run's folder (`/var/tmp/...`) is
-    under it, because that would block the input too.
+  - The home folder or a temp folder is not denied when the run's folder
+    (`/var/tmp/...`) is inside it, as with `TMPDIR=/var/tmp`, because that
+    would block the input too.
   - `agy` has no permission rule for its `search_web` tool, so text inside a
     video or PDF could still make it run a web search.
 - **What the script refuses:** a symlink as input (it names the real file), a
-  file whose extension does not fit the mode, and recordings that are really a
-  list of other files. It also stops when it cannot make its folder in
-  `/var/tmp`; it never falls back to the shared temp folder.
+  file whose extension does not fit the mode, and, where `ffprobe` is
+  installed, a recording that is really a list of other files. Without
+  `ffprobe` a small recording is sent unchecked, with a warning. It also
+  stops when it cannot make its folder in `/var/tmp`; it never falls back to
+  the shared temp folder.
 - **What stays on disk:** the run's folder is deleted when the script ends,
   also on a timeout, Ctrl+C or a normal kill. It can stay behind
   (`/var/tmp/tech-lead-media-*`) after a `SIGKILL` or when the deletion fails;
-  in the second case the result has a warning with the path. The script stops
-  the helpers of the tools it runs, except one that starts its own process
-  group. `agy` keeps its own record of every run, with a copy of the media, in
+  in the second case the result has a warning with the path. A tool that is
+  running when the script gets a `SIGKILL` can go on until it is done or
+  reaches its own time limit. Otherwise the script stops the helpers of the
+  tools it runs, except one that starts its own process group. `agy` keeps its own record of every run, with a copy of the media, in
   `~/.gemini/antigravity-cli/brain/<conversation id>/` and
   `~/.gemini/antigravity-cli/conversations/`. The script prints the id and
   never deletes these; `agy conversations clean` is `agy`'s command for it.

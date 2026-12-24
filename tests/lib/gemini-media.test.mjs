@@ -126,6 +126,11 @@ describe('gemini-media pure helpers', () => {
     assert.equal(shifted.artifacts_shown[0].content, 'alarm 07:30')
     assert.deepEqual(shifted.cannot_see_or_verify, ['Blurry at 02:40'])
     assert.equal(media.resolveMarkedTimes('[t=00:10, 00:20] [t=00:05–00:07] [t=note]', 120), '02:10, 02:20 02:05–02:07 [t=note]')
+    // A mark that never closes: linear, so far below a second (it took 0.8 s with half this length).
+    const open = `[t=${'00:10 '.repeat(35_000)}`
+    const before = process.cpuUsage().user
+    assert.equal(media.resolveMarkedTimes(open, 120), open)
+    assert.ok(process.cpuUsage().user - before < 400_000, 'an unterminated mark is slow')
     const marked = shiftReportTimestamps({ ...report, timeline: [{ ...report.timeline[0], location: '[t=00:03]' }] }, 120)
     assert.equal(marked.timeline[0].location, '02:03', 'a marked location is shifted once')
     assert.equal(shiftReportTimestamps(report, 0).summary, 'Crash at 00:40.', 'the mark goes away without a clip too')
@@ -379,6 +384,15 @@ describe('gemini-media runMedia execution', () => {
     assert.ok(!media.agySettings(path.join(tmp, 'x', 'run'), tmp).permissions.deny.includes(`read_file(${tmp})`))
   }))
 
+  it('does not block its own run folder when a temp folder holds it under another name', () => withTmp(async tmp => {
+    // As with TMPDIR=/var/tmp on macOS, where /var is a link to /private/var.
+    const real = path.join(tmp, 'real'), link = path.join(tmp, 'link')
+    fs.mkdirSync(path.join(real, 'run'), { recursive: true })
+    fs.symlinkSync(real, link)
+    const deny = media.agySettings(path.join(real, 'run'), link).permissions.deny
+    assert.ok(!deny.includes(`read_file(${link})`) && !deny.includes(`read_file(${real})`), deny.join())
+  }))
+
   it('names a blocked action instead of passing on the advice to skip permissions', () => withTmp(async tmp => {
     const env = { PATH: tmp, ...makeFakeTools(tmp, ['agy']) }
     const img = path.join(tmp, 'a.png')
@@ -426,6 +440,7 @@ describe('gemini-media runMedia execution', () => {
       assert.ok(!args.includes('0:V:0'), 'no picture stream is mapped')
       assert.equal(argAfter(args, '-map'), '0:a:0')
       assert.equal(argAfter(args, '-map_metadata'), '-1')
+      assert.equal(argAfter(args, '-af'), 'aresample=async=1:first_pts=0')
     }
   }))
 
@@ -503,15 +518,15 @@ describe('gemini-media runMedia execution', () => {
     assert.deepEqual(calls, [])
   }))
 
-  it('mixes several audio tracks, and warns when only the first one could be used', () => withTmp(async tmp => {
+  it('mixes several audio tracks, and falls back to the first one that works with a warning', () => withTmp(async tmp => {
     const env = { PATH: tmp, ...makeFakeTools(tmp) }
     const src = path.join(tmp, 'call.mp4')
     fs.writeFileSync(src, 'small enough to go out as it is')
-    let mixWorks = true
+    let mixWorks = true, goodTrack = 0
     const analyze = async () => {
       const fake = fakeRun({
         ffprobe: probed('video', 'audio', 'audio'),
-        ffmpeg: args => (args.includes('-filter_complex') && !mixWorks ? { status: 1, stdout: '', stderr: 'no mix' } : converted),
+        ffmpeg: args => ((args.includes('-filter_complex') ? mixWorks : args.includes(`0:a:${goodTrack}`)) ? converted : { status: 1, stdout: '', stderr: 'broken track' }),
         agy: agySuccess('video'),
       })
       const res = await runMedia(['analyze', src], { env, home: tmp, run: fake.run })
@@ -520,12 +535,37 @@ describe('gemini-media runMedia execution', () => {
     }
     const mixed = await analyze()
     assert.equal(mixed.ffmpeg.length, 1)
-    assert.match(argAfter(mixed.ffmpeg[0], '-filter_complex'), /^\[0:a:0\]\[0:a:1\]amix=inputs=2/)
+    assert.match(argAfter(mixed.ffmpeg[0], '-filter_complex'), /amix=inputs=2:duration=longest:normalize=0\[mix\]$/)
     assert.deepEqual(mixed.warnings, [])
     mixWorks = false
     const first = await analyze()
     assert.equal(first.ffmpeg.length, 2)
-    assert.match(first.warnings.join(), /2 audio tracks.*only the first/)
+    assert.match(first.warnings.join(), /2 audio tracks.*only track 1 /)
+    goodTrack = 1
+    const second = await analyze()
+    assert.equal(second.ffmpeg.length, 3)
+    assert.match(second.warnings.join(), /only track 2 /)
+  }))
+
+  it('says when a second picture stream is left out', () => withTmp(async tmp => {
+    const env = { PATH: tmp, ...makeFakeTools(tmp) }
+    const src = path.join(tmp, 'a.mp4')
+    fs.writeFileSync(src, 'a')
+    const analyze = async (...streams) => {
+      const { run } = fakeRun({ ffprobe: probed(...streams), ffmpeg: converted, agy: agySuccess('video') })
+      return (await runMedia(['analyze', src, '--fps', '1'], { env, home: tmp, run })).out.warnings
+    }
+    assert.deepEqual(await analyze('video', 'audio'), [])
+    assert.match((await analyze('video', 'video', 'audio')).join(), /2 picture streams; only the first/)
+  }))
+
+  it('calls the tool list of a dry run provisional when the tracks can change it', () => withTmp(async tmp => {
+    const env = { PATH: tmp, ...makeFakeTools(tmp) }
+    for (const f of ['a.mp4', 'a.png']) fs.writeFileSync(path.join(tmp, f), 'a')
+    const plan = async (...argv) => (await runMedia(['analyze', ...argv, '--dry-run'], { env, home: tmp })).out
+    assert.match((await plan(path.join(tmp, 'a.mp4'))).provisional, /ffmpeg/)
+    assert.equal((await plan(path.join(tmp, 'a.mp4'), '--fps', '1')).provisional, undefined)
+    assert.equal((await plan(path.join(tmp, 'a.png'))).provisional, undefined)
   }))
 
   it('says so when it could not look at the tracks of a file it sends unchanged', () => withTmp(async tmp => {
@@ -600,7 +640,7 @@ describe('gemini-media runMedia execution', () => {
   }))
 
   it('keeps the environment and error details of the tools out of the result', () => withTmp(async tmp => {
-    const secrets = { MY_API_KEY: 'k-1', HTTPS_PROXY: 'http://user:pw@proxy:1', https_proxy: 'http://proxy:2' }
+    const secrets = { MY_API_KEY: 'k-1', HTTPS_PROXY: 'http://user:pw@proxy:1', https_proxy: 'http://proxy:2', SSL_CERT_FILE: '/c.pem', SSL_CERT_DIR: '/c', REQUESTS_CA_BUNDLE: '/b.pem' }
     const env = { PATH: tmp, HOME: tmp, LANG: 'en_US.UTF-8', ...secrets, ...makeFakeTools(tmp) }
     let agyAnswer = agySuccess('youtube')
     const fake = fakeRun({
@@ -613,7 +653,7 @@ describe('gemini-media runMedia execution', () => {
     assert.equal((await analyze()).code, 0)
     const envOf = name => fake.calls.find(c => c.name === name).opts.env
     for (const name of ['ffmpeg', 'ffprobe']) assert.deepEqual(Object.keys(envOf(name)).sort(), ['HOME', 'LANG', 'PATH', 'TMPDIR'], name)
-    assert.deepEqual(Object.keys(envOf('yt-dlp')).sort(), ['HOME', 'HTTPS_PROXY', 'LANG', 'PATH', 'TMPDIR', 'https_proxy'])
+    assert.deepEqual(Object.keys(envOf('yt-dlp')).sort(), ['HOME', 'HTTPS_PROXY', 'LANG', 'PATH', 'REQUESTS_CA_BUNDLE', 'SSL_CERT_DIR', 'SSL_CERT_FILE', 'TMPDIR', 'https_proxy'])
     assert.equal(envOf('agy').MY_API_KEY, 'k-1', 'agy keeps the full environment')
 
     agyAnswer = { status: 1, stdout: JSON.stringify({ status: 'ERROR', error: { message: 'quota', code: 429, request: { token: 'k-1' } } }), stderr: '' }
@@ -622,6 +662,43 @@ describe('gemini-media runMedia execution', () => {
     assert.ok((await analyze()).out.detail.length <= 501)
     agyAnswer = { status: 1, stdout: '', stderr: 'cannot reach http://user:pw@proxy:1' }
     assert.equal((await analyze()).out.detail, 'cannot reach http://***@proxy:1')
+  }))
+
+  it('masks credentials in error text and keeps the rest', () => withTmp(async tmp => {
+    const env = { PATH: tmp, ...makeFakeTools(tmp) }
+    const img = path.join(tmp, 'a.png')
+    fs.writeFileSync(img, 'png')
+    const detailOf = async answer => (await runMedia(['analyze', img], { env, home: tmp, run: fakeRun({ agy: answer }).run })).out.detail
+    const S = 'hunter2SECRET'
+    const texts = {
+      [`401 for Authorization: Bearer ${S} at step 3`]: '401 for Authorization: *** at step 3',
+      [`Proxy-Authorization: Basic ${S}`]: 'Proxy-Authorization: ***',
+      [`Authorization: SAPISIDHASH ${S}`]: 'Authorization: ***',
+      [`sent bearer ${S}, refused`]: 'sent bearer ***, refused',
+      [`GET https://x.test/a?id=7&access_token=${S}&page=2 failed`]: 'GET https://x.test/a?id=7&access_token=***&page=2 failed',
+      [`https://x.test/?X-Goog-Signature=${S}&sig=${S}&key=${S}`]: 'https://x.test/?X-Goog-Signature=***&sig=***&key=***',
+      [`redirect=%2Fa%3Ftoken%3D${S} gone`]: 'redirect=%2Fa%3Ftoken%3D*** gone',
+      [`client_secret = '${S} with spaces' rejected`]: 'client_secret = *** rejected',
+      [`GEMINI_API_KEY=${S} is not valid`]: 'GEMINI_API_KEY=*** is not valid',
+      [`run with --password ${S} again`]: 'run with --password *** again',
+      [`Cookie: a=${S}; b=${S}\nnext line`]: 'Cookie: ***\nnext line',
+      [`used ya29.${S}abc here`]: 'used *** here',
+    }
+    for (const [text, masked] of Object.entries(texts)) {
+      assert.equal(await detailOf({ status: 1, stdout: '', stderr: text }), masked)
+    }
+    // JSON that is cut off, escaped or nested does not parse, and is returned as text.
+    const json = { step: 'login', headers: { Authorization: [`Bearer ${S}`] }, token: { value: S }, password: `a"${S}`, api_keys: [S] }
+    for (const stdout of [JSON.stringify(json).slice(0, -1), JSON.stringify(JSON.stringify(json)).slice(0, -1), `{"step":"login","refresh_token":"${S}`]) {
+      const detail = await detailOf({ status: 1, stdout, stderr: '' })
+      assert.doesNotMatch(detail, /hunter2|SECRET/, stdout)
+      assert.match(detail, /login/)
+    }
+    for (const plain of ['Bearer token is missing', 'authentication required', '"usage":{"input_tokens":520,"output_tokens":11}, quota reached', 'Unexpected token < in JSON', '/Users/x/monkey.mp4: No such file']) {
+      assert.equal(await detailOf({ status: 1, stdout: '', stderr: plain }), plain)
+    }
+    // The cut to the last part of a long text does not free a value from its name.
+    assert.doesNotMatch(await detailOf({ status: 1, stdout: '', stderr: `token=${S.repeat(6000)} end` }), /SECRET/)
   }))
 })
 
@@ -649,10 +726,11 @@ describe('gemini-media with the real ffmpeg', { skip: noFfmpeg }, () => {
 
   it('scales the short side and refuses a clip past the end', () => withTmp(async tmp => {
     const src = path.join(tmp, 'phone.mp4')
-    ffmpeg('-f', 'lavfi', '-i', 'testsrc=d=2:s=180x320:r=10', src)
+    ffmpeg('-f', 'lavfi', '-i', 'testsrc=d=2:s=180x320:r=10', '-pix_fmt', 'yuv444p', src)
     const good = await analyze(tmp, 'video', [src, '--clip', '00:00-00:01', '--height', '144'], describeFile)
     assert.equal(good.code, 0, JSON.stringify(good.out))
     assert.match(good.seen, /width=144\nheight=256\n/)
+    assert.match(good.seen, /pix_fmt=yuv420p\n/)
     const past = await analyze(tmp, 'video', [src, '--clip', '01:00-01:05'])
     assert.equal(past.out.error, 'empty-media', JSON.stringify(past.out))
   }))
@@ -667,6 +745,37 @@ describe('gemini-media with the real ffmpeg', { skip: noFfmpeg }, () => {
     assert.equal(res.code, 0, JSON.stringify(res.out))
     assert.doesNotMatch(res.seen.text, /SECRET|codec_type=video/)
     assert.ok(res.seen.low > -40 && res.seen.high > -40, JSON.stringify(res.seen))
+  }))
+
+  it('keeps every track at its time: late starts, a gap, and a clip across it', () => withTmp(async tmp => {
+    const high = ['-f', 'lavfi', '-i', 'sine=f=2000:d=2'], low = ['-f', 'lavfi', '-i', 'sine=f=440:d=8']
+    const gap = ['-f', 'lavfi', '-i', "sine=f=2000:d=8,aselect='lt(t,2)+gte(t,6)'"]
+    const both = ['-map', '0', '-map', '1']
+    const pictures = ['-f', 'lavfi', '-i', 'testsrc=d=8:s=64x64:r=5']
+    ffmpeg(...low, '-itsoffset', '3', ...high, ...both, path.join(tmp, 'late-second.mp4'))
+    ffmpeg('-itsoffset', '3', ...high, ...low, ...both, path.join(tmp, 'late-first.mp4'))
+    ffmpeg(...low, ...gap, ...both, path.join(tmp, 'gap.mp4'))
+    ffmpeg(...gap, path.join(tmp, 'gap-one-track.mp4'))
+    ffmpeg('-itsoffset', '3', ...high, ...pictures, ...both, path.join(tmp, 'late-only-track.mp4'))
+    // The seconds in which the 2000 Hz tone is heard: 1 for on, 0 for off, measured mid-second.
+    const heard = f => Array.from({ length: 8 }, (_, s) => {
+      const out = spawnSync('ffmpeg', ['-nostdin', '-ss', String(s + 0.25), '-t', '0.5', '-i', f, '-af', 'bandpass=f=2000:w=100,volumedetect', '-vn', '-f', 'null', '-'], { encoding: 'utf8' }).stderr
+      return Number(out.match(/mean_volume: (\S+)/)?.[1] ?? -91) > -40 ? 1 : 0
+    }).join('')
+    const cases = [
+      ['late-second.mp4', '00011000'],
+      ['late-first.mp4', '00011000'],
+      ['gap.mp4', '11000011'],
+      ['gap-one-track.mp4', '11000011'],
+      ['late-only-track.mp4', '00011000'],
+      ['gap.mp4', '10000110', '--clip', '00:01-00:08'],
+      ['gap-one-track.mp4', '00011000', '--clip', '00:03-00:08'],
+    ]
+    for (const [name, want, ...more] of cases) {
+      const res = await analyze(tmp, 'audio', [path.join(tmp, name), '--audio-only', ...more], heard)
+      assert.equal(res.code, 0, `${name}: ${JSON.stringify(res.out)}`)
+      assert.equal(res.seen, want, [name, ...more].join(' '))
+    }
   }))
 
   it('does not follow a list of other files, with or without conversion', () => withTmp(async tmp => {
@@ -763,6 +872,23 @@ ${then}
       }
     }))
   }
+
+  it('keeps the output limit after the tool itself has ended', () => withTmp(async tmp => {
+    const bin = path.join(tmp, 'loud')
+    fs.writeFileSync(bin, `#!/bin/sh\n(trap '' TERM; sleep 0.1; head -c 60000000 /dev/zero | tr '\\0' x) &\necho start\n`, { mode: 0o755 })
+    const res = await media.runCmd(bin, [], { cwd: tmp, timeoutMs: 15_000, graceMs: 200 })
+    assert.match(res.error?.message ?? 'no error', /too much output/)
+    assert.equal(res.status, null)
+    // It ignores SIGTERM and goes on printing, which must not be kept either.
+    assert.ok(res.stdout.length <= 20 * 1024 * 1024, String(res.stdout.length))
+  }))
+
+  it('leaves no timer behind that keeps the script alive', async () => {
+    const timers = () => process.getActiveResourcesInfo().filter(r => r === 'Timeout').length
+    const before = timers()
+    assert.equal((await media.runCmd('/bin/sh', ['-c', 'exit 0'], { timeoutMs: 15_000 })).status, 0)
+    assert.ok(timers() <= before, process.getActiveResourcesInfo().join())
+  })
 
   it('a timeout ends the whole process group', () => withTmp(async tmp => {
     const { bin, started } = writeStubborn(tmp)
