@@ -169,13 +169,14 @@ test('fails and names the file when a doctor module starts processes or opens fi
     'checks/b.mjs': 'export * from "fs"\n',
     'c.mjs': "const fs = await import('node:fs/promises')\n",
     'checks/exec.mjs': "import { spawn } from 'child_process'\n",
+    'remote.mjs': "import fs from 'node:fs'\n",
     'state.mjs': "import fs from 'node:fs'\nimport cp from 'node:child_process'\n",
   }
   for (const [f, text] of Object.entries(bad)) put(f, text)
   put('fine.mjs', "import { tool } from './exec.mjs'\nimport path from 'node:path'\n")
   const r = runCheck(dir)
   assert.equal(r.status, 1)
-  for (const line of ['a.mjs: node:child_process', 'checks/b.mjs: fs', 'c.mjs: node:fs/promises', 'checks/exec.mjs: child_process', 'state.mjs: node:child_process']) assert.ok(r.stdout.includes(line), line)
+  for (const line of ['a.mjs: node:child_process', 'checks/b.mjs: fs', 'c.mjs: node:fs/promises', 'checks/exec.mjs: child_process', 'state.mjs: node:child_process', 'remote.mjs: node:fs']) assert.ok(r.stdout.includes(line), line)
   assert.doesNotMatch(r.stdout, /state\.mjs: node:fs|fine\.mjs/)
 })
 

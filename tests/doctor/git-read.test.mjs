@@ -6,7 +6,7 @@ import path from 'node:path'
 import v8 from 'node:v8'
 import vm from 'node:vm'
 import { spawnSync } from 'node:child_process'
-import { findRoots, isOffsite, openRepo, parseRemote, readBlobs, readGit, sshHosts } from '../../scripts/lib/doctor/git-read.mjs'
+import { findRoots, openRepo, readBlobs, readGit } from '../../scripts/lib/doctor/git-read.mjs'
 import { fakeHome, makeRepo, script, tempDir, treeHash } from './fixture.mjs'
 
 const MB = 1024 * 1024
@@ -15,6 +15,17 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 const beside = (r, name) => path.join(path.dirname(r.dir), name)
 // git without any of the protection, to show that a trap works.
 const plainGit = (cwd, args, env = {}) => spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: '/var/empty', ...env } })
+const REAL_GIT = spawnSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
+// An environment whose git is a script in front of the real one. body runs first and sees "$@".
+function gitInFront(t, body) {
+  const { env } = fakeHome(t), bin = tempDir(t)
+  script(path.join(bin, 'git'), `[ "$1" = --exec-path ] && { echo '${bin}'; exit; }\n${body}\nexec '${REAL_GIT}' "$@"`)
+  return { ...env, PATH: `${bin}:${env.PATH}` }
+}
+// Runs any command with the environment that readGit gives to git, past the list of commands:
+// what the settings alone hold off.
+const underSettings = (t, dir, command) =>
+  readGit(dir, STATUS, { env: gitInFront(t, `for a; do [ "$a" = status ] && exec '${REAL_GIT}' -C '${dir}' ${command}; done`) })
 
 // ---------------------------------------------------------------- nothing runs
 
@@ -49,6 +60,8 @@ function hostile(t) {
     `[log]\n\tshowSignature = true\n[format]\n\tpretty = %G?\n[gpg]\n\tprogram = ${trap('gpg')}`,
     `[credential]\n\thelper = ${trap('credential')}\n[status]\n\tsubmoduleSummary = true\n`,
   ].join('\n'))
+  fs.appendFileSync(path.join(r.dir, '.git/config'), ['named', ''].map(name =>
+    `[hook "${name}"]\n\tevent = post-index-change\n\tcommand = ${trap(`config-hook-${name || 'empty'}`)}\n`).join(''))
   for (const hook of ['post-index-change', 'reference-transaction', 'post-checkout', 'pre-auto-gc']) {
     fs.mkdirSync(beside(r, 'hooks'), { recursive: true })
     fs.copyFileSync(trap(`hook-${hook}`), path.join(beside(r, 'hooks'), hook))
@@ -74,7 +87,7 @@ test('a hostile repository runs nothing', async t => {
   assert.match(await repo.git(['log', '-1', '--format=%H']), /^[0-9a-f]{40}$/)
   await repo.git(['log', '-1'])
   await repo.git(['log', '--raw', '-z', '--format='])
-  await repo.git(['diff-tree', '-r', '-z', '--raw', 'HEAD'])
+  await repo.git(['grep', '--cached', '-zoawE', 'a'])
   await readBlobs(r.dir, [await repo.git(['rev-parse', 'HEAD:a.normal'])], () => {}, { env: r.env })
   await readGit(r.linked, STATUS, { env: r.env })
   assert.deepEqual(r.names(), [])
@@ -90,7 +103,7 @@ test('the fixture can fail: plain git status does run the filter', t => {
   plainGit(r.linked, ['status'])
   plainGit(r.dir, ['-c', 'filter.proc.process=', 'status'])
   plainGit(r.dir, ['log', '-1'])
-  for (const name of ['clean-linked', 'fsmonitor', 'submodule-fsmonitor', 'gpg', 'hook-post-index-change']) assert.ok(r.names().includes(name), `${name}: ${r.names()}`)
+  for (const name of ['clean-linked', 'fsmonitor', 'submodule-fsmonitor', 'gpg', 'hook-post-index-change', 'config-hook-named', 'config-hook-empty']) assert.ok(r.names().includes(name), `${name}: ${r.names()}`)
 })
 
 test('a filter whose name is not valid UTF-8 is UNSAFE_CONFIG', async t => {
@@ -100,23 +113,68 @@ test('a filter whose name is not valid UTF-8 is UNSAFE_CONFIG', async t => {
   await assert.rejects(readGit(r.dir, STATUS), { code: 'UNSAFE_CONFIG' })
 })
 
-test('commands that would run project code are refused before git starts', async t => {
-  const repo = await openRepo(makeRepo(t).dir)
-  for (const args of [
-    ['diff'], ['diff-files'], ['merge-tree', 'a', 'b'], ['stash', 'list'], ['status', '-v'], ['log', '-p'], ['-c', 'x.y=z', 'status'],
-    ['status', '--ignore-submodules=none'],
-  ]) await assert.rejects(repo.git(args), TypeError, args.join(' '))
-  await assert.rejects(repo.git(['status'], { env: {} }), TypeError)
+test('hooks run neither from the hooks folder nor from the config, whatever the command', async t => {
+  const r = hostile(t)
+  await underSettings(t, r.dir, 'update-index --refresh').catch(() => {})
+  assert.deepEqual(r.names(), [])
+  plainGit(r.dir, ['-c', 'filter.proc.process=', 'update-index', '--refresh'])
+  for (const name of ['hook-post-index-change', 'config-hook-named', 'config-hook-empty']) assert.ok(r.names().includes(name), `${name}: ${r.names()}`)
 })
 
-test('vars reach git and cannot undo the protection', async t => {
-  const r = hostile(t)
-  const repo = await openRepo(r.dir, { env: r.env })
-  const vars = { GIT_AUTHOR_NAME: 'z', GIT_AUTHOR_EMAIL: 'z@example.com', GIT_AUTHOR_DATE: '1000000000 +0000', GIT_CONFIG_COUNT: '0', GIT_OPTIONAL_LOCKS: '1' }
-  assert.equal(await repo.git(['var', 'GIT_AUTHOR_IDENT'], { vars }), 'z <z@example.com> 1000000000 +0000')
-  await repo.git(STATUS, { vars })
-  assert.equal(await repo.git(['var', 'GIT_PAGER'], { vars: { GIT_PAGER: 'less' } }), 'cat')
-  assert.deepEqual(r.names(), [])
+test('the project cannot ask for a look into its submodules', async t => {
+  const r = hostile(t), sub = path.join(r.dir, 'sub')
+  r.git('config', 'diff.submodule', 'log')
+  r.git('-C', sub, '-c', 'core.fsmonitor=false', '-c', 'filter.sub.clean=', 'commit', '-q', '--allow-empty', '-m', 'inner')
+  const LONG = ['status', '--ignore-submodules=dirty']
+  assert.match(plainGit(r.dir, ['-c', 'filter.proc.process=', ...LONG]).stdout, /Submodule/)
+  assert.doesNotMatch(await underSettings(t, r.dir, LONG.join(' ')), /Submodule/)
+  assert.match(plainGit(r.dir, ['diff', '--no-ext-diff', '--ignore-submodules=dirty', '--', 'sub']).stdout, /^Submodule sub/m)
+  assert.doesNotMatch(await underSettings(t, r.dir, 'diff --no-ext-diff --ignore-submodules=dirty -- sub'), /^Submodule sub/m)
+})
+
+test('only the commands and options that the doctor needs reach git', async t => {
+  const repo = await openRepo(makeRepo(t, { files: { a: 'a\n' }, remote: 'https://example.com/r' }).dir)
+  const REFUSED = [
+    [], ['diff'], ['diff-files'], ['diff-index', 'HEAD'], ['diff-tree', 'HEAD'], ['show'], ['blame', 'a'], ['whatchanged'], ['describe', '--dirty'], ['read-tree', 'HEAD'],
+    ['update-index', '--refresh'], ['merge-tree', 'a', 'b'], ['stash', 'list'], ['fetch'], ['gc'], ['no-such-command'], ['-c', 'x.y=z', 'status'],
+    // status: long form, a look into submodules, abbreviations
+    ['status'], ['status', '--short'], ...['-v', '-vz', '--verbose', '--verb', '--ignore-submodules=none', '--ignore-submodules=untracked', '--ignore-sub=none', '--no-ignore-submodules', '--no-ignore-sub'].map(o => [...STATUS, o]),
+    // log: whatever prints a patch, checks a signature or takes a format of the project
+    ...['-p', '-u', '--patch', '-U3', '--unified=3', '--patch-with-raw', '--patch-with-stat', '-L1,1:a', '-W', '--binary', '--cc', '-c', '--remerge-diff', '--word-diff', '--color-words',
+      '--submodule=diff', '--diff-merges=on', '--ext-diff', '--textconv', '--show-signature', '--alternate-refs', '--format=%G?', '--format=%H %+GS', '--pretty=format:%GK',
+      '--format=%H\n%G?', '--format=mine', '--pretty=mine', '--format=%(describe)', '--output=x'].map(o => ['log', o]),
+    ['rev-list', '--format=%G?', 'HEAD'], ['rev-list', '--alternate-refs'], ['for-each-ref', '--format=%(signature)'], ['for-each-ref', '--sort=signature'], ['for-each-ref', '--format=%(describe)'],
+    ...['--textconv', '--filters', '--textc', '--filt'].map(o => ['cat-file', o, 'HEAD:a']), ['cat-file', '--batch', '--filters'], ['cat-file', '--batch', '--batch-all-objects'],
+    ...['--textconv', '--textc', '-O', '-Oless', '-zO', '--open-files-in-pager', '--open-f=x', '--recurse-submodules', '--no-index', '-f'].map(o => ['grep', '--cached', o, 'a']), ['grep', 'a'],
+    // what writes
+    ['config', 'a.b', 'c'], ['config', '--unset', 'a.b'], ['config', '--edit'], ['config', '--get', '--file', 'x', 'a.b'], ['remote', 'add', 'x', 'y'], ['remote', 'update'], ['remote', '-v', 'update'],
+    ['worktree', 'prune'], ['worktree'], ['symbolic-ref', 'HEAD', 'refs/heads/x'], ['symbolic-ref', '-d', 'HEAD'], ['commit-tree', 'HEAD^{tree}', '-m', 'x'], ['commit-tree', '-S', 'HEAD^{tree}'],
+  ]
+  for (const args of REFUSED) await assert.rejects(repo.git(args), TypeError, args.join(' '))
+  await assert.rejects(repo.git(STATUS, { env: {} }), TypeError)
+
+  const ALLOWED = [
+    [...STATUS, '--ignore-submodules=dirty'], ['log', '--raw', '-z', '-c', '--no-renames', '--no-abbrev', '--ignore-submodules=none', '--format=', 'HEAD', '--not', '--remotes=origin'],
+    ['log', '-1', '--format=%H%x00%ct'], ['rev-list', '--parents', '--timestamp', '--branches', '--stdin', '--not', '--remotes=origin'], ['rev-list', '--objects', '--all', '--reflog', '--missing=print'],
+    ['rev-list', '--count', 'HEAD..HEAD'], ['cat-file', '--batch-check'], ['ls-files', '-s', '-z'], ['ls-files', '-v'], ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'], ['ls-tree', '-z', '-r', 'HEAD'],
+    ['check-attr', '-z', '--stdin', 'filter'], ['grep', '--cached', '--no-textconv', '-zoawE', 'a'], ['grep', '--cached', '-e', 'a'], ['for-each-ref', '--format=%(refname)'], ['merge-base', '--is-ancestor', 'HEAD', 'HEAD'],
+    ['cherry', 'HEAD', 'HEAD'], ['remote', 'get-url', '--push', '--all', 'origin'], ['config', '--get', 'core.bare'], ['worktree', 'list'], ['symbolic-ref', 'HEAD'],
+  ]
+  for (const args of ALLOWED) await repo.git(args, { input: '' })
+})
+
+test('vars: only names that cannot undo the protection; commit-tree writes where they say', async t => {
+  const r = makeRepo(t, { files: { a: 'a\n' } }), objects = tempDir(t)
+  const repo = await openRepo(r.dir)
+  for (const name of ['GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_99', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_EXTERNAL_DIFF', 'GIT_PAGER', 'PATH']) {
+    await assert.rejects(repo.git(['rev-parse', 'HEAD'], { vars: { [name]: 'x' } }), TypeError, name)
+  }
+  const before = treeHash(r.dir)
+  const who = role => ({ [`GIT_${role}_NAME`]: 'z', [`GIT_${role}_EMAIL`]: 'z@example.com', [`GIT_${role}_DATE`]: '1000000000 +0000' })
+  const vars = { ...who('AUTHOR'), ...who('COMMITTER'), GIT_OBJECT_DIRECTORY: objects, GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(r.dir, '.git/objects') }
+  const oid = await repo.git(['commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', '-squashed'], { vars })
+  assert.match(await repo.git(['cat-file', '-p', oid], { vars }), /^author z <z@example.com> 1000000000 \+0000$/m)
+  assert.equal(treeHash(r.dir), before)
 })
 
 test('a partial clone fetches nothing', async t => {
@@ -329,20 +387,48 @@ test('a plain folder and a bare repository are NOT_A_REPO', async t => {
 })
 
 test('core.worktree does not lead the scan out of the project', async t => {
-  const r = makeRepo(t), other = tempDir(t)
+  const r = makeRepo(t, { files: { a: 'a\n', 'd/b': 'b\n' } }), linked = beside(r, 'linked'), other = tempDir(t)
+  r.git('worktree', 'add', '-q', linked)
+  fs.writeFileSync(path.join(other, 'private.txt'), 'x')
+  fs.writeFileSync(path.join(other, 'a'), 'another a\n')
+  r.git('config', 'extensions.worktreeConfig', 'true')
   r.git('config', 'core.worktree', other)
-  const repo = await openRepo(r.dir)
-  assert.equal(repo.top, r.dir)
-  assert.deepEqual(repo.worktrees.map(w => w.path), [r.dir])
+  r.git('-C', linked, 'config', '--worktree', 'core.worktree', other)
+  assert.match(plainGit(r.dir, STATUS).stdout, /private/, 'the trap works')
+
+  const OTHERS = ['ls-files', '--others', '-z']
+  for (const dir of [r.dir, linked]) {
+    const repo = await openRepo(dir)
+    assert.equal(repo.top, dir)
+    assert.deepEqual(repo.worktrees.map(w => w.path), [r.dir, linked])
+    for (const args of [STATUS, OTHERS]) {
+      assert.equal(await repo.git(args), '', args[0])
+      for (const w of repo.worktrees) assert.equal(await repo.gitIn(w.path, args), '', args[0])
+      assert.equal(await readGit(path.join(dir, 'd'), args), '', args[0])
+    }
+  }
+  // Without a .git beside it, too.
+  r.git('clone', '-q', '--bare', r.dir, beside(r, 'bare'))
+  r.git('-C', beside(r, 'bare'), 'config', 'core.bare', 'false')
+  r.git('-C', beside(r, 'bare'), 'config', 'core.worktree', other)
+  assert.doesNotMatch(await readGit(beside(r, 'bare'), OTHERS), /private/)
+  // And no option of a call lets go of it.
+  for (const opts of [{ pinned: false }, { workTree: other }]) assert.equal(await readGit(r.dir, STATUS, opts), '')
+})
+
+test('a submodule keeps its own folder', async t => {
+  const inner = makeRepo(t, { files: { a: 'a\n' } }), r = makeRepo(t)
+  r.git('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', inner.dir, 'sub')
+  fs.writeFileSync(path.join(r.dir, 'sub/new'), '')
+  assert.equal(await (await openRepo(path.join(r.dir, 'sub'))).git(STATUS), '? new\0')
 })
 
 test('a repository of another user is NOT_OWNED, a broken configuration UNSAFE_CONFIG', async t => {
   const r = makeRepo(t), { env } = fakeHome(t)
   // git has a switch for its own tests; a git in front of the real one sets it.
-  const bin = tempDir(t)
-  const real = spawnSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
-  script(path.join(bin, 'git'), `[ "$1" = --exec-path ] && { echo '${bin}'; exit; }\nGIT_TEST_ASSUME_DIFFERENT_OWNER=1 exec '${real}' "$@"`)
-  await assert.rejects(openRepo(r.dir, { env: { ...env, PATH: `${bin}:${env.PATH}` } }), { code: 'NOT_OWNED' })
+  const foreign = gitInFront(t, 'export GIT_TEST_ASSUME_DIFFERENT_OWNER=1')
+  await assert.rejects(openRepo(r.dir, { env: foreign }), { code: 'NOT_OWNED' })
+  await assert.rejects(readGit(r.dir, STATUS, { env: foreign }), { code: 128 })
   fs.appendFileSync(path.join(r.dir, '.git/config'), '[broken\n')
   await assert.rejects(openRepo(r.dir, { env }), { code: 'UNSAFE_CONFIG' })
 })
@@ -351,7 +437,7 @@ test('readGit: text without its last newline, bytes, input, and the exit status 
   const r = makeRepo(t, { files: { a: 'a\n\n' } })
   assert.equal(await readGit(r.dir, ['cat-file', '-p', 'HEAD:a']), 'a\n')
   assert.deepEqual(await readGit(r.dir, ['cat-file', '-p', 'HEAD:a'], { buffer: true }), Buffer.from('a\n\n'))
-  assert.equal(await readGit(r.dir, ['hash-object', '--stdin'], { input: 'a\n\n' }), r.git('rev-parse', 'HEAD:a'))
+  assert.equal(await readGit(r.dir, ['cat-file', '--batch-check=%(objecttype)'], { input: 'HEAD:a\n' }), 'blob')
   await assert.rejects(readGit(r.dir, ['rev-parse', '--verify', 'secret-branch']), e => {
     assert.equal(e.code, 128)
     assert.ok(!JSON.stringify([e, e.message, Object.keys(e)]).includes('secret-branch'))
@@ -359,102 +445,49 @@ test('readGit: text without its last newline, bytes, input, and the exit status 
   })
 })
 
-// ---------------------------------------------------------------- remotes
-
-test('refs: null for another push host and for two push URLs; kept for https to fetch and ssh to push of one repository', async t => {
-  const URL_ = 'https://github.com/o/r.git', RULE = '+refs/heads/*:refs/remotes/origin/*'
-  for (const [what, change, want] of [
-    ['one URL', [], true],
-    ['ssh to push', [['remote.origin.pushurl', 'git@github.com:O/r']], true],
-    ['ssh on port 443', [['remote.origin.pushurl', 'ssh://git@ssh.github.com:443/o/r.git']], true],
-    ['insteadOf leads to the same place', [['url.git@github.com:.pushInsteadOf', 'https://github.com/']], true],
-    ['another push host', [['remote.origin.pushurl', 'https://example.com/o/r.git']], false],
-    ['another push path', [['remote.origin.pushurl', 'https://github.com/o/r2.git']], false],
-    ['a push folder on this Mac', [['remote.origin.pushurl', '../r']], false],
-    ['two push URLs', [['remote.origin.pushurl', URL_], ['remote.origin.pushurl', 'https://example.com/o/r.git']], false],
-    ['two URLs', [['remote.origin.url', 'https://example.com/o/r.git']], false],
-    ['pushInsteadOf leads elsewhere', [['url./backup/.pushInsteadOf', 'https://github.com/']], false],
-    ['a second fetch rule', [['remote.origin.fetch', '+refs/tags/*:refs/tags/*']], false],
-    ['another remote writes there', [['remote.b.url', '../b'], ['remote.b.fetch', RULE]], false],
-    ['a remote with a name below it', [['remote.origin/b.url', '../b'], ['remote.origin/b.fetch', '+refs/heads/*:refs/remotes/origin/b/*']], false],
-    ['another remote beside it', [['remote.b.url', '../b'], ['remote.b.fetch', '+refs/heads/*:refs/remotes/b/*']], true],
-  ]) {
-    const r = makeRepo(t, { remote: URL_ })
-    for (const [key, value] of change) r.git('config', '--add', key, value)
-    const origin = (await openRepo(r.dir)).remotes.find(x => x.name === 'origin')
-    assert.equal(origin.refs, want ? 'refs/remotes/origin/' : null, what)
-    assert.equal(origin.url, URL_, what)
-    assert.equal(origin.offsite, true, what)
+test('a git below 2.40 is OLD_GIT; the version is asked once per git file', async t => {
+  const r = makeRepo(t), log = path.join(tempDir(t), 'log')
+  const says = answer => gitInFront(t, `[ "$1" = --version ] && { echo x >> '${log}'; echo '${answer}'; exit; }`)
+  for (const answer of ['git version 2.39.5', 'git version 1.9', 'git version 2.4.0', 'something else']) {
+    const env = says(answer)
+    await assert.rejects(openRepo(r.dir, { env }), { code: 'OLD_GIT' }, answer)
+    await assert.rejects(readGit(r.dir, STATUS, { env }), { code: 'OLD_GIT' }, answer)
+    await assert.rejects(readBlobs(r.dir, [], () => {}, { env }), { code: 'OLD_GIT' }, answer)
   }
+  fs.rmSync(log)
+  for (const answer of ['git version 2.40.0', 'git version 3.0.0.rc1', 'git version 2.54.0 (Apple Git-157)']) {
+    const env = says(answer)
+    await openRepo(r.dir, { env })
+    await readGit(r.dir, STATUS, { env })
+  }
+  assert.equal(fs.readFileSync(log, 'utf8'), 'x\n'.repeat(3))
 })
 
-test('remotes: insteadOf is applied, a missing fetch rule, a local one, odd names', async t => {
-  const r = makeRepo(t, { remote: 'hub:o/r' })
-  r.git('config', 'url.https://github.com/.insteadOf', 'hub:')
-  r.git('config', 'remote.backup.url', '../backup.git')
-  r.git('config', 'remote.-dash.url', 'https://example.com/a')
-  r.git('config', 'remote.none.fetch', 'x')
-  const remotes = Object.fromEntries((await openRepo(r.dir)).remotes.map(({ name, ...rest }) => [name, rest]))
-  assert.deepEqual(remotes.origin, { url: 'https://github.com/o/r', pushUrls: ['https://github.com/o/r'], offsite: true, refs: 'refs/remotes/origin/' })
-  assert.deepEqual(remotes.backup, { url: '../backup.git', pushUrls: ['../backup.git'], offsite: false, refs: null })
-  assert.deepEqual(remotes['-dash'], { url: 'https://example.com/a', pushUrls: ['https://example.com/a'], offsite: true, refs: null })
-  assert.deepEqual([remotes.none.offsite, remotes.none.refs], [false, null])
+test('too many filters or worktree records are UNSAFE_CONFIG', { timeout: 60000 }, async t => {
+  const many = makeRepo(t)
+  fs.appendFileSync(path.join(many.dir, '.git/config'), Array.from({ length: 20000 }, (_, i) => `[filter "${'x'.repeat(40)}${i}"]\n\tclean = false\n`).join(''))
+  await assert.rejects(openRepo(many.dir), { code: 'UNSAFE_CONFIG' })
+  await assert.rejects(readGit(many.dir, STATUS), { code: 'UNSAFE_CONFIG' })
+
+  const r = makeRepo(t), records = path.join(r.dir, '.git/worktrees')
+  for (let i = 0; i < 1000; i++) fs.mkdirSync(path.join(records, String(i)), { recursive: true })
+  await openRepo(r.dir)
+  fs.mkdirSync(path.join(records, 'one-more'))
+  await assert.rejects(openRepo(r.dir), { code: 'UNSAFE_CONFIG' })
+  assert.throws(() => findRoots(r.dir), { code: 'UNSAFE_CONFIG' })
 })
 
-test('offsite', () => {
-  for (const [url, want] of [
-    ['git@host:a/b', true], ['https://h/a', true], ['backup.git', false], ['../b', false], ['file:///b', false], ['C:/b', false],
-    ['host:b', true], ['ssh://h/a', true], ['FILE:///b', false], ['C:\\b', false], ['./a:b', false], ['/a:b/c', false], ['[::1]:a', true], ['', false],
-  ]) assert.equal(isOffsite(url), want, url)
-})
-
-const TOKEN = ['gh', 'p_', 'x'.repeat(36)].join('')
-const HUB = { kind: 'github', host: 'github.com', path: 'o/r', owner: 'o', repo: 'r', credential: false }
-const other = (host, place, credential = false) => ({ kind: 'other-host', host, path: place, credential })
-const URLS = [
-  ['https://github.com/o/r', HUB], ['https://github.com/o/r.git', HUB], ['https://github.com/o/r/', HUB], ['https://www.github.com/o/r', HUB],
-  ['HTTPS://GitHub.com/o/r', HUB], ['git@github.com:o/r.git', HUB], ['github.com:/o/r', HUB], ['ssh://git@github.com/o/r.git', HUB],
-  ['ssh://git@ssh.github.com:443/o/r.git', HUB], ['git://github.com/o/r', HUB], ['work:o/r.git', HUB], ['ssh://git@work/o/r', HUB],
-  ['https://github.com/O/R.js', { ...HUB, path: 'O/R.js', owner: 'O', repo: 'R.js' }],
-  ['https://me@github.com/o/r', HUB],
-  [`https://${TOKEN}@github.com/o/r`, { ...HUB, credential: true }],
-  [`https://me:${TOKEN}@github.com/o/r`, { ...HUB, credential: true }],
-  [`https://x:${'pw'}@example.com/o/r`, other('example.com', 'o/r', true)],
-  ['https://example.com/r?private_token=x', other('example.com', 'r', true)],
-  // An alias counts for ssh only.
-  ['https://work/o/r', other('work', 'o/r')], ['git@example.com:group/sub/r.git', other('example.com', 'group/sub/r')],
-  ['https://example.com:443/r', other('example.com', 'r')], ['ssh://git@example.com:2222/r', other('example.com:2222', 'r')], ['[::1]:r', other('::1', 'r')],
-  ['https://github.com/o', { kind: 'unparsed', credential: false }], ['https://github.com/o/r/tree/x', { kind: 'unparsed', credential: false }],
-  ['https://github.com/o/..', { kind: 'unparsed', credential: false }], ['ext::sh -c x', { kind: 'unparsed', credential: false }],
-  ['git@-oProxyCommand=x:o/r', { kind: 'unparsed', credential: false }], ['ssh://-oProxyCommand=x/o/r', { kind: 'unparsed', credential: false }],
-  ['https://a b/o/r', { kind: 'unparsed', credential: false }], ['https://github.com/o/r\nx', { kind: 'unparsed', credential: false }],
-  ['/srv/r.git', { kind: 'local', path: '/srv/r.git', credential: false }], ['../r/', { kind: 'local', path: '../r', credential: false }],
-  ['file:///srv/a%20b', { kind: 'local', path: '/srv/a b', credential: false }], ['C:\\r', { kind: 'local', path: 'C:\\r', credential: false }],
-]
-
-test('remote forms', () => {
-  const asked = []
-  const fakeSsh = host => { asked.push(host); return host === 'work' ? 'github.com' : host }
-  for (const [url, want] of URLS) assert.deepEqual(parseRemote(url, fakeSsh), want, url)
-  assert.ok(asked.length && asked.every(host => /^[a-z]/i.test(host)), String(asked))
-})
-
-test('sshHosts asks ssh -G once per host, and never with an option or a github.com', async t => {
-  const dir = tempDir(t), log = path.join(dir, 'log')
-  script(path.join(dir, 'bin/ssh'), `echo "$@" >> '${log}'\n[ "$3" = broken ] && exit 1\necho user x; echo hostname github.com`)
-  const lookup = await sshHosts(['work:o/r', 'git@work:o/r2', 'git@github.com:o/r', 'broken:o/r', '-oProxyCommand=x:o/r', 'https://example.com/r', '../r'], {
-    env: { PATH: `${dir}/bin:${process.env.PATH}` }, roots: [],
-  })
-  assert.deepEqual(['work', 'broken', 'never-asked'].map(lookup), ['github.com', 'broken', 'never-asked'])
-  assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), ['-G -- work', '-G -- broken'])
-  const without = await sshHosts(['work:o/r'], { env: { PATH: `${dir}/bin` }, roots: [dir] })
-  assert.equal(without('work'), 'work')
-})
-
-test('an ssh alias counts when fetch and push are compared', async t => {
-  const r = makeRepo(t, { remote: 'https://github.com/o/r' }), bin = tempDir(t), { env } = fakeHome(t)
-  script(path.join(bin, 'ssh'), 'echo hostname github.com')
-  r.git('config', 'remote.origin.pushurl', 'work:o/r')
-  const open = PATH => openRepo(r.dir, { env: { ...env, PATH } })
-  assert.equal((await open(`${bin}:${env.PATH}`)).remotes[0].refs, 'refs/remotes/origin/')
+test('a worktree record that names / or the folder of git is UNSAFE_CONFIG, one that names another folder is not', async t => {
+  const env = gitInFront(t, ''), bin = env.PATH.split(':')[0]
+  for (const [folder, bad] of [['/', true], [bin, true], [path.dirname(bin), true], [tempDir(t), false]]) {
+    const r = makeRepo(t), record = path.join(r.dir, '.git/worktrees/x')
+    fs.mkdirSync(record, { recursive: true })
+    fs.writeFileSync(path.join(record, 'gitdir'), `${path.join(folder, '.git')}\n`)
+    fs.writeFileSync(path.join(record, 'commondir'), '../..\n')
+    fs.writeFileSync(path.join(record, 'HEAD'), 'ref: refs/heads/main\n')
+    if (bad) {
+      await assert.rejects(openRepo(r.dir, { env }), { code: 'UNSAFE_CONFIG' }, folder)
+      await assert.rejects(readGit(r.dir, STATUS, { env }), { code: 'UNSAFE_CONFIG' }, folder)
+    } else assert.equal((await openRepo(r.dir, { env })).worktrees[1].prunable, true)
+  }
 })
