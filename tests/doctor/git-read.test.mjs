@@ -256,6 +256,16 @@ test('readBlobs: 200 MB of versions pass with little memory; the deadline stops 
   const gc = vm.runInNewContext('gc')
   gc()
   const start = process.memoryUsage().arrayBuffers
+  // Node frees the memory of a collected buffer a little later, in another thread, so one look
+  // right after gc() also counts dead buffers. What is still there after a second is held.
+  const held = async () => {
+    for (let i = 0; ; i++) {
+      gc()
+      const bytes = process.memoryUsage().arrayBuffers - start
+      if (bytes < 20 * MB || i === 20) return bytes
+      await wait(50)
+    }
+  }
   let n = 0, most = 0, inside = 0
   await readBlobs(r.dir, oids, async (oid, bytes) => {
     assert.equal(++inside, 1, 'one at a time')
@@ -263,7 +273,7 @@ test('readBlobs: 200 MB of versions pass with little memory; the deadline stops 
     assert.equal(bytes.length, MB - 1)
     assert.equal(bytes.toString('latin1', 0, 20).split('\n')[0], `version ${n}`)
     if (n === 1) await wait(300) // time enough to read far ahead, for a reader that does
-    if (n % 20 === 1) { gc(); most = Math.max(most, process.memoryUsage().arrayBuffers - start) }
+    if (n % 20 === 1) most = Math.max(most, await held())
     inside--
   })
   assert.equal(n, COUNT)
