@@ -8,16 +8,15 @@
 // short notice that Claude Code adds to the lead's context: where the plan is, how far it got, and
 // the command that restores it. The plan file is the record; the summary is not.
 //
-// One session owns a run: the plan's `session_id` is the session that changed it last, and
-// another session's plan is not announced. A plan that names no session (from before 1.1.0) is.
+// One session owns a run: only a plan whose `session_id` is this session is announced. Another
+// session's plan is not, and neither is one that names no session (from before 1.1.0).
 //
 // The project is the first of these with such a plan: the git top level of cwd (when cwd
 // is in a working tree), cwd itself, then each ancestor of cwd, at most MAX_UP levels up and
 // never the home directory or the filesystem root or above them. A plan can sit at a workspace
 // folder holding several repositories, so a session started in one of them finds it. A
 // candidate the CLI refuses (a folder below a repository's top level is not-toplevel) is
-// skipped; after one whose plans cannot be read, only a plan that names this session counts, since
-// the unreadable one may be the run meant. Every child has a timeout and the whole search a deadline (BUDGET_MS).
+// skipped, and so is one whose plans cannot be read. Every child has a timeout and the whole search a deadline (BUDGET_MS).
 //
 // stdin: the hook input JSON (cwd, transcript_path, session_id). stdout: the notice, or nothing
 // when no candidate has such a plan, or anything fails. Always exits 0: a hook that fails here must never get in
@@ -57,22 +56,17 @@ const candidates = (cwd, top, home) => {
 // This session's open run of the project for cwd, as `plan-graph.mjs status` reports it; null when
 // none. `status` itself prefers the plan of the session in CLAUDE_CODE_SESSION_ID.
 export const openRun = (cwd, session, env = process.env) => {
-  if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return null
+  if (typeof cwd !== 'string' || !path.isAbsolute(cwd) || !session) return null
   const deadline = Date.now() + BUDGET_MS
   const left = cap => Math.min(cap, deadline - Date.now())
   const top = toplevel(cwd, left(5000))
-  let unread = false
   for (const P of candidates(path.resolve(cwd), top, env.HOME || os.homedir())) {
     const timeout = left(10000)
     if (timeout <= 0) return null
-    const r = spawnSync(process.execPath, [CLI, 'status', P], { encoding: 'utf8', timeout, env: { ...env, CLAUDE_CODE_SESSION_ID: session || '' } })
+    const r = spawnSync(process.execPath, [CLI, 'status', P], { encoding: 'utf8', timeout, env: { ...env, CLAUDE_CODE_SESSION_ID: session } })
     let out
-    try { out = JSON.parse(r.stdout) } catch { out = null }
-    if (out && out.state === 'ok' && out.finished === false) {
-      if (out.session_id ? out.session_id === session : !unread) return { P, ...out }
-    } else if (!out || (out.state === 'error' && out.error !== 'not-toplevel')) {
-      unread = true
-    }
+    try { out = JSON.parse(r.stdout) } catch { continue }
+    if (out && out.state === 'ok' && out.finished === false && out.session_id === session) return { P, ...out }
   }
   return null
 }

@@ -317,10 +317,10 @@ Never pick `max` for a delegate; the one exception is panel seat A, in
 **Effort recommendation.** The session's effort when this skill loaded:
 `${CLAUDE_EFFORT}`. If that is below `xhigh` and a `high` task needs your own
 judgment (reconciling a split panel, an ambiguous long goal, a second attempt
-after a failure), end the plan with these lines; otherwise print nothing. On a Fable session
-name the one turn, not the run. If it
-shows a placeholder, not a level, add "if you are not on it already". When the
-run ends, remind the user in one line to go back.
+after a failure), end the plan with these lines (on a Fable session with "this
+turn" for "this run"); otherwise print nothing. If it shows a placeholder, not
+a level, add "if you are not on it already". When the run ends, remind the
+user in one line to go back.
 
 ```
 Effort: xhigh recommended for this run.

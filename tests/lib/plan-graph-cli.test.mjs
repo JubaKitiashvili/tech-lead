@@ -352,12 +352,15 @@ test('state root: create writes under TECH_LEAD_STATE; an old plan under the cac
   assert.deepEqual(both(['list', fx.P]).out.runs.map(r => r.run_id), [fresh.run_id, old.run_id], 'newest first, over both places')
   assert.equal(both(['status', fx.P]).out.run_id, fresh.run_id)
 
-  // With a broken old place the run meant may be the one that cannot be seen: only --run or the
-  // session's own plan is taken, and nothing is written elsewhere.
+  // With a broken old place the run meant may be the one that cannot be seen: a command needs
+  // --run, except a status of the session's own plan, and nothing is written elsewhere.
   fs.writeFileSync(old.file, 'not json')
   for (const args of [['status', fx.P], ['mark', fx.P, '--task', 'lib', '--status', 'running']]) assert.equal(both(args).out.error, 'corrupt-plan')
   assert.equal(both(['mark', fx.P, '--run', fresh.run_id, '--task', 'lib', '--status', 'running'], later, { CLAUDE_CODE_SESSION_ID: 's1' }).code, 0)
   assert.equal(both(['status', fx.P], later, { CLAUDE_CODE_SESSION_ID: 's1' }).out.run_id, fresh.run_id)
+  for (const args of [['next', fx.P], ['mark', fx.P, '--task', 'lib', '--status', 'done'], ['add', fx.P, '--json', JSON.stringify(main('x'))]]) {
+    assert.equal(both(args, later, { CLAUDE_CODE_SESSION_ID: 's1' }).out.error, 'corrupt-plan', args[0])
+  }
   assert.equal(both(['status', fx.P, '--run', fresh.run_id]).code, 0)
   const list = both(['list', fx.P]).out
   assert.deepEqual([list.runs.map(r => r.run_id), /not a JSON object/.test(list.old_store_error)], [[fresh.run_id], true])

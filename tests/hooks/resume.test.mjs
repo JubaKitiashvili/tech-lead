@@ -21,7 +21,7 @@ const tmp = (t, prefix) => {
 const project = t => {
   const P = tmp(t, 'tl-resume-')
   execFileSync('git', ['init', '-q', P])
-  return { t, P, env: { ...process.env, CLAUDE_CODE_SESSION_ID: '', TECH_LEAD_STATE: '', TECH_LEAD_CACHE: tmp(t, 'tl-resume-cache-') } }
+  return { t, P, env: { ...process.env, CLAUDE_CODE_SESSION_ID: 's-1', TECH_LEAD_STATE: '', TECH_LEAD_CACHE: tmp(t, 'tl-resume-cache-') } }
 }
 const cli = (fx, args) => JSON.parse(spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', env: fx.env }).stdout)
 // The hook's input, with a transcript in which /tech-lead was started unless the case gives one.
@@ -29,7 +29,7 @@ const hook = (fx, input) => {
   let stdin = input
   try {
     const j = JSON.parse(input)
-    if (j.cwd && !('transcript_path' in j)) stdin = JSON.stringify({ ...j, transcript_path: transcript(fx.t) })
+    if (j.cwd) stdin = JSON.stringify({ transcript_path: transcript(fx.t), session_id: 's-1', ...j })
   } catch { /* unusable input goes in as it is */ }
   return spawnSync(process.execPath, [SCRIPT], { input: stdin, encoding: 'utf8', env: fx.env })
 }
@@ -67,7 +67,7 @@ test('one session owns a run: another session\'s plan is not announced, the own 
   const r = at('s-own')
   assert.ok(r.stdout.includes(` --run ${own}\n`))
   assert.ok(r.stdout.includes(`Pass --run ${own} to every later`))
-  for (const sid of ['s-new', undefined]) assert.deepEqual([at(sid).status, at(sid).stdout], [0, ''], String(sid))
+  for (const sid of ['s-new', '', null]) assert.deepEqual([at(sid).status, at(sid).stdout], [0, ''], String(sid))
 })
 
 test('a plan of this session at a workspace folder is found past another session\'s plan and an unreadable one', t => {
@@ -79,6 +79,11 @@ test('a plan of this session at a workspace folder is found past another session
   const at = session_id => hook(fx, JSON.stringify({ cwd: api, session_id })).stdout
   assert.ok(at('s-own').includes(` --run ${own}\n`))
   fs.writeFileSync(other.file, 'not json')
+  assert.ok(at('s-own').includes(` --run ${own}\n`))
+  assert.equal(at('s-new'), '')
+  // A plan that names no session is nobody's, and does not hide this session's own.
+  fs.rmSync(other.file)
+  cli(as(''), ['create', api, '--json', DRAFT])
   assert.ok(at('s-own').includes(` --run ${own}\n`))
   assert.equal(at('s-new'), '')
 })
@@ -119,7 +124,7 @@ test('hooks.json registers the hook on SessionStart for compact and resume, by a
 const workspace = t => {
   const W = tmp(t, 'tl-resume-ws-')
   for (const r of ['api', 'web']) execFileSync('git', ['init', '-q', path.join(W, r)])
-  return { t, P: W, env: { ...process.env, CLAUDE_CODE_SESSION_ID: '', TECH_LEAD_STATE: '', TECH_LEAD_CACHE: tmp(t, 'tl-resume-ws-cache-') } }
+  return { t, P: W, env: { ...process.env, CLAUDE_CODE_SESSION_ID: 's-1', TECH_LEAD_STATE: '', TECH_LEAD_CACHE: tmp(t, 'tl-resume-ws-cache-') } }
 }
 const WS_DRAFT = JSON.stringify({ goal: 'cross-repo', tasks: [{ id: 'a', title: 't', executor: 'main', files: ['api/src/', 'web/src/'] }] })
 

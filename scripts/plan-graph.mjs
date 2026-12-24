@@ -52,8 +52,8 @@
 // Without --run a command takes the unfinished plan of the calling session (session_id, from
 // CLAUDE_CODE_SESSION_ID; create, mark and add record it), else the newest plan that is not
 // finished (run_ids sort by time); none: exit 3 refused no-open-run; more than one open:
-// other_open_runs: <n others>. With plans in the old place that cannot be read, only the
-// session's own plan is taken without --run; list names them in old_store_error.
+// other_open_runs: <n others>. With plans in the old place that cannot be read, every command but
+// list, and status of the session's own plan, needs --run; list names them in old_store_error.
 // validate, create and add take the draft from --file <path> or inline from --json <text>, exactly
 // one of the two (inline needs no file and no shell redirection).
 // A --run naming no plan: exit 3 refused no-such-run. An unreadable or non-JSON input file: exit
@@ -209,9 +209,10 @@ const sessionOf = env => (typeof env.CLAUDE_CODE_SESSION_ID === 'string' && env.
 const owned = (plan, env) => (sessionOf(env) ? { ...plan, session_id: sessionOf(env) } : plan)
 
 // The run a command acts on: --run, else this session's newest unfinished plan, else the newest
-// unfinished one. {file, plan, other}. When the old store cannot be read and the session has no plan
-// of its own, that failure is the answer: the run meant may be the one that cannot be seen.
-function selectRun(paths, run, env) {
+// unfinished one. {file, plan, other}. When the old store cannot be read, the run meant may be the
+// one that cannot be seen: that failure is the answer, except for `status` (reading) when the
+// session has a plan of its own.
+function selectRun(paths, run, env, { reading = false } = {}) {
   if (run !== undefined) {
     let got = null
     for (const store of stores(paths)) {
@@ -224,7 +225,7 @@ function selectRun(paths, run, env) {
   const { plans, failed } = allPlans(paths)
   const open = plans.filter(p => !isFinished(p.plan))
   const mine = sessionOf(env) && open.find(p => p.plan.session_id === sessionOf(env))
-  if (!mine && failed) throw failed
+  if (failed && !(reading && mine)) throw failed
   if (open.length === 0) throw refuse('no-open-run', `no unfinished plan for ${paths.R}; pass --run <id> to read a finished one`)
   return { ...(mine || open[0]), other: open.length - 1 }
 }
@@ -299,7 +300,7 @@ const COMMANDS = {
   },
 
   status(P, { run }, env) {
-    const { file, plan, other } = selectRun(openWorkspace(P, env), run, env)
+    const { file, plan, other } = selectRun(openWorkspace(P, env), run, env, { reading: true })
     const { counts, total, finished } = nextWave(plan.tasks)
     return {
       state: 'ok', run_id: plan.run_id, file, goal: plan.goal, session_model: plan.session_model, session_id: plan.session_id ?? null, counts, total, finished,
