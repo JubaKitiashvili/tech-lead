@@ -252,10 +252,10 @@ measured there on this plugin's tasks.
 
 **Review.** The diff of a `high` task, the final diff of a run and any diff the
 user asks about get a review. Run the tests, the build and the linter first,
-and commit your own work.
+and commit your own work. Read `references/codex-review.md` before the first
+review, with or without Codex: it has the range, the call and the exceptions.
 
-- **Codex is the main reviewer** when `command -v codex` finds it: follow
-  `references/codex-review.md`.
+- **Codex is the main reviewer** when `command -v codex` finds it.
 - **Without Codex** (not installed, it failed, or the code may not go to
   another provider) it is `/code-review high <base>..<head>`: without a range
   it reviews the whole branch, without a level the last one the user typed.

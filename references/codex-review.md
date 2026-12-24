@@ -78,8 +78,10 @@ confident are real, and say at the end what you could not check.
   shows exactly what they asked about in the brief instead of the range (`git
   diff --cached` for staged changes, `git diff` for unstaged ones, and the names
   of untracked files if they meant those), and review in their checkout, not in
-  a temporary worktree. `/code-review` cannot be held to such a part: without
-  Codex, the Opus reviewer gets this brief.
+  a temporary worktree. `/code-review` cannot be held to such a part: the Opus
+  reviewer takes its place there and gets this brief, as the only reviewer or as
+  the second look.
+- When they named files or folders, add them to the command (`-- <paths>`).
 - For the final diff before a PR, fetch the branch the PR goes to, from the
   remote it goes to (`origin`, or `upstream` from a fork). `<from sha>` is the
   `git merge-base` of its tip and HEAD, not the tip itself, which brings in
