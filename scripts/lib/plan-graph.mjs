@@ -421,7 +421,8 @@ export function transition(plan, id, to, { now, result, force = false } = {}) {
   return withTask(plan, id, now, x => {
     // Before the first start `result` can hold a decision that a version before 1.1.0 stored there.
     if (to === 'running') Object.assign(x, { attempts: x.attempts + 1, started_at: now, finished_at: null, result: x.attempts === 0 ? x.result : null })
-    else if (to === 'pending') Object.assign(x, { started_at: null, finished_at: null })
+    // A skip reason is not the result of the task that is taken up again.
+    else if (to === 'pending') Object.assign(x, { started_at: null, finished_at: null, ...(x.status === 'skipped' ? { result: null } : {}) })
     else x.finished_at = now
     x.status = to
     if (result !== undefined && result !== null) x.result = result

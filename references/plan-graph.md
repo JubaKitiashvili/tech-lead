@@ -113,7 +113,9 @@ It prints the goal, every task with its status and result, and the file path.
 Continue from `next`. `list <P>` shows every run, finished ones included.
 Without `--run <id>` the commands use this session's own unfinished plan, else
 the newest one. When this session's newest plan is finished and an older one or
-another session's is not, they refuse and name it. When a plan file in the old
+another session's is not, `next`, `mark` and `add` refuse and name it, so pass
+`--run <id>` also for a retry or a replacement in a finished plan; `status`
+still shows an older open plan of this session. When a plan file in the old
 folder (`~/.cache`) cannot be read, `next`, `mark` and `add` need `--run <id>`. `mark` and `add` make the plan this session's, so before the
 first `mark` or `add` on a plan you did not start, check that its session is
 over, and pass the run id that `status` printed. Pass `--run <id>` when `other_open_runs` is printed.

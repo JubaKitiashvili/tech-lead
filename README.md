@@ -255,8 +255,9 @@ What to expect and check:
   GPT model reported, and none of the three that Astra found in the
   code and the hand-offs. One does not replace the other.
 - Astra reports many minor findings too. Its reports need sorting.
-- An old Codex CLI rejects the model on a ChatGPT account: 0.159.1 answered
-  `model_not_found`, and 0.167.0 works. If you have more than one `codex`
+- An old Codex CLI rejects a newer model on a ChatGPT account. Codex CLI
+  0.180.0 works with `gpt-6.3-astra`; 0.159.1 answered `model_not_found` for
+  `gpt-6.2-sol`. If you have more than one `codex`
   on your machine (`which -a codex`), check each one:
 
   ```sh

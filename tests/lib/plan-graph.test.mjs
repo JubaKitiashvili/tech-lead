@@ -315,6 +315,12 @@ test('an answer that an older version stored in result is still there after the 
   assert.equal(transition(transition(failed, 'a', 'pending', { now: NOW }).plan, 'a', 'running', { now: NOW }).plan.tasks[0].result, null)
 })
 
+test('a skip reason does not become the result of the task taken up again', () => {
+  let p = plan([main('a')])
+  for (const [to, result] of [['skipped', 'not needed'], ['pending'], ['running'], ['done']]) p = transition(p, 'a', to, { now: NOW, result }).plan
+  assert.equal(p.tasks[0].result, null)
+})
+
 test('a stored task cannot hold a decision and an open question', () => {
   const p = plan([main('a', { needs_decision: 'which?' })])
   p.tasks[0].decision = 'first'

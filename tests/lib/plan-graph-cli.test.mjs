@@ -368,8 +368,19 @@ test('state root: create writes under TECH_LEAD_STATE; an old plan under the cac
   assert.deepEqual([list.runs.map(r => r.run_id), /not a JSON object/.test(list.old_store_error)], [[fresh.run_id], true])
   assert.equal(both(['status', fx.P, '--run', old.run_id]).out.error, 'corrupt-plan')
   // One bad file does not hide the readable plans beside it.
-  const beside = run(fx, ['create', fx.P, '--file', input(fx, DRAFT)], new Date(Date.parse(NOW) + 30000).toISOString())
+  const beside = run(fx, ['create', fx.P, '--file', input(fx, DRAFT)], { now: new Date(Date.parse(NOW) + 30000).toISOString() })
   assert.deepEqual(both(['list', fx.P]).out.runs.map(r => r.run_id), [fresh.run_id, beside.out.run_id])
+})
+
+test('two plans of one second: the later one is the newest, whatever its random end', t => {
+  const fx = project(t)
+  const one = JSON.stringify({ goal: 'g', tasks: [main('only')] })
+  const at = ms => run(fx, ['create', fx.P, '--json', one], { now: `2026-12-24T10:00:00.${ms}Z` }).out.run_id
+  for (let i = 1; i < 6; i++) {
+    at(`${i}00`)
+    const newest = at(`${i}50`)
+    assert.equal(run(fx, ['next', fx.P]).out.run_id, newest)
+  }
 })
 
 test('session: when its own plan is finished, a command without --run does not fall through to another session\'s', t => {

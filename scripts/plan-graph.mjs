@@ -53,7 +53,7 @@
 //                                                finished, counts}]} newest first
 // Without --run a command takes the unfinished plan of the calling session (session_id, from
 // CLAUDE_CODE_SESSION_ID; create, mark and add record it), else the newest plan that is not
-// finished (run_ids sort by time). Exit 3 refused no-open-run: there is none, or this session's
+// finished (by created_at). Exit 3 refused no-open-run: there is none, or this session's
 // newest plan is finished (status still shows an older open one of its own). More than one open:
 // other_open_runs: <n others>. With plans in the old place that cannot be read, every command but
 // list, and status of the session's own plan, needs --run; list names them in old_store_error.
@@ -211,7 +211,9 @@ function allPlans(paths) {
       plans.push(...(e.readable ?? []))
     }
   }
-  return { plans: plans.sort((a, b) => (a.plan.run_id < b.plan.run_id ? 1 : -1)), failed }
+  // By the full time: a run id holds whole seconds and a random end.
+  const age = ({ plan }) => `${new Date(plan.created_at).toISOString()} ${plan.run_id}`
+  return { plans: plans.sort((a, b) => (age(a) < age(b) ? 1 : -1)), failed }
 }
 
 const isFinished = plan => nextWave(plan.tasks).finished
