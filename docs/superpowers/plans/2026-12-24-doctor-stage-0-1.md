@@ -319,7 +319,7 @@ test('judge: known id, unknown id, wrong rev, broken JSON', ...)
 test('a public repository learned from GitHub in the same scan raises a workflow finding, whichever check ends first', ...)
 test('partial findings are in the report and not in the state', ...)
 test('joinRepeats: a key in an ignored settings file and in an old public commit is urgent in both orders of the checks', ...)
-test('joinRepeats: one advisory in two lockfiles stays two items; the same one from OSV and GitHub is one', ...)
+test('joinRepeats: one advisory in two lockfiles stays two items; the same one from a lockfile and from GitHub is one', ...)
 test('texts: a staged key behind a blanked working copy', ...)
 test('scan work leaves open security items as they are: neither closed nor stale', ...)
 test('review focus 2: empty repository, no remote, detached HEAD, subfolder, linked worktree all exit 0', t => {
