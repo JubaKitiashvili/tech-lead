@@ -1,0 +1,92 @@
+// tests/doctor/fixture.mjs
+// Real repositories in temporary folders for the doctor's tests.
+//
+// makeRepo(t, {files?, commit = true, remote?}) -> {dir, git(...args), write(path, text),
+//   commit(msg, {date?})}: a repository on branch main. files ({path: text}) are written and,
+//   unless commit is false, committed. remote is the URL of `origin`; nothing is fetched. git
+//   returns stdout, trimmed, and throws when git fails. date sets both dates of the commit.
+// fakeHome(t) -> {home, state, env}: an empty home and state folder, and an environment that
+//   names them and nothing else of the owner's except PATH.
+// tempDir(t) -> path: an empty folder, removed after the test, links in its path resolved.
+// script(file, body) -> file: writes an executable shell script and the folders above it.
+// treeHash(dir) -> string: changes when the content, mtime, inode or mode of a file below dir
+//   changes, .git included, or when one appears or goes. .git/sharedindex.* counts without its
+//   mtime: git itself refreshes that date on a read.
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { spawnSync } from 'node:child_process'
+import '../helpers.mjs'
+
+const GIT_ENV = {
+  GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+  GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com',
+}
+
+export function tempDir(t) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tl-doctor-test-')))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+export function script(file, body) {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 })
+  return file
+}
+
+export function makeRepo(t, { files = {}, commit = true, remote } = {}) {
+  const dir = path.join(tempDir(t), 'repo')
+  fs.mkdirSync(dir)
+  const run = (args, env = {}) => {
+    const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', env: { ...process.env, ...GIT_ENV, ...env } })
+    if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr || r.error}`)
+    return r.stdout.trim()
+  }
+  const repo = {
+    dir,
+    git: (...args) => run(args),
+    write(rel, text) {
+      const file = path.join(dir, rel)
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, text)
+    },
+    commit(msg, { date } = {}) {
+      run(['add', '-A'])
+      run(['commit', '-q', '--allow-empty', '-m', msg], date && { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date })
+      return run(['rev-parse', 'HEAD'])
+    },
+  }
+  run(['init', '-q', '-b', 'main'])
+  for (const [rel, text] of Object.entries(files)) repo.write(rel, text)
+  if (commit) repo.commit('first')
+  if (remote) run(['remote', 'add', 'origin', remote])
+  return repo
+}
+
+export function fakeHome(t) {
+  const dir = tempDir(t)
+  const home = path.join(dir, 'home'), state = path.join(dir, 'state')
+  fs.mkdirSync(home)
+  fs.mkdirSync(state)
+  return { home, state, env: { PATH: process.env.PATH, HOME: home, TECH_LEAD_STATE: state } }
+}
+
+export function treeHash(dir) {
+  const hash = crypto.createHash('sha256')
+  const walk = folder => {
+    for (const name of fs.readdirSync(folder).sort()) {
+      const file = path.join(folder, name), rel = path.relative(dir, file)
+      const st = fs.lstatSync(file, { bigint: true })
+      const mtime = /(?:^|\/)\.git\/(?:.*\/)?sharedindex\.[^/]*$/.test(rel) ? '' : st.mtimeNs
+      // A folder's own mtime is left out; what appears in it or goes is seen by name.
+      hash.update(`${JSON.stringify(rel)} ${st.mode} ${st.isDirectory() ? '' : `${st.ino} ${mtime}`}\n`)
+      if (st.isDirectory()) walk(file)
+      else if (st.isSymbolicLink()) hash.update(fs.readlinkSync(file))
+      else if (st.isFile()) hash.update(crypto.createHash('sha256').update(fs.readFileSync(file)).digest())
+    }
+  }
+  walk(dir)
+  return hash.digest('hex')
+}

@@ -223,6 +223,22 @@ export async function checkRepo(ctx, r) {
     assert.deepEqual([...new Set(bad)], [])
   })
 
+  await r.check('doctor: only exec.mjs starts processes, and only four modules open files', () => {
+    // The doctor reads projects that may be hostile. Every other module goes through tool,
+    // readGit and readInside, which hold the protection. The quoted name of the module counts
+    // wherever it stands: import, export from, import(), require, getBuiltinModule, a comment.
+    const dir = path.join(root, 'scripts/lib/doctor')
+    const OPENS_FILES = ['exec.mjs', 'read.mjs', 'git-read.mjs', 'state.mjs']
+    const bad = []
+    for (const f of fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }).filter(f => /\.[cm]?js$/.test(f)) : []) {
+      for (const [, name] of rd(`scripts/lib/doctor/${f}`).matchAll(/['"`]((?:node:)?(?:child_process|fs(?:\/promises)?))['"`]/g)) {
+        const allowed = name.endsWith('child_process') ? ['exec.mjs'] : OPENS_FILES
+        if (!allowed.includes(f)) bad.push(`${f}: ${name}`)
+      }
+    }
+    assert.deepEqual(bad, [])
+  })
+
   await r.check('runners: no doc tells the model to pass CronCreate a durable flag', () => {
     // CronCreate jobs are session-only; `durable` has no effect (spec §7.6, audit cons01).
     assert.deepEqual(mdFiles.filter(f => /\bdurable\s*:\s*true\b/.test(rd(f))), [])

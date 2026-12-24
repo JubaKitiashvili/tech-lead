@@ -158,6 +158,27 @@ test('fails when a doc names a plugin script that does not exist', t => {
   assert.match(r.stdout, /skills\/loop\/SKILL\.md: scripts\/loop-nope\.mjs/)
 })
 
+test('fails and names the file when a doctor module starts processes or opens files itself, in any form', t => {
+  const dir = copyRepo(t)
+  const put = (f, text) => {
+    fs.mkdirSync(path.dirname(path.join(dir, 'scripts/lib/doctor', f)), { recursive: true })
+    fs.writeFileSync(path.join(dir, 'scripts/lib/doctor', f), text)
+  }
+  const bad = {
+    'a.mjs': "import { spawn } from 'node:child_process'\n",
+    'checks/b.mjs': 'export * from "fs"\n',
+    'c.mjs': "const fs = await import('node:fs/promises')\n",
+    'checks/exec.mjs': "import { spawn } from 'child_process'\n",
+    'state.mjs': "import fs from 'node:fs'\nimport cp from 'node:child_process'\n",
+  }
+  for (const [f, text] of Object.entries(bad)) put(f, text)
+  put('fine.mjs', "import { tool } from './exec.mjs'\nimport path from 'node:path'\n")
+  const r = runCheck(dir)
+  assert.equal(r.status, 1)
+  for (const line of ['a.mjs: node:child_process', 'checks/b.mjs: fs', 'c.mjs: node:fs/promises', 'checks/exec.mjs: child_process', 'state.mjs: node:child_process']) assert.ok(r.stdout.includes(line), line)
+  assert.doesNotMatch(r.stdout, /state\.mjs: node:fs|fine\.mjs/)
+})
+
 test('fails when README and the template disagree on the LOOP.md defaults', t => {
   const dir = copyRepo(t)
   mutate(dir, 'README.md', 'max_iterations_per_day: 8', 'max_iterations_per_day: 12')
