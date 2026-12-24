@@ -111,13 +111,13 @@ any delegate whose value is independence, is never a `fork`.
 
 Hand these over instead of doing them by hand. Start a review, `/verify`,
 `/run` or `/deep-research` yourself when it is offered to you as a skill;
-otherwise print it for the user to type. Always print `/batch`, `/goal` and
+otherwise print it for the user to type (a review: see Review). Always print `/batch`, `/goal` and
 `/steward`, never start them: they run unattended or open pull requests, so
 the user decides.
 
 | Moment | Use |
 |---|---|
-| One review pass over a finished diff | `/code-review high <base>..<head>` (not on a Fable session, see Review) |
+| A review without Codex, or the second look at a `high` task | `/code-review high <base>..<head>` (not on a Fable session, see Review) |
 | The final diff touches auth, permissions, tenant scoping or secrets | `/security-review`, once; on a Fable session an Opus reviewer instead. It needs `origin/HEAD`; if it cannot run, report it as skipped |
 | Seeing a change work | The repo's own `verify` skill, else `/verify` or `/run` |
 | A prompt, model or tool changes in an app that calls Claude | The app's own eval, before and after, with its cost in the plan; if none, offer `/claude-api build-eval` |
@@ -250,30 +250,28 @@ measured there on this plugin's tasks.
 5. **Synthesize and decide.** Integration, conflict resolution, and the final
    call stay in the main session.
 
-**Review.** Run the tests, the build and the linter first, and commit. A diff
-that needs one pass gets `/code-review high <base>..<head>`: without a range it
-reviews the whole branch, without a level the last one the user typed. If it
-finds something Important, fix it and run it again on `<reviewed head>..HEAD`.
-Where a second round is likely (a `high` task, a large diff), and always on a
-Fable session, where `/code-review` can run on Fable, start one reviewer. The
-rules on the commit, on stopping and on reporting hold for both:
+**Review.** The diff of a `high` task, the final diff of a run and any diff the
+user asks about get a review. Run the tests, the build and the linter first,
+and commit your own work. Read `references/codex-review.md` before the first
+review, with or without Codex: it has the range, the call and the exceptions.
 
-- **One reviewer, more rounds.** Do not fan one diff out over several
-  reviewers or lenses, and do not stack a costlier reviewer on the first: a
-  second round finds more for less. The exceptions are Codex,
+- **Codex is the main reviewer** when `command -v codex` finds it.
+- **Without Codex** (not installed, it failed, or the code may not go to
+  another provider) it is `/code-review high <base>..<head>`: without a range
+  it reviews the whole branch, without a level the last one the user typed.
+- **A `high` task gets both,** where Codex may read the code: at the same time,
+  `/code-review` once, as the second look, and Codex for every round.
+- **`/code-review` can run on Fable.** On a Fable session, or when it is not
+  offered, one Opus reviewer (`Agent`, keep its id) takes its place.
+- **Otherwise one reviewer, more rounds.** Do not fan one diff out over several
+  reviewers or lenses: a second round finds more for less. The exceptions are
   `/security-review` for the areas named above, and a review shape the user
-  asked for.
-- **Codex is the standing second reviewer.** When `command -v codex` finds it,
-  it also reads the diff of every `high` task and the final diff before a PR
-  opens: follow `references/codex-review.md`. If it fails, report that and go
-  on.
-- **Use `Agent`, not a Workflow,** and keep its id. Do not hand-write a review
-  Workflow for one diff, also not for two reviewers: a workflow agent cannot be
-  sent a message, so a second round would start from nothing.
+  asked for. Do not hand-write a review Workflow for one diff, also not for two
+  reviewers.
 - **Brief it with the commit:** base and head SHA, and the plan's "Done
   when". If the repo has a `REVIEW.md`, point to the base branch's copy
   (`git show <base>:REVIEW.md`). Do not say which verdict you expect.
-- **A review covers the commit it read.** Send the same reviewer the diff
+- **A review covers the commit it read.** The same reviewer gets the diff
   since that SHA with its earlier findings. Do not report code as reviewed
   that no reviewer saw.
 - **When to stop.** Ask for each finding to be marked Important, Nit or
@@ -350,7 +348,7 @@ workflow") picks the skill, not Workflow: use the Agent-call forms.
 | High-stakes panel | `Workflow({name: "tech-lead:panel-seats", args: {briefPath, options: [{id, label}, …]}})` |
 | Evaluating an external tool, library, model, or repo | `/tech-lead:research`, which runs `Workflow({name: "tech-lead:research-lanes", …})` |
 | 3+ independent mechanical tasks with disjoint file sets, in one working tree | `Workflow({name: "tech-lead:fanout", args: {repo, tasks: [{id, brief, files: [abs paths]}]}})`; read `references/fanout.md` for its results |
-| One delegate you read as prose, a diff's reviewer included | A plain Agent call |
+| One delegate you read as prose | A plain Agent call. A diff's reviewer: see Review |
 
 When the shape matches, run the script, also for a small run. Always pass
 workflows by `name`, never a `scriptPath` into the plugin folder. If the tool
@@ -410,7 +408,7 @@ are verifying a load-bearing claim.
 ## Prerequisites and limits
 
 - Claude Code 2.1.354 or later, `git`, and `gh` logged in. Optional: the
-  Workflow tool, the Codex CLI (second reviewer) and its plugin (panel).
+  Workflow tool, the Codex CLI (main reviewer) and its plugin (panel).
 - Only the top-level session runs this skill. A subagent, workflow agent or
   teammate does not.
 - The model names assume the Anthropic API. Elsewhere `haiku` is usually

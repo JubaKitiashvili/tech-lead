@@ -63,7 +63,7 @@ phone notifications. If wanted later, the same script can run weekly from
 |---|---|---|
 | The branch changes auth, payment, permission or secret code | `/security-review` | Can start it. Needs `origin/HEAD`; if missing, gives the one-line fix |
 | No deep security scan yet, or many commits since the last | Claude Security plugin, whole repository | Asks first: it runs many agents. Not installed: shows the install command once |
-| A finished diff with no review | `/code-review` | Can start it |
+| A finished diff with no review | Codex where its CLI is installed, otherwise `/code-review` (`references/codex-review.md`) | Can start it |
 | Instruction files are stale, contradictory or too long | `/claude-api prompt-audit` | Can start it, after a yes |
 | Retired Claude model ids in code | `/claude-api migrate` | Can start it |
 | `REVIEW.md` exists and was never measured, in a repository with enough past fixes | `/eval-builder` | Asks first: every run costs money and needs its own yes. Never more than "when convenient" |
