@@ -393,17 +393,17 @@ are verifying a load-bearing claim.
 
 - **`/tech-lead:quick`**: the fast Direct lane. Implement, verify, draft PR.
 - **`/tech-lead:panel`**: a standalone high-stakes decision panel.
-- **`/tech-lead:research`**: multi-lane research with an adversarial
-  fact-check.
+- **`/tech-lead:research`**: multi-lane research with a fact-check.
+- **`/tech-lead:media`**: Gemini reads video, audio, screenshots or a PDF.
 - **`references/briefing-template.md`**, **`references/panel-protocol.md`**,
   **`references/plan-graph.md`**, **`references/fanout.md`**: the brief
   template, the panel protocol, the plan file, the fan-out results.
 - **`references/model-facts.md`**: the outside facts the rules rest on, each
-  with its source page and the day it was last read.
-  `node scripts/facts-check.mjs stale` lists the rows that are due.
+  with its source and date. `node scripts/facts-check.mjs stale` lists the
+  rows that are due.
 - **`/tech-lead:loop`**: one iteration of the backlog executor, with
-  `references/decision-contracts.md` for its automated decisions. Kept
-  working, not developed further; for a simple unattended run use `/goal`.
+  `references/decision-contracts.md` for its automated decisions. Frozen; for
+  a simple unattended run use `/goal`.
 
 ## Prerequisites and limits
 

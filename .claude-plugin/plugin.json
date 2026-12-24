@@ -16,6 +16,7 @@
     "./skills/loop",
     "./skills/quick",
     "./skills/panel",
-    "./skills/research"
+    "./skills/research",
+    "./skills/media"
   ]
 }
