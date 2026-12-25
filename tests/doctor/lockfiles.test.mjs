@@ -1,0 +1,266 @@
+// tests/doctor/lockfiles.test.mjs
+// Reading a lockfile and what stands beside it: which packages, from where, brought by what.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { LOCKFILES, lockVersion } from '../../scripts/lib/doctor/lockfiles.mjs'
+import { registriesOf } from '../../scripts/lib/doctor/manifests.mjs'
+import { endOf, inRange, neighbours, NPM, PYTHON } from '../../scripts/lib/doctor/versions.mjs'
+import { entry, FILE, leads, LOCK, MANIFESTS, npmLock, projectOf, read } from './packages-fixture.mjs'
+
+const clean = lock => assert.deepEqual([lock.ok, lock.reason, lock.unknownLines, lock.missing, lock.older, lock.unread], [true, undefined, [], 0, [], []])
+const namesIn = lock => lock.packages.map(p => `${p.name} ${p.version}`).sort()
+const settings = more => registriesOf({ project: [], user: [], workspace: null, isWhole: true, ...more })
+
+test('npm: nested versions, a workspace, a link, an alias (npm:other@1), the dev flag', () => {
+  const lock = read('npm')
+  clean(lock)
+  assert.equal(lock.packages.length, 71)
+  assert.deepEqual([...lock.importers].sort(), ['.', 'apps/api', 'apps/web', 'libs/local'])
+  assert.ok(lock.packages.every(p => p.direct.length && !p.isUnsaid), 'something leads to each')
+  // Two versions of one name, each to who gets it.
+  assert.deepEqual(leads(lock, 'lodash', '4.17.15'), ['. lodash *'])
+  assert.deepEqual(leads(lock, 'lodash', '4.17.20'), ['apps/web lodash *'])
+  assert.deepEqual(leads(lock, 'minimist', '0.0.8'), ['. mkdirp dev'])
+  assert.deepEqual(leads(lock, 'minimist', '1.2.0'), ['apps/web minimist dev *'])
+  // apps/web needs demo-api: that one has its own manifest, and what it brings is told there.
+  assert.deepEqual(leads(lock, 'express'), ['. express *', 'apps/api express *'])
+  assert.deepEqual(leads(lock, 'ms', '2.0.0'), ['. express', 'apps/api express', 'libs/local ms *'])
+  // The alias is asked about by its real name, and shown by the one in the manifest.
+  assert.deepEqual(leads(lock, 'underscore'), ['. score *'])
+  assert.deepEqual(namesIn(lock).filter(name => /demo|local|score /.test(name)), ['underscore 1.12.0'])
+})
+
+test('pnpm: two importers, one runtime and one dev, for the same package; peer suffixes (a@1.0.0(b@2.0.0)); braces over several lines; two documents', () => {
+  const lock = read('pnpm')
+  clean(lock)
+  assert.deepEqual(namesIn(lock), ['js-tokens 4.0.0', 'lodash 4.17.15', 'loose-envify 1.4.0', 'minimist 0.0.8', 'minimist 1.2.0', 'mkdirp 0.5.1', 'react 18.2.0', 'underscore 1.12.0', 'use-sync-external-store 1.2.0'])
+  assert.ok(lock.packages.every(p => p.isUnsaid), 'pnpm never says where a package comes from')
+  assert.deepEqual(leads(lock, 'minimist', '1.2.0'), ['. minimist *', 'apps/web minimist dev *'])
+  assert.deepEqual(leads(lock, 'minimist', '0.0.8'), ['. mkdirp dev'])
+  assert.deepEqual(leads(lock, 'underscore'), ['. score *'])
+  assert.deepEqual(leads(lock, 'use-sync-external-store'), ['apps/web use-sync-external-store *'])
+  assert.deepEqual(leads(lock, 'js-tokens'), ['apps/web react', 'apps/web use-sync-external-store'])
+  assert.deepEqual(lock.importers, ['.', 'apps/web', 'libs/ui'])
+})
+
+test('pnpm: a tarball, a folder and a repository are other places; a package without a snapshot of its own is still read', () => {
+  const other = `
+  far@https://example.com/far.tgz:
+    resolution: {tarball: https://example.com/far.tgz}
+    version: 1.0.0
+
+  near@file:vendor/near:
+    resolution: {directory: vendor/near, type: directory}
+
+  forked@https://codeload.github.com/example-org/forked/tar.gz/abc:
+    resolution: {tarball: https://codeload.github.com/example-org/forked/tar.gz/abc}
+    version: 2.0.0
+
+  told@1.0.0:
+    resolution: {integrity: sha512-xxx, tarball: https://registry.npmjs.org/told/-/told-1.0.0.tgz}
+
+  lonely@3.0.0:
+    resolution: {integrity: sha512-xxx}
+
+snapshots:
+`
+  const lock = read('pnpm', { lock: LOCK.pnpm.replace(/\nsnapshots:\n(?![^]*\nsnapshots:)/, () => other) })
+  assert.deepEqual([lock.ok, lock.leftOut], [true, 3])
+  assert.deepEqual(lock.packages.filter(p => !p.isUnsaid).map(p => p.name), ['told'])
+  assert.deepEqual(lock.packages.find(p => p.name === 'lonely').direct, [])
+})
+
+test('uv: extras, dependency groups as dev, a git source, a workspace member', () => {
+  const lock = read('uv')
+  clean(lock)
+  assert.deepEqual(lock.importers.sort(), ['.', 'member'])
+  assert.deepEqual(namesIn(lock), ['anyio 4.16.0', 'cachetools 7.2.0', 'certifi 2026.11.20', 'click 8.5.1', 'colorama 0.4.6', 'h11 0.16.0', 'httpcore 1.0.9', 'idna 3.22', 'typing-extensions 4.16.0'])
+  assert.deepEqual(leads(lock, 'anyio'), ['. httpcore'], 'only the extra brings it')
+  assert.deepEqual(leads(lock, 'colorama'), ['. colorama dev *'])
+  assert.deepEqual(leads(lock, 'h11'), ['. h11 dev *', '. httpcore'])
+  assert.deepEqual(leads(lock, 'cachetools'), ['member cachetools *'])
+  // Another place, and what a package from there brings.
+  const elsewhere = read('uv', { lock: LOCK.uv.replace(/(name = "httpcore"\nversion = "1\.0\.9"\nsource = )\{.*\}/, '$1{ git = "https://github.com/encode/httpcore?rev=1.0.9#abc" }').replace(/(name = "click"\nversion = "8\.5\.1"\nsource = )\{.*\}/, '$1{ registry = "https://pypi.example.com/simple" }') })
+  assert.deepEqual([elsewhere.ok, elsewhere.leftOut], [true, 2])
+  assert.ok(!elsewhere.packages.some(p => ['httpcore', 'click'].includes(p.name)))
+  assert.deepEqual(leads(elsewhere, 'certifi'), ['. httpcore'])
+})
+
+test('a package called constructor; conflict markers; a line of another form; broken JSON: never ok and never quoted', () => {
+  const odd = read('npm', { lock: npmLock({ constructor: '1.0.0', '__proto__x': '1.0.0' }), manifests: { 'package.json': projectOf({ constructor: '1.0.0', '__proto__x': '1.0.0' }) } })
+  clean(odd)
+  assert.deepEqual(leads(odd, 'constructor'), ['. constructor *'])
+  const pnpm = LOCK.pnpm.replaceAll('js-tokens', 'constructor')
+  assert.deepEqual(leads(read('pnpm', { lock: pnpm }), 'constructor'), ['apps/web react', 'apps/web use-sync-external-store'])
+
+  const marked = text => text.replace(/(\n[^\n]*lodash[^\n]*\n|\n\[\[package\]\]\n)/, '\n<<<<<<< HEAD$1=======$1>>>>>>> quoted-branch\n')
+  for (const kind of ['npm', 'pnpm', 'uv']) {
+    const lock = read(kind, { lock: marked(LOCK[kind]) })
+    assert.deepEqual([lock.ok, ['format', 'lines'].includes(lock.reason)], [false, true], kind)
+    assert.ok(!JSON.stringify(lock).includes('quoted'), `${kind}: nothing of the file`)
+    if (kind !== 'npm') assert.ok(lock.unknownLines.length, `${kind}: the lines`)
+  }
+  // One line that nobody knows, at a place that is told, and all the others are still read.
+  const at = LOCK.pnpm.split('\n').indexOf('  apps/web:') + 1
+  const strange = read('pnpm', { lock: LOCK.pnpm.replace('\n  apps/web:\n', '\n  apps/web: &anchor\n') })
+  assert.deepEqual([strange.ok, strange.reason, strange.unknownLines.includes(at)], [false, 'lines', true])
+  // A section of a later format can lead to packages.
+  assert.equal(read('pnpm', { lock: `${LOCK.pnpm}\nmorePackages:\n  a@1.0.0: {}\n` }).ok, false)
+  assert.equal(read('uv', { lock: `${LOCK.uv}\n[[extra-package]]\nname = "x"\n` }).ok, false)
+  for (const [kind, lock] of [['npm', '{"lockfileVersion": 3, "packages": {"quoted": '], ['npm', '[]'], ['npm', '{"lockfileVersion": 3}'], ['npm', ''], ['pnpm', ''], ['uv', ''], ['npm', npmLock({ a: { version: ['1'] } })], ['npm', npmLock({}, { more: { 'node_modules/a': 'x' } })]]) {
+    assert.equal(read(kind, { lock }).ok, false, `${kind}: ${lock.slice(0, 40)}`)
+  }
+})
+
+test('a dependency that the lockfile does not hold is counted, an optional one is not', () => {
+  const root = { dependencies: { a: '1.0.0', gone: '1.0.0' }, optionalDependencies: { 'only-linux': '1.0.0' } }
+  const lock = read('npm', { lock: npmLock({ a: entry('a', '1.0.0', { dependencies: { 'also-gone': '1' }, peerDependencies: { peer: '1' } }) }, { root }), manifests: { 'package.json': JSON.stringify(root) } })
+  assert.deepEqual([lock.ok, lock.missing], [true, 2])
+  assert.equal(read('pnpm', { lock: LOCK.pnpm.replace('      js-tokens: 4.0.0', '      js-tokens: 4.0.1') }).missing, 1)
+  assert.equal(read('uv', { lock: LOCK.uv.replace('    { name = "idna" },\n', '    { name = "idna2" },\n') }).missing, 1)
+})
+
+test('an optional peer does not bring a package when something else does', () => {
+  const root = { dependencies: { a: '1.0.0', b: '1.0.0' } }, peer = { peerDependencies: { c: '*' }, peerDependenciesMeta: { c: { optional: true } } }
+  const withB = more => read('npm', { lock: npmLock({ a: entry('a', '1.0.0', peer), b: entry('b', '1.0.0', more), c: '1.0.0' }, { root }), manifests: { 'package.json': JSON.stringify(root) } })
+  assert.deepEqual(leads(withB({ dependencies: { c: '1' } }), 'c'), ['. b'])
+  assert.deepEqual(leads(withB({}), 'c'), ['. a'])
+})
+
+test('versions of the formats: npm 2 and 3, pnpm 9, uv 1', () => {
+  assert.deepEqual(Object.values(FILE).map(name => LOCKFILES[name]), Object.keys(FILE))
+  for (const [kind, version, isRead] of [['npm', 1, false], ['npm', 2, true], ['npm', 3, true], ['npm', 4, false], ['pnpm', '6.0', false], ['pnpm', '9.0', true], ['pnpm', '10.0', false], ['uv', 1, true], ['uv', 2, false]]) {
+    const lock = { npm: LOCK.npm.replace('"lockfileVersion": 3', `"lockfileVersion": ${version}`), pnpm: LOCK.pnpm.replaceAll("'9.0'", `'${version}'`), uv: LOCK.uv.replace('version = 1', `version = ${version}`) }[kind]
+    assert.deepEqual(lockVersion(kind, lock), { version: `${version}`, isRead }, `${kind} ${version}`)
+    const { ok, reason, packages } = read(kind, { lock })
+    assert.deepEqual([ok, reason, packages.length > 0], isRead ? [true, undefined, true] : [false, 'version', false], `${kind} ${version}`)
+  }
+})
+
+// ---------------------------------------------------------------- the manifest beside it
+
+const older = (kind, file, change, more) => {
+  const manifests = { ...MANIFESTS[kind], [file]: change(MANIFESTS[kind][file]) }
+  assert.notEqual(manifests[file], MANIFESTS[kind][file], 'the test changed something')
+  return read(kind, { manifests, ...more })
+}
+const json = change => text => { const table = JSON.parse(text); change(table); return JSON.stringify(table) }
+
+test('older: a new name, ^1 changed to ^2, a package moved from development to production, a removed one', () => {
+  for (const kind of ['npm', 'pnpm']) {
+    assert.deepEqual(older(kind, 'package.json', json(m => { m.dependencies.fresh = '1' })).older, ['fresh'], kind)
+    assert.deepEqual(older(kind, 'apps/web/package.json', json(m => { m.devDependencies.minimist = '^2.0.0' })).older, ['minimist'], kind)
+    assert.deepEqual(older(kind, 'package.json', json(m => { delete m.dependencies.lodash })).older, ['lodash'], kind)
+    const moved = older(kind, 'package.json', json(m => { m.dependencies.mkdirp = '0.5.1'; delete m.devDependencies }))
+    assert.ok(moved.older.includes('mkdirp'), kind)
+    // The lockfile still says development, for it and for what it brings.
+    assert.deepEqual([leads(moved, 'mkdirp'), leads(moved, 'minimist', '0.0.8')], [['. mkdirp *'], ['. mkdirp']], kind)
+  }
+  assert.deepEqual(older('uv', 'pyproject.toml', text => text.replace('"Click"', '"click", "fresh>=2"')).older, ['fresh'])
+  assert.deepEqual(older('uv', 'pyproject.toml', text => text.replace('"httpcore>=1"', '"httpcore>=2"')).older, ['httpcore'])
+  assert.ok(older('uv', 'pyproject.toml', text => text.replace('"Click"', '"click", "colorama>=0.4"')).older.includes('colorama'))
+})
+
+test('not older: a name in two sections, a pnpm override, uv spelling, a manifest that is dynamic', () => {
+  const twice = { dependencies: { a: '1.0.0' }, devDependencies: { a: '1.0.0', b: '1.0.0' } }
+  assert.deepEqual(read('npm', { lock: npmLock({ a: '1.0.0', b: '1.0.0' }, { root: { dependencies: { a: '1.0.0' }, devDependencies: { b: '1.0.0' } } }), manifests: { 'package.json': JSON.stringify(twice) } }).older, [])
+  // pnpm writes the version of the override for the dependency itself.
+  const overridden = json(m => { m.dependencies.lodash = '^4.0.0' })
+  const lock = LOCK.pnpm.replace('  loose-envify: 1.4.0\n', '  loose-envify: 1.4.0\n  lodash: 4.17.15\n'), workspace = `${MANIFESTS.pnpm['pnpm-workspace.yaml']}  lodash: 4.17.15\n`
+  assert.deepEqual(older('pnpm', 'package.json', overridden, { lock, manifests: { ...MANIFESTS.pnpm, 'package.json': overridden(MANIFESTS.pnpm['package.json']), 'pnpm-workspace.yaml': workspace } }).older, [])
+  assert.deepEqual(older('pnpm', 'pnpm-workspace.yaml', text => text.replace('loose-envify: 1.4.0', 'loose-envify: 1.5.0')).older, ['loose-envify'])
+  assert.deepEqual(older('pnpm', 'pnpm-workspace.yaml', text => text.replace('react: ^18.2.0', 'react: ^19.0.0')).older, ['react'])
+  assert.deepEqual(older('uv', 'pyproject.toml', text => text.replace('httpcore[asyncio] <2, >=1', 'HTTPcore[ASYNCIO]>=1,<2 ; python_version > "3"').replace('"Click"', '"CLICK"')).older, [])
+  assert.deepEqual(older('uv', 'pyproject.toml', text => text.replace('dependencies = ["httpcore>=1", "Click", "demo-member"]', 'dynamic = ["dependencies"]')).older, [])
+})
+
+test('a manifest that cannot be read is said, one that belongs to nobody here is not', () => {
+  assert.deepEqual(older('npm', 'apps/web/package.json', () => '{ "name": ').unread, ['apps/web/package.json'])
+  assert.deepEqual(older('uv', 'pyproject.toml', text => `<<<<<<< HEAD\n${text}`).unread, ['pyproject.toml'])
+  assert.deepEqual(read('pnpm', { manifests: {} }).unread, ['package.json'])
+})
+
+// ---------------------------------------------------------------- where a package comes from
+
+test('registries: any other one of the project, one of the owner when the project says nothing, scopes, variables; token lines are skipped', () => {
+  const token = ['//registry.npmjs.org/:_auth', 'Token=x'].join('')
+  const table = [
+    [{}, false, []],
+    [{ project: [`${token}\nregistry=https://registry.npmjs.org/`] }, false, []],
+    [{ project: ['registry = "https://npm.example.com/"'] }, true, []],
+    [{ project: ['registry=${NPM_REGISTRY}'] }, true, []],
+    [{ project: ['registry=https://registry.npmjs.org.example.com/'] }, true, []],
+    [{ user: ['registry=https://npm.example.com/'] }, true, []],
+    [{ user: ['registry=https://npm.example.com/'], project: ['registry=https://registry.npmjs.org'] }, false, []],
+    [{ user: ['@Demo:registry=https://npm.example.com/'] }, false, ['@demo']],
+    [{ project: ['@demo:registry=https://registry.npmjs.org/'] }, false, []],
+    [{ workspace: 'registries:\n  default: https://npm.example.com/\n  "@demo": https://npm.example.com/\n' }, true, ['@demo']],
+    [{ workspace: 'registry: https://npm.example.com/\n' }, true, []],
+    [{ workspace: 'namedRegistries:\n  work: https://npm.example.com/\n' }, true, []],
+  ]
+  for (const [given, isOther, scopes] of table) {
+    const got = settings(given)
+    assert.deepEqual([got.isOther, [...got.scopes], got.isUnread], [isOther, scopes, false], JSON.stringify(given))
+  }
+  assert.equal(settings({ isWhole: false }).isUnread, true)
+  assert.equal(settings({ workspace: '<<<<<<< HEAD\n' }).isUnread, true)
+  assert.equal(settings({ project: [`registry=${'x'.repeat(6000)}`] }).isUnread, true)
+})
+
+test('left out and counted: another registry, a scope with one, git, a file, and an address that only looks like npmjs', () => {
+  const packages = {
+    a: '1.0.0', '@demo/b': '1.0.0', mirror: { version: '1.0.0', resolved: 'https://npm.example.com/mirror/-/mirror-1.0.0.tgz' }, git: { version: '1.0.0', resolved: 'git+ssh://git@github.com/example-org/git.git#abc' },
+    file: { version: '1.0.0', resolved: 'file:file.tgz' }, renamed: { version: '1.0.0', resolved: 'https://registry.npmjs.org/other/-/other-1.0.0.tgz' }, near: { version: '1.0.0', resolved: 'https://registry.npmjs.org.example.com/near/-/near-1.0.0.tgz' }, unsaid: { version: '1.0.0' },
+  }
+  const names = registries => { const lock = read('npm', { lock: npmLock(packages), manifests: {}, registries }); return [lock.packages.map(p => `${p.name}${p.isUnsaid ? '?' : ''}`), lock.leftOut] }
+  assert.deepEqual(names(), [['a', '@demo/b', 'unsaid?'], 5])
+  assert.deepEqual(names(settings({ user: ['@demo:registry=https://npm.example.com/'] })), [['a', 'unsaid?'], 6])
+  assert.deepEqual(names(settings({ project: ['registry=https://npm.example.com/'] })), [['a', '@demo/b'], 6])
+})
+
+// ---------------------------------------------------------------- versions
+
+const RANGES = [
+  ['1.2.3', '<1.2.4', true], ['1.2.4', '<1.2.4', false], ['1.2.4', '<=1.2.4', true], ['1.2.4', '=1.2.4', true], ['1.2.4', '1.2.4', true], ['1.2.5', '1.2.4', false],
+  ['1.2.3', '>=1.0.0 <1.2.3', false], ['1.2.2', '>= 1.0.0 < 1.2.3', true], ['0.9.0', '>1.0.0', false], ['10.0.0', '<9.0.0', false], ['10.0.0', '>9.0.0', true],
+  ['2.5.0', '<1.0.0 || >=2.0.0 <3.0.0', true], ['1.5.0', '<1.0.0 || >=2.0.0 <3.0.0', false], ['1.0.0', '*', true], ['1.0.0-beta.1', '*', true], ['5.0.0', '>=0', true],
+  ['2.0.0-beta.1', '<2.0.0', true], ['2.0.0', '<2.0.0-beta.1', false], ['2.0.0-beta.2', '<2.0.0-beta.10', true], ['2.0.0-beta', '<2.0.0-beta.1', true], ['2.0.0-1', '<2.0.0-alpha', true], ['2.0.0-rc.1', '>=2.0.0-beta.1 <2.0.1', true],
+  ['1.0.0+build', '<=1.0.0', true], ['2.9.0', '<=2', true], ['3.0.0', '>2', true], ['2.9.0', '>2', false], ['1.2.9', '1.2', true],
+  ['1.0.0', '^1.0.0', null], ['1.0.0', '~1.0.0', null], ['1.0.0', '1.x', null], ['1.0.0', '1.0.0 - 2.0.0', null], ['1.0.0', '', null], ['1.0.0', '<latest', null], ['1.0', '<2.0.0', null],
+  // One part that is known decides, one that is not leaves the rest open.
+  ['1.0.0', '^9.0.0 || <2.0.0', true], ['3.0.0', '^9.0.0 || <2.0.0', null],
+]
+test('inRange', () => { for (const [v, r, want] of RANGES) assert.equal(inRange(v, r), want, `${v} ${r}`) })
+
+test('the end of a range: the next version that it leaves out, or the last one that it has', () => {
+  for (const [version, range, fixed, lastBad] of [
+    ['1.0.0', '<1.2.6', '1.2.6', null], ['1.0.0', '<=1.13.7', null, '1.13.7'], ['0.0.8', '<0.2.4 || >=1.0.0 <1.2.6', '0.2.4', null], ['1.1.0', '<0.2.4 || >=1.0.0 <1.2.6', '1.2.6', null],
+    ['1.0.0', '<2.0.0 || >=2.0.0 <3.0.1', '3.0.1', null], ['1.0.0', '>=0', null, null], ['0.1.1', '=0.1.1', null, '0.1.1'], ['1.0.0', '^1', null, null],
+  ]) assert.deepEqual(endOf(version, range), { fixed, lastBad }, `${version} ${range}`)
+  assert.deepEqual([neighbours('1.2.3'), neighbours('3.0.0-rc1'), neighbours('1.2.3-a'), neighbours('0.0.0-a')], [['1.2.3'], ['3.0.0-rc1', '3.0.0', '2.99999.99999'], ['1.2.3-a', '1.2.3', '1.2.2'], ['0.0.0-a', '0.0.0']])
+})
+
+test('the order of Python versions, and what is a new major version', () => {
+  const order = ['1.0.dev1', '1.0a1.dev1', '1.0a1', '1.0b2', '1.0rc1', '1.0', '1.0+local', '1.0.post1', '1.0.1', '1.10', '2.0', '1!0.1']
+  order.forEach((a, i) => order.forEach((b, j) => assert.equal(Math.sign(PYTHON.compare(a, b)), Math.sign(i - j), `${a} ${b}`)))
+  assert.deepEqual([PYTHON.compare('1.0', '1.0.0'), PYTHON.compare('V1.0-ALPHA1', '1.0a1'), PYTHON.compare('1.x', '1'), PYTHON.isVersion('1.0-1')], [0, 0, null, true])
+  assert.deepEqual([['1.2.0', '1.9.0'], ['1.2.0', '2.0.0'], ['0.2.0', '0.2.9'], ['0.2.0', '0.3.0']].map(([a, b]) => NPM.isNewMajor(a, b)), [false, true, false, true])
+})
+
+// ---------------------------------------------------------------- big files
+
+test('a hostile file of 20 MB in each format is read in a moment, and is not ok', () => {
+  const big = (line, max = 20e6) => line.repeat(Math.ceil(max / line.length))
+  const files = {
+    npm: `{"lockfileVersion": 3, "packages": {${Array.from({ length: 60000 }, (_, i) => `"${'node_modules/a/'.repeat(20)}node_modules/x${i}": {"dependencies": {"none": "1"}}`).join(',')}}}`,
+    pnpm: `lockfileVersion: '9.0'\n\nimporters:\n  .:\n    dependencies: ${big('{a: ')}`,
+    uv: `version = 1\n${big('[[package]]\nname = "a"\nversion = "1"\nsource = { registry = "https://pypi.org/simple" }\ndependencies = [{ name = "a" }]\n')}`,
+  }
+  for (const [kind, lock] of Object.entries(files)) {
+    const start = process.cpuUsage(), got = read(kind, { lock, manifests: {} })
+    for (const p of got.packages.slice(0, 3)) p.direct
+    const { user, system } = process.cpuUsage(start), seconds = (user + system) / 1e6
+    assert.ok(!got.ok || got.missing > 0, `${kind}: not called whole`)
+    assert.ok(seconds < 20, `${kind}: ${seconds.toFixed(1)} s`)
+  }
+})
