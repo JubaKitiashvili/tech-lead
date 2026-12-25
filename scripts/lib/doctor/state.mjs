@@ -9,7 +9,8 @@
 //   resolveSshHost: from sshHosts, so that `origin` may be an ssh alias.
 // Store:
 //   key                      Buffer for secretHash
-//   saveTarget(check, target, findings) -> boolean: false when a scan that started later was there
+//   saveTarget(check, target, findings) -> boolean: false when a scan that started later was there;
+//                            `list` of this store then calls the findings of this target stale
 //   prune(check, targets)    removes this check's results for targets that are gone. targets: ALL
 //                            that exist now for this worktree, the repository and the machine. The
 //                            results of another worktree go only when that worktree is gone
@@ -26,12 +27,14 @@
 // status: 'open', or the `as` of the newest judgement that covers the finding.
 //
 // Errors have a code, and a detail that may be printed: BAD_STATE_ROOT (a sentence with the way out),
-// CORRUPT_STATE (the file, which is left as it is), UNKNOWN_ID, CHANGED, BAD_REASON, BAD_JUDGEMENT.
+// CORRUPT_STATE (the file, whose content is wrong; it is left as it is), STATE_UNREADABLE (the file or
+// folder), UNKNOWN_ID, CHANGED, BAD_REASON, BAD_JUDGEMENT.
 //
 // <root>/tech-lead/doctor/   root: TECH_LEAD_STATE, else ~/.local/state; files 0600, folders 0700
 //   key                              32 random bytes
 //   machine/                         checks/ and judged/ of what belongs to the whole machine
-//   <16 hex of the git folder>/      info.json {v, common, dev, ino, birthtimeMs}: whose folder it is
+//   <16 hex of the git folder>/      info.json {v, common, dev, ino, birthtimeMs}: whose folder it is,
+//                                    known again by ino and birthtimeMs; dev can change at a restart
 //     checks/<check>.<target>.json   {started, target, findings, fixed}; fixed: how many are gone
 //     judged/<id>.<rev>.json         {id, evidence, values, cls, as, reason, at}
 //     visibility/<slug>.json         {value, at}
@@ -43,7 +46,7 @@ import path from 'node:path'
 import { commitExclusive, readJson, storageDir, tempFile } from '../atomic.mjs'
 import { canonicalJson, sha256Hex } from '../canonical.mjs'
 import { isInside } from './exec.mjs'
-import { classify, CLASSES, covers, expose, finalText, joinRepeats, judgedValues, rank, rev } from './finding.mjs'
+import { checkedTarget, classify, CLASSES, covers, expose, finalText, joinRepeats, judgedValues, rank, rev } from './finding.mjs'
 import { parseRemote } from './remote.mjs'
 import { maskText } from './secrets.mjs'
 
@@ -56,6 +59,7 @@ const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants
 const fail = (code, detail) => Object.assign(new Error(detail), { code, detail })
 const badRoot = detail => fail('BAD_STATE_ROOT', detail)
 const corrupt = file => fail('CORRUPT_STATE', file)
+const unreadable = file => fail('STATE_UNREADABLE', file)
 const hash16 = text => sha256Hex(text).slice(0, 16)
 const quoted = file => `'${file.replaceAll("'", "'\\''")}'`
 const orNull = (look, ...codes) => { try { return look() } catch (e) { if (codes.includes(e.code)) return null; throw e } }
@@ -117,9 +121,17 @@ function mark(file) {
 // null when it is missing.
 function readRecord(file, isRight) {
   let record
-  try { record = readJson(file) } catch { throw corrupt(file) }
+  // An error of the system has a code; one about the content has none.
+  try { record = readJson(file) } catch (e) { throw e.code ? unreadable(file) : corrupt(file) }
   if (record !== null && !isRight(record)) throw corrupt(file)
   return record
+}
+
+function namesIn(dir) {
+  try { return fs.readdirSync(dir) } catch (e) {
+    if (e.code === 'ENOENT') return []
+    throw unreadable(dir)
+  }
 }
 
 const isText = v => typeof v === 'string'
@@ -173,7 +185,7 @@ function openKey(doctor) {
   if (!orNull(() => fs.lstatSync(file), 'ENOENT')) createOnce(file, crypto.randomBytes(KEY_BYTES)) // or another process did
   let fd
   try { fd = fs.openSync(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) } catch (e) {
-    throw badRoot(e.code === 'ELOOP' ? `${file} is a link; the key is kept only in a real file` : `${file} cannot be opened (${e.code})`)
+    throw e.code === 'ELOOP' ? badRoot(`${file} is a link; the key is kept only in a real file`) : unreadable(file)
   }
   try {
     const st = fs.fstatSync(fd)
@@ -188,28 +200,34 @@ function openKey(doctor) {
 // ---------------------------------------------------------------- the folder of a repository
 
 const FOLDER = /^[0-9a-f]{16}$/
-const isSame = (a, b) => ['dev', 'ino', 'birthtimeMs'].every(name => a[name] === b[name])
+const ROUNDS = 10
+// A device gets another number when the Mac restarts or a disk is plugged in again. Only where the
+// system knows no birth time (0) it has to help.
+const isSame = (a, b) => a.ino === b.ino && a.birthtimeMs === b.birthtimeMs && (a.birthtimeMs !== 0 || a.dev === b.dev)
 
 function openFolder({ root, doctor }, common, today) {
   const { dev, ino, birthtimeMs } = fs.statSync(common)
   const mine = { v: 1, common: maskText(common) === common ? common : null, dev, ino, birthtimeMs }
   const dir = path.join(doctor, hash16(common)), file = path.join(dir, 'info.json')
-  // Each round sees what another process may have done since the last one.
-  for (let round = 0; round < 10; round++) {
+  const isReady = () => {
     if (!folder(root, dir)) {
       const moved = findMoved(root, doctor, mine)
-      if (moved && !rename(moved, dir)) continue
+      if (moved && !rename(moved, dir)) return false
       folder(root, dir, true)
     }
     const info = readRecord(file, isInfo)
-    if (info === null) {
-      if (createOnce(file, `${JSON.stringify(mine)}\n`)) return dir
-    } else if (isSame(info, mine)) {
-      if (info.common !== mine.common) replace(file, mine)
-      return dir
-    } else rename(dir, freeName(`${dir}.old-${today}`))
+    if (info === null) return createOnce(file, `${JSON.stringify(mine)}\n`)
+    if (!isSame(info, mine)) {
+      rename(dir, freeName(`${dir}.old-${today}`))
+      return false
+    }
+    if (info.common !== mine.common || info.dev !== mine.dev) replace(file, mine)
+    return true
   }
-  throw fail('CORRUPT_STATE', dir)
+  // Another process may do the same at this moment, or move the folder away between two steps (then
+  // ENOENT): each round looks again.
+  for (let round = 0; round < ROUNDS; round++) if (orNull(isReady, 'ENOENT')) return dir
+  throw unreadable(dir)
 }
 
 // false when another process was faster.
@@ -223,15 +241,23 @@ function freeName(name) {
   }
 }
 
-// The folder of this repository from before it was moved. Without a saved path (null) the numbers
-// alone decide: they are those of the folder we look at, which cannot be at the old place as well.
+// The repository of this info.json is no longer where it was: nothing is there, a link, or another one.
+function hasLeft({ common, ...info }) {
+  try {
+    return fs.realpathSync.native(common) !== common || !isSame(fs.lstatSync(common), info)
+  } catch (e) { return e.code === 'ENOENT' || e.code === 'ENOTDIR' }
+}
+
+// The folder of this repository from before it was moved: the numbers are the same, and it has left the
+// old place. Without a saved path (null) the numbers alone decide. Folders that were put aside (.old-)
+// are not looked at.
 function findMoved(root, doctor, mine) {
-  for (const name of fs.readdirSync(doctor)) {
+  for (const name of namesIn(doctor)) {
     if (!FOLDER.test(name)) continue
     const dir = path.join(doctor, name)
     let info
     try { info = folder(root, dir) && readRecord(path.join(dir, 'info.json'), isInfo) } catch { continue } // not ours to report
-    if (info && isSame(info, mine) && (info.common === null || isGone(info.common))) return dir
+    if (info && isSame(info, mine) && (info.common === null || hasLeft(info))) return dir
   }
   return null
 }
@@ -257,28 +283,36 @@ export function openState(repo, { env = process.env, now = Date.now(), wt, order
   const sub = (home, name, create) => folder(places.root, path.join(home, name), create)
   const filesIn = (home, name, re) => {
     const dir = sub(home, name)
-    return dir ? fs.readdirSync(dir).map(file => re.exec(file)).filter(Boolean).map(m => ({ file: path.join(dir, m[0]), parts: m })) : []
+    return dir ? namesIn(dir).map(file => re.exec(file)).filter(Boolean).map(m => ({ file: path.join(dir, m[0]), parts: m })) : []
   }
   const isNewer = (record, field) => record !== null && Date.parse(record[field]) > time
-  const checkTarget = (check, target) => {
-    if (!WORD.test(check) || !isText(target?.name)) throw new TypeError('state: check or target')
-    if (target.wt !== null && (target.wt !== here || target.scope === 'machine')) throw new TypeError('state: the target is of another worktree')
+  // The target as it is saved.
+  const targetFor = (check, target) => {
+    if (!WORD.test(check)) throw new TypeError('state: check')
+    const checked = checkedTarget(target)
+    if (checked.wt !== null && checked.wt !== here) throw new TypeError('state: the target is of another worktree')
+    return checked
   }
+  const outrun = new Set() // names of files that a scan which started later had written
 
-  function saveTarget(check, target, findings) {
-    checkTarget(check, target)
+  function saveTarget(check, given, findings) {
+    const target = targetFor(check, given), name = `${check}.${targetKey(target)}.json`
     if (findings.some(f => f.check !== check || targetKey(f.target) !== targetKey(target))) throw new TypeError('state: a finding of another check or target')
-    const file = path.join(sub(homeOf(target.scope), 'checks', true), `${check}.${targetKey(target)}.json`)
+    const file = path.join(sub(homeOf(target.scope), 'checks', true), name)
     const old = readRecord(file, isResult)
-    if (isNewer(old, 'started')) return false
+    if (isNewer(old, 'started')) {
+      outrun.add(name)
+      return false
+    }
     const ids = new Set(findings.map(f => f.id)), gone = new Set((old?.findings ?? []).map(f => f.id).filter(id => !ids.has(id)))
     replace(file, { started, target, findings, fixed: (old?.fixed ?? 0) + gone.size })
+    outrun.delete(name)
     return true
   }
 
   function prune(check, targets) {
-    for (const target of targets ?? [null]) checkTarget(check, target)
-    const keep = new Set(targets.map(targetKey)), alive = new Set(repo.worktrees.map(w => w.id))
+    if (!Array.isArray(targets)) throw new TypeError('state: targets is a list')
+    const keep = new Set(targets.map(target => targetKey(targetFor(check, target)))), alive = new Set(repo.worktrees.map(w => w.id))
     for (const home of [own, machine]) {
       for (const { file, parts } of filesIn(home, 'checks', RESULT)) {
         if (parts[1] !== check || keep.has(parts[2])) continue
@@ -348,11 +382,11 @@ export function openState(repo, { env = process.env, now = Date.now(), wt, order
 
   function saved({ tried = [], done = [] } = {}) {
     const finished = new Set(done.map(targetKey))
-    return [own, machine].flatMap(home => filesIn(home, 'checks', RESULT).flatMap(({ file, parts: [, check, target] }) => {
+    return [own, machine].flatMap(home => filesIn(home, 'checks', RESULT).flatMap(({ file, parts: [name, check, target] }) => {
       const result = readRecord(file, isResult)
       if (!result || (result.target.wt !== null && result.target.wt !== here)) return []
       // Another check may have finished a target of the same name; then this file is older than the scan.
-      const isStale = tried.includes(check) && !(finished.has(target) && Date.parse(result.started) >= time)
+      const isStale = tried.includes(check) && !(finished.has(target) && Date.parse(result.started) >= time && !outrun.has(name))
       return result.findings.map(f => ({ ...f, stale: isStale }))
     }))
   }

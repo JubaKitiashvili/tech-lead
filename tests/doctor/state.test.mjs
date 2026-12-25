@@ -80,6 +80,13 @@ test('class table', () => {
     [{}, { test: true }, 'convenient'],
   ]
   for (const [v, f, want] of CLASS_ROWS) assert.equal(classify(known([v], f)), want, JSON.stringify([v, f]))
+  // Two kinds in one finding: each value has its own, and what they share is the default.
+  const token = { exposure: 'public', seen: { kind: 'github-token' } }, key = { exposure: 'public', seen: { kind: 'private-key' } }
+  for (const kind of ['private-key', 'github-token', undefined]) {
+    const seen = { where: 'file', kind }
+    assert.equal(classify(known([token, key], { test: true, seen, values: [value(1, { seen: { kind: 'x' } })] })), 'important', kind)
+    assert.equal(classify(known([key], { test: true, seen, values: [value(1, { seen: { kind: 'x' } })] })), 'collapsed', kind)
+  }
 })
 
 test('a certain key here and a doubtful one in public: important, not urgent', () => {
@@ -120,13 +127,16 @@ test('what is not a finding is refused where it is made', () => {
     { fix: 'think-about-it' }, { fix: undefined }, { group: 'other' }, { cls: undefined }, { cls: 'bad' }, { clsPublic: 'bad' }, { cls: 'collapsed' },
     { evidence: ['src/a.js'] }, { evidence: undefined }, { cls: 'urgent' }, { clsPublic: 'urgent' }, { count: 0 }, { line: 0 }, { evidences: [] },
     { target: undefined }, { target: { name: 'x' } }, { target: { wt: null, name: 'a\nb' } }, { check: 'A b' }, { check: '../x' }, { family: 'x' },
-    { fixFacts: { a: ['x'] } }, { scope: 'machine' }, { target: MACHINE, scope: 'repo' }, { target: { wt: W1, name: 'x', scope: 'machine' } },
+    { fixFacts: { a: ['x'] } }, { fixFacts: { 'src/a.js': 1 } }, { fixFacts: JSON.parse('{"__proto__": 1}') }, { scope: 'machine' }, { target: MACHINE, scope: 'repo' }, { target: { wt: W1, name: 'x', scope: 'machine' } },
     { values: [value(1)] }, { parts: [{ hash: h(1), severity: 'high' }] },
   ]) assert.throws(() => plain(more), TypeError, JSON.stringify(more))
   for (const more of [
     { values: [] }, { values: [{ hash: 'a value' }] }, { values: [value(1, { certainty: 'skip' })] }, { values: [value(1, { exposure: 'public' })] }, { values: [value(1, { on: 'a/b' })] },
     { cls: 'important' }, { family: undefined }, { seen: undefined }, { seen: { name: 'x' } },
+    { seen: { name: 'x' }, values: [value(1, { seen: { kind: 'a' } }), value(2)] }, { values: [value(1, { on: ['a/b/c'] })] }, { values: [value(1, { on: ['some words'] })] },
+    { values: [value(1, { on: ['https://x:y@example.com/a'] })] }, { seen: { kind: 'x', 'hunter2 hunter2': 1 } }, { seen: { kind: 'x', in: [{ a1b2c3: 1 }] } },
   ]) assert.throws(() => secret(more), TypeError, JSON.stringify(more))
+  secret({ seen: { oldVersions: 2, old_versions: 2 }, values: [value(1, { on: ['Me/app.js', h('host')], seen: { kind: 'x' } })] })
   assert.equal(plain({ target: MACHINE }).scope, 'machine')
   assert.equal(plain().scope, 'repo')
 })
@@ -183,6 +193,15 @@ test('an old version loses what the current files show as an item, and goes when
   assert.deepEqual(brief(joined([old, known([{}, { hash: h(2) }])])), ['leaks files src/config.js'])
   // Shown in one collapsed line is not shown as an item.
   assert.equal(joined([known([{ certainty: 'look' }], { target: HISTORY }), known([{ certainty: 'look' }], { path: 'tests/a.js', test: true })]).length, 2)
+  // Collapsed in both is counted once.
+  assert.deepEqual(brief(joined([known([{ certainty: 'look' }], { target: HISTORY, path: 'tests/b.js', test: true }), known([{ certainty: 'look' }], { path: 'tests/a.js', test: true })])), ['leaks files tests/a.js'])
+  // Nor is one that the current file makes less of than the old version is: a live key in a test file.
+  const live = { exposure: 'public' }, before = known([live, { hash: h(2) }], { path: 'src/old.js', target: HISTORY })
+  const [stays, item] = [joined([before, known([live, { hash: h(2) }], { path: 'tests/a.js', test: true })]).find(f => f.path === 'src/old.js'), joined([before, known([live])])]
+  assert.deepEqual([stays.values.map(v => v.hash), classify(stays)], [[h(1)], 'urgent'])
+  assert.deepEqual(item.find(f => f.path === 'src/old.js').values.map(v => v.hash), [h(2)])
+  // The strongest facts count, wherever they were seen.
+  assert.equal(joined([known([{ certainty: 'look' }], { path: 'tests/a.js', test: true }), known([live], { path: 'src/old.js', target: HISTORY })]).length, 2)
   // The user's own settings are not the files of this worktree.
   assert.equal(joined([known([{}], { target: HISTORY }), known([{}], { path: 'settings.json', target: MACHINE })]).length, 2)
 })
@@ -264,8 +283,14 @@ test('a slow scan that started earlier neither replaces nor prunes a newer resul
   assert.equal(slow.saveTarget('leaks', FILES, []), false)
   slow.prune('leaks', [])
   assert.deepEqual(open(12).list().map(f => f.line), [2])
+  // The slow scan's own result is not what is listed, so to its owner this was not checked.
+  const scan = { tried: ['leaks'], done: [FILES] }
+  assert.deepEqual([slow, quick].map(s => s.list(scan).map(f => f.stale)), [[true], [false]])
+  slow.saveTarget('packages', FILES, [plain()])
+  open(11).saveTarget('packages', FILES, [plain()])
+  assert.deepEqual(slow.list({ tried: ['packages'], done: [FILES], checks: ['packages'] }).map(f => f.stale), [false])
   open(12).prune('leaks', [])
-  assert.deepEqual(open(12).list(), [])
+  assert.deepEqual(open(12).list({ checks: ['leaks'] }), [])
 })
 
 test('a result is saved only under its own check, target and worktree', t => {
@@ -274,6 +299,10 @@ test('a result is saved only under its own check, target and worktree', t => {
   assert.throws(() => s.saveTarget('leaks', HISTORY, [secret()]), TypeError)
   assert.throws(() => s.saveTarget('leaks', { wt: W2, name: 'files' }, []), TypeError)
   assert.throws(() => s.saveTarget('../x', FILES, []), TypeError)
+  for (const target of [{ wt: W1, name: 'src/a b.js' }, { wt: null, name: 'x\ny' }, { ...FILES, path: 'x' }, { wt: 'a b', name: 'x' }, null]) {
+    assert.throws(() => s.saveTarget('leaks', target, []), TypeError, JSON.stringify(target))
+    assert.throws(() => s.prune('leaks', [target]), TypeError, JSON.stringify(target))
+  }
   assert.deepEqual(s.list(), [])
 })
 
@@ -493,6 +522,18 @@ test('one id in two places: a judgement holds for an old version too, one for th
   assert.deepEqual([mine().length, s.judge([verdict(mine()[0], 'dismissed')]).length, mine().length], [2, 1, 0])
 })
 
+test('a dismissed key is not asked about again for its old version, unless that one is worse', t => {
+  const s = setUp(t).open(), values = [value(1, { on: ['me/app'] })]
+  s.visibility('me/app', 'public')
+  s.saveTarget('leaks', HISTORY, [secret({ target: HISTORY, path: 'src/old.js', values })])
+  for (const [more, before, after] of [[{ path: 'src/new.js' }, ['urgent'], []], [{ path: 'tests/a.js', test: true }, ['urgent', 'important'], ['urgent']]]) {
+    s.saveTarget('leaks', FILES, [secret({ ...more, values })])
+    assert.deepEqual(s.list().map(f => f.cls), before)
+    s.judge([verdict(s.list().find(f => f.path === more.path), 'dismissed')])
+    assert.deepEqual(s.list().map(f => f.cls), after)
+  }
+})
+
 test('findings that are not saved are weighed the same way, with their judgements', t => {
   const s = setUp(t).open()
   s.saveTarget('leaks', FILES, [secret()])
@@ -630,17 +671,85 @@ for (const [what, folderOf] of [['', plainDir], [', also when its path is not ke
   }
 })
 
+// A repository with a dismissed key, and how many findings a store of a later scan lists for it.
+function dismissed(t) {
+  const set = setUp(t, { dir: path.join(plainDir(t), 'repo') }), s = set.open(10)
+  s.saveTarget('leaks', FILES, [secret()])
+  s.judge([verdict(one(s.list()), 'dismissed')])
+  const info = one(filesBelow(doctorOf(set.state)).filter(x => x.file.endsWith('info.json'))).file
+  const asks = (repo = set.repo) => { const later = set.open(11, { repo }); later.saveTarget('leaks', FILES, [secret()]); return later.list().length }
+  const edit = more => fs.writeFileSync(info, JSON.stringify({ ...JSON.parse(fs.readFileSync(info, 'utf8')), ...more }))
+  const aside = () => fs.readdirSync(doctorOf(set.state)).filter(name => name.includes('.old-')).length
+  return { ...set, info, asks, edit, aside }
+}
+
+test('another device number is the same repository, another inode or birth time is not', t => {
+  const a = dismissed(t), real = JSON.parse(fs.readFileSync(a.info, 'utf8'))
+  a.edit({ dev: real.dev + 1 })
+  assert.deepEqual([a.asks(), a.aside(), JSON.parse(fs.readFileSync(a.info, 'utf8'))], [0, 0, real])
+  for (const name of ['ino', 'birthtimeMs']) {
+    const b = dismissed(t)
+    b.edit({ [name]: real[name] + 1 })
+    assert.deepEqual([b.asks(), b.aside()], [1, 1], name)
+  }
+})
+
+test('without a birth time the device counts too', t => {
+  const { statSync, lstatSync } = fs
+  const unborn = look => (...args) => { const st = look(...args); if (st && typeof st.dev === 'number') st.birthtimeMs = 0; return st }
+  t.mock.method(fs, 'statSync', unborn(statSync)); t.mock.method(fs, 'lstatSync', unborn(lstatSync))
+  const a = dismissed(t)
+  assert.deepEqual([a.asks(), a.aside()], [0, 0])
+  a.edit({ dev: 1 })
+  assert.deepEqual([a.asks(), a.aside()], [1, 1])
+})
+
+test('a moved repository is found on another device, behind a link at its old place, and when another one is there', t => {
+  for (const what of ['device', 'link', 'cloned again']) {
+    const a = dismissed(t), old = a.repo.top, moved = `${old}-moved`
+    if (what === 'device') a.edit({ dev: 1 })
+    fs.renameSync(old, moved)
+    if (what === 'link') fs.symlinkSync(moved, old)
+    const again = what === 'cloned again' && place(t, { dir: old })
+    assert.deepEqual([a.asks(place(t, { dir: moved })), a.aside()], [0, 0], what)
+    if (again) assert.deepEqual([a.asks(again), a.asks(place(t, { dir: moved }))], [1, 0])
+  }
+})
+
+test('a folder that was put aside is not taken over', t => {
+  const a = dismissed(t), moved = `${a.repo.top}-moved`
+  fs.renameSync(a.repo.top, moved)
+  assert.equal(a.asks(place(t, { dir: a.repo.top })), 1)
+  assert.deepEqual([a.aside(), a.asks(place(t, { dir: moved }))], [1, 1])
+})
+
 test('a repository whose folder is still there is not taken over', t => {
-  const { open, repo, state } = setUp(t)
-  open().saveTarget('leaks', FILES, [secret()])
-  const info = one(filesBelow(doctorOf(state)).filter(x => x.file.endsWith('info.json'))).file
-  const other = place(t), st = fs.statSync(other.common)
-  fs.writeFileSync(info, JSON.stringify({ v: 1, common: repo.common, dev: st.dev, ino: st.ino, birthtimeMs: st.birthtimeMs }))
-  assert.deepEqual(open(11, { repo: other }).list(), [])
+  const a = dismissed(t), other = place(t), { dev, ino, birthtimeMs } = fs.statSync(other.common), { lstatSync } = fs
+  a.edit({ dev, ino, birthtimeMs })
+  // Two folders with the same numbers: a copy of a whole disk.
+  const mock = t.mock.method(fs, 'lstatSync', (file, ...rest) => (file === a.repo.common ? lstatSync(other.common) : lstatSync(file, ...rest)))
+  assert.equal(a.asks(other), 1)
+  mock.mock.restore()
   // Nor does a broken folder of another repository stop this one.
-  fs.writeFileSync(info, '{')
-  assert.deepEqual(open(11, { repo: place(t) }).list(), [])
-  assert.throws(() => open(11), refused('CORRUPT_STATE'))
+  fs.writeFileSync(a.info, '{')
+  assert.equal(a.asks(place(t)), 1)
+  assert.throws(() => a.open(11), refused('CORRUPT_STATE'))
+})
+
+test('a folder that another process moves away meanwhile is made again, but not for ever', t => {
+  const { open, state } = setUp(t), { linkSync } = fs
+  open(10, { repo: place(t) })
+  let calls = 0, times = 1
+  t.mock.method(fs, 'linkSync', (from, to) => {
+    if (to.endsWith('info.json') && ++calls <= times) fs.renameSync(path.dirname(to), path.join(tempDir(t), 'away'))
+    return linkSync(from, to)
+  })
+  open().saveTarget('leaks', FILES, [])
+  assert.equal(calls, 2)
+  times = Infinity
+  assert.throws(() => open(10, { repo: place(t) }), refused('STATE_UNREADABLE'))
+  assert.ok(calls < 100)
+  assert.ok(fs.existsSync(doctorOf(state)))
 })
 
 test('a relative root, a root inside the project and a root that links into it are refused; so are a key others can read and a folder others can write', t => {
@@ -729,6 +838,21 @@ test('a file that does not parse is left as it is and named', t => {
   const key = path.join(doctorOf(state), 'key')
   fs.writeFileSync(key, 'short')
   assert.throws(() => open(), e => e.code === 'CORRUPT_STATE' && e.detail === key)
+})
+
+test('a file or folder that cannot be read is not called broken', { skip: isRoot }, t => {
+  const { open, state } = setUp(t), s = open()
+  s.visibility('a/b', 'public')
+  s.saveTarget('leaks', FILES, [secret({ values: [value(1, { on: ['a/b'] })] })])
+  s.judge(s.list().map(f => verdict(f, 'confirmed', 'verified')))
+  const all = filesBelow(doctorOf(state)).filter(x => x.file.endsWith('.json') || /(?:checks|judged|key)$/.test(x.file) && !x.file.includes('machine'))
+  assert.equal(all.length, 7)
+  for (const { file, isFile } of all) {
+    fs.chmodSync(file, isFile ? 0 : 0o300)
+    assert.throws(() => open(11).list(), refused('STATE_UNREADABLE', { detail: new RegExp(`${path.basename(file)}$`) }), file)
+    fs.chmodSync(file, isFile ? 0o600 : 0o700)
+  }
+  assert.equal(open(11).list().length, 1)
 })
 
 test('a write that fails leaves the old result and no temporary file', { skip: isRoot }, t => {

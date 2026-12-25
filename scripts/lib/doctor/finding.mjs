@@ -11,15 +11,17 @@
 //             also masks a full commit id
 //   target    {wt, name, scope?}: what the check looked at, and what a later clean result closes. wt
 //             is the id of a worktree, or null for the whole repository and for scope 'machine'.
-//             name is an id, a hash or a fixed word: it is saved as it is
+//             name is an id, a hash or a fixed word: it is saved as it is. checkedTarget(target) ->
+//             a copy, or a TypeError
 //   evidence  hashes or commit ids; for values and parts it is made here
 //   text      fixed words and cleaned names; `list` fills {count} and {worst}
 //   count     what {count} says; for parts it is their number, whatever is given
 //   fix       one of FIXES: a finding without a next step is none
-//   seen      the facts a reviewer needs; required when the class can become urgent. With values it
-//             has at least `kind`
+//   seen      the facts a reviewer needs; required when the class can become urgent. Its keys, and
+//             those of fixFacts, are plain words. With values each value has a `kind`: its own in
+//             values[i].seen when the kinds differ, else the one here. 'private-key' decides the class
 //   values    of a secret (family 'secret'), one per value: {hash, certainty: 'certain'|'look',
-//             on: [remote], unsure, shipped, seen?}. on: 'owner/repo', or a hash for another host.
+//             on: [remote], unsure, shipped, seen?}. on: only 'owner/repo', or a hash for another host.
 //             seen: facts about this value alone; `list` puts those of the values that are left
 //             into seen.values
 //   cls       'urgent'|'important'|'convenient', of everything without values; clsPublic replaces
@@ -51,6 +53,8 @@ const CERTAINTIES = ['look', 'certain']
 const SEVERITIES = ['low', 'medium', 'moderate', 'high', 'critical'] // GitHub says medium, npm moderate
 const NOT_RATED = 'not rated'
 const HASH = /^[0-9a-f]{8,64}$/
+const SLUG = /^[\w.-]{1,100}\/[\w.-]{1,100}$/
+const PLAIN_WORDS = /^(?=.{1,40}$)[A-Za-z][a-z]*(?:(?:_|(?=[A-Z]))[A-Za-z][a-z]*)*$/
 const NO_COPY = 'no copy found outside this Mac, as far as this clone knows'
 const MAX_TEXT = 500
 
@@ -83,7 +87,7 @@ export function finding({
   need(values === undefined || (family === 'secret' && Array.isArray(values) && values.length > 0 && clsPublic === undefined), 'values belong to a secret')
   need(parts === undefined || (family === 'package' && Array.isArray(parts) && parts.length > 0), 'parts belong to a package')
   // A doubtful value becomes a certain one when another check is certain of it, so all need facts.
-  need(!values || typeof seen?.kind === 'string', 'a secret needs seen.kind')
+  need(!values || values.every(v => typeof kindOf(v, { seen }) === 'string'), 'a secret needs seen.kind')
   need(seen !== undefined || (cls !== 'urgent' && clsPublic !== 'urgent'), 'what can be urgent needs seen')
   need(!fixFacts || Object.values(fixFacts).every(v => typeof v === 'string' || typeof v === 'number'), 'fixFacts is flat')
 
@@ -103,6 +107,8 @@ export function finding({
 
 const withoutUndefined = o => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined))
 
+export const checkedTarget = target => targetOf(target)
+
 function targetOf(target, scope) {
   const { wt, name, scope: own = scope === 'machine' ? undefined : 'repo', ...rest } = target ?? {}
   nothingElse(rest)
@@ -115,7 +121,7 @@ function targetOf(target, scope) {
 function valueOf({ hash, certainty, on = [], unsure = false, shipped = false, seen, ...rest }) {
   nothingElse(rest)
   need(HASH.test(hash) && CERTAINTIES.includes(certainty), 'a value has a hash and a certainty')
-  need(Array.isArray(on) && on.every(x => typeof x === 'string'), 'on is a list of remotes')
+  need(Array.isArray(on) && on.every(x => SLUG.test(x) || HASH.test(x)), 'on is a list of owner/repo and hashes')
   return withoutUndefined({ hash, certainty, on: unique(on.map(x => x.toLowerCase())), unsure: Boolean(unsure), shipped: Boolean(shipped), seen: cleaned(seen) })
 }
 
@@ -141,6 +147,7 @@ const byKey = key => (a, b) => (a[key] < b[key] ? -1 : a[key] > b[key] ? 1 : 0)
 function cleaned(x) {
   if (typeof x === 'string') return cleanText(x)
   if (Array.isArray(x)) return x.map(cleaned)
+  if (x && typeof x === 'object') need(Object.keys(x).every(k => PLAIN_WORDS.test(k)), 'the names of facts are plain words')
   if (x && typeof x === 'object') return withoutUndefined(Object.fromEntries(Object.entries(x).map(([k, v]) => [k, cleaned(v)])))
   need(x === undefined || x === null || typeof x === 'boolean' || Number.isFinite(x), 'facts are text and numbers')
   return x
@@ -155,9 +162,12 @@ const exposed = v => v.exposure ?? exposureOf(v)
 
 export const expose = (f, visibilityOf) => (f.values ? { ...f, values: f.values.map(v => ({ ...v, exposure: exposureOf(v, visibilityOf) })) } : f)
 
-function classOfValue(v, { test, saved, seen }) {
+const kindOf = (v, { seen }) => v.seen?.kind ?? seen?.kind
+
+function classOfValue(v, f) {
+  const { test, saved } = f
   const certain = v.certainty === 'certain', exposure = exposed(v), isOut = v.shipped || exposure === 'public'
-  if (test && (!certain || seen?.kind === 'private-key')) return 'collapsed'
+  if (test && (!certain || kindOf(v, f) === 'private-key')) return 'collapsed'
   if (isOut && certain && !test) return 'urgent'
   return isOut || exposure !== 'here' || saved ? 'important' : 'convenient'
 }
@@ -217,10 +227,20 @@ function withoutLaterChecks(findings, order) {
   return findings.filter(f => !f.values || !(earliest.get(same(f, true)) < at(f) || (!isCurrent(f) && earliest.get(same(f, false)) < at(f))))
 }
 
+// An old version says nothing new about a value that is in the files now, unless it is worse there: a
+// live key in a test file is less than the same key in old code.
 function withoutCurrentValues(findings) {
-  const shown = new Set(findings.filter(f => f.values && f.target.wt !== null)
-    .flatMap(f => f.values.filter(v => classOfValue(v, f) !== 'collapsed').map(v => v.hash)))
-  return findings.map(f => (f.values && isHistory(f) ? without(f, 'values', shown) : f)).filter(f => f.values?.length !== 0)
+  const current = new Map()
+  for (const f of findings) {
+    if (!f.values || f.target.wt === null) continue
+    for (const v of f.values) {
+      const cls = classOfValue(v, f), was = current.get(v.hash)
+      if (!was || isWorse(cls, was)) current.set(v.hash, cls)
+    }
+  }
+  const isShown = (v, f) => current.has(v.hash) && !isWorse(classOfValue(v, f), current.get(v.hash))
+  return findings.map(f => (f.values && isHistory(f) ? without(f, 'values', new Set(f.values.filter(v => isShown(v, f)).map(v => v.hash))) : f))
+    .filter(f => f.values?.length !== 0)
 }
 
 function withoutLockfileParts(findings) {
