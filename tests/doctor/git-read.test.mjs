@@ -147,7 +147,7 @@ test('only the commands and options that the doctor needs reach git', async t =>
     [...STATUS, '--ignore-submodules=dirty'], ['log', '--raw', '-z', '-c', '--no-renames', '--no-abbrev', '--ignore-submodules=none', '--format=', 'HEAD', '--not', '--remotes=origin'],
     ['log', '-1', '--format=%H%x00%ct'], ['rev-list', '--parents', '--timestamp', '--branches', '--stdin', '--not', '--remotes=origin'], ['rev-list', '--objects', '--all', '--reflog', '--missing=print'],
     ['rev-list', '--count', 'HEAD..HEAD'], ['cat-file', '--batch-check'], ['ls-files', '-s', '-z'], ['ls-files', '-v'], ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'], ['ls-tree', '-z', '-r', 'HEAD'],
-    ['check-attr', '-z', '--stdin', 'filter'], ['grep', '--cached', '--no-textconv', '-zoawE', 'a'], ['grep', '--cached', '-e', 'a'], ['for-each-ref', '--format=%(refname)'], ['merge-base', '--is-ancestor', 'HEAD', 'HEAD'],
+    ['check-attr', '-z', '--stdin', 'filter'], ['grep', '--cached', '--no-textconv', '-zoawE', 'a'], ['grep', '--cached', '-e', 'a'], ['grep', '--cached', '--no-textconv', '-zonawE', 'a', '--', ':(icase)*'], ['for-each-ref', '--format=%(refname)'], ['merge-base', '--is-ancestor', 'HEAD', 'HEAD'],
     ['cherry', 'HEAD', 'HEAD'], ['remote', 'get-url', '--push', '--all', 'origin'], ['config', '--get', 'core.bare'], ['worktree', 'list'], ['symbolic-ref', 'HEAD'],
   ]
   for (const args of ALLOWED) await repo.git(args, { input: '' })

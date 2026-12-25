@@ -17,9 +17,10 @@
 //                    So only when that is certain; when in doubt true
 //   run(ctx)         -> Promise<CheckResult>; both are in ../run.mjs and ../context.mjs
 // }
+import { CONFIG } from './config-secrets.mjs'
 import { WORK } from './work.mjs'
 
-export const CHECKS = registry([...WORK])
+export const CHECKS = registry([...CONFIG, ...WORK])
 
 export function registry(checks) {
   const need = (ok, check, what) => { if (!ok) throw new TypeError(`check ${check?.id}: ${what}`) }

@@ -1,0 +1,159 @@
+// tests/doctor/config-mcp.test.mjs
+// mcp-config: secrets and versions in the settings of MCP servers.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { addressHits, isPinned, packageOf } from '../../scripts/lib/doctor/checks/config-mcp.mjs'
+import { anthropic, certainties, home, json, kinds, made, noLeak, password, token } from './config-fixture.mjs'
+import { makeRepo, pushed } from './fixture.mjs'
+import { look as lookFor, next, none, one, URL } from './work-fixture.mjs'
+
+const ID = 'mcp-config'
+const look = (t, r, options) => lookFor(t, r, ID, options)
+const servers = mcpServers => json({ mcpServers })
+const start = t => makeRepo(t, { files: { a: 'a\n' } })
+const http = (url, more = {}) => ({ s: { type: 'http', url, ...more } })
+const COMMIT = made(40, 'commit', '0123456789abcdef')
+
+test('mcp literal: env, header, --api-key value, url query, url password, long path part; ${VAR} in each place is clean', async t => {
+  const r = start(t), P = password('p')
+  const places = value => ({
+    env: { s: { command: 'node', args: ['x.js'], env: { MY_API_KEY: value } } }, bearer: http('https://mcp.example.dev/mcp', { headers: { Authorization: `Bearer ${value}` } }),
+    header: http('https://mcp.example.dev/mcp', { headers: { 'X-Api-Key': value } }), flag: { s: { command: 'node', args: ['x.js', '--api-key', value] } }, 'flag=': { s: { command: 'node', args: [`--api-key=${value}`] } },
+    setting: { s: { command: 'docker', args: ['run', '-e', `SERVICE_TOKEN=${value}`, 'img:1'] } }, argument: { s: { command: 'npx', args: ['mcp-remote@1.2.3', 'https://mcp.example.dev/mcp', '--header', `Authorization: Bearer ${value}`] } },
+    query: http(`https://mcp.example.dev/mcp?a=1&apiKey=${value}`), key: http(`https://mcp.example.dev/mcp?key=${value}`), password: http(`https://me:${value}@mcp.example.dev/mcp`), part: http(`https://mcp.example.dev/s/${value}/mcp`),
+  })
+  for (const [place, server] of Object.entries(places(P))) {
+    r.write('.mcp.json', servers(server))
+    const f = await one(t, r, ID)
+    assert.deepEqual([f.rule, f.count, certainties(f)], ['literal', 1, ['look']], place)
+    noLeak(P, JSON.stringify(f), JSON.stringify(next(f)))
+  }
+  for (const reference of ['${MY_KEY}', '${MY_KEY:-}', '$MY_KEY']) {
+    r.write('.mcp.json', servers(Object.fromEntries(Object.entries(places(reference)).map(([place, { s }]) => [place, s]))))
+    await none(t, r, ID)
+  }
+  r.write('.mcp.json', servers({ s: { command: 'node', env: { ANY: token() } } }))
+  assert.deepEqual(certainties(await one(t, r, ID)), ['certain'])
+  r.write('.mcp.json', servers({ s: { command: 'node', env: { MY_API_KEY: '${MY_KEY:-' + P + '}' } } })) // the default is a real one
+  await one(t, r, ID)
+  // A server is named, by its number when its name could hold a secret itself.
+  r.write('.mcp.json', servers({ github: { command: 'node', env: { GH: token() } }, [token('name')]: { command: 'node', env: { OPTIONS: `--api-key=${P}` } } }))
+  const { text } = await one(t, r, ID)
+  for (const part of ["github token GH, env of 'github'", 'github token, server 2', 'env of server 2']) assert.ok(text.includes(part), text)
+  // A plugin may leave the outer name out.
+  r.write('.mcp.json', json({ s: { command: 'node', args: ['--api-key', P] } }))
+  await one(t, r, ID)
+})
+
+test('ordinary servers make no noise', async t => {
+  const r = start(t)
+  r.write('.mcp.json', servers({
+    a: http('https://mcp.example.dev/v1/projects/my-long-project-name/modelcontextprotocol-server-2025/mcp?project_ref=abcdefghijklmnopqrst&read_only=true&features=database%2Cdocs').s,
+    b: { command: 'node', args: ['./dist/server.js', '--port', '8080', '--token-file', '/run/secrets/token'], env: { LOG_LEVEL: 'debug', DATABASE_URL: 'postgres://postgres:postgres@localhost:5432/dev', API_KEY: 'your-api-key' } },
+    c: { command: 'uvx', args: ['--from', `git+https://github.com/example-org/tool@${COMMIT}`, 'tool'] },
+    d: { command: 'node', args: ['x.js', '--token', '--Aq7-Zx9-Kw3-Rt5', `https://github.com/example-org/tool/archive/${COMMIT}.zip`, `https://github.com/example-org/tool/tree/${COMMIT}`] },
+    e: http('https://mcp.example.dev/s/%E1%83%A5%E1%83%90%E1%83%A0%E1%83%97%E1%83%A3%E1%83%9A%E1%83%98/mcp?key=%24%7BMY_LONG_SERVER_KEY_2%7D').s,
+  }))
+  await none(t, r, ID)
+})
+
+const PACKAGES = [ // [command, args, pinned]
+  ['npx', ['-y', 'pkg'], false], ['npx', ['pkg@latest'], false], ['npx', ['-y', '@scope/pkg'], false], ['npx', ['@scope/pkg@^1.2.3'], false], ['npx', ['pkg@1.2'], false], ['npx', ['pkg@1'], false], ['npx', ['pkg@1.x'], false],
+  ['npx', ['-y', '-p', 'pkg', 'cmd@1.2.3'], false], ['npx', ['--package=pkg@latest', 'cmd'], false], ['npx', ['--registry', 'https://r.example.dev', 'pkg'], false], ['npx', ['github:org/repo'], false], ['npx', ['org/repo#main'], false],
+  ['npx', ['git+https://github.com/org/repo.git#v1.2.3'], false], ['npx', ['alias@npm:pkg@latest'], false], ['bunx', ['pkg'], false], ['bun', ['x', 'pkg'], false], ['pnpm', ['dlx', 'pkg'], false], ['npm', ['exec', '--', 'pkg'], false],
+  ['uvx', ['pkg'], false], ['uvx', ['--from', 'pkg', 'cmd'], false], ['uvx', ['pkg@latest'], false], ['uvx', ['pkg>=1.2.3'], false], ['uvx', ['pkg==1.2.*'], false], ['uvx', ['--from', 'git+https://github.com/org/repo', 'cmd'], false],
+  ['uvx', ['--from', 'git+https://github.com/org/repo@main', 'cmd'], false], ['uvx', ['--from', 'git+https://github.com/org/repo@v1.2.3', 'cmd'], false], ['uv', ['tool', 'run', 'pkg'], false], ['cmd', ['/c', 'npx', '-y', 'pkg'], false],
+  ['/opt/homebrew/bin/npx', ['pkg'], false], ['npx.cmd', ['pkg'], false], ['sh', ['-c', 'cd x && exec npx -y pkg'], false], ['npx -y pkg', undefined, false],
+  ['npx', ['pkg@1.2.3'], true], ['npx', ['-y', '@scope/pkg@1.2.3-beta.1'], true], ['npx', ['-y', '-p', 'pkg@1.2.3', 'cmd'], true], ['npx', ['alias@npm:@s/pkg@1.2.3'], true], ['npx', [`github:org/repo#${COMMIT}`], true], ['npx', [`org/repo#${COMMIT.slice(0, 8)}`], true],
+  ['npx', ['./tools/server'], true], ['npx', ['file:../x'], true], ['npx', ['${CLAUDE_PLUGIN_ROOT}/server'], true], ['uvx', ['pkg==1.2.3'], true], ['uvx', ['pkg@1.2.3'], true], ['uvx', ['--python', '3.12', 'pkg[cli]==1.2.3'], true],
+  ['uvx', ['--from', `git+https://github.com/org/repo@${COMMIT}#subdirectory=x`, 'cmd'], true], ['uvx', ['--from', `pkg @ git+https://github.com/org/repo@${COMMIT}`, 'cmd'], true], ['uvx', ['--from', '.', 'cmd'], true],
+]
+test('mcp unpinned: which package a server starts, and whether its version is exact', () => {
+  for (const [command, args, pinned] of PACKAGES) {
+    const found = packageOf(command, args)
+    assert.ok(found, `${command} ${args}`)
+    assert.equal(isPinned(found.spec, found.kind), pinned, `${command} ${args}`)
+  }
+  for (const [command, args] of [['node', ['npx']], ['docker', ['run', 'x']], ['pnpm', ['start']], ['npx', []], ['npx', ['-c', 'pkg']], [undefined, undefined], ['', []], ['npx', [1, null]]]) assert.equal(packageOf(command, args), null)
+  for (const spec of [`git+https://x/y${'@aaaaaaa#'.repeat(1e5)}\nx`, 'a@'.repeat(5e5), `${'a.'.repeat(5e5)}==`, '1.'.repeat(5e5)]) for (const kind of ['npm', 'python']) {
+    const begun = performance.now()
+    assert.equal(isPinned(spec, kind), false)
+    assert.ok(performance.now() - begun < 200)
+  }
+})
+
+test('unpinned is one convenient line per file; a package that the project installs is not counted', async t => {
+  const r = start(t)
+  r.write('.mcp.json', servers({ one: { command: 'npx', args: ['-y', 'some-mcp'] }, two: { command: 'uvx', args: ['other-mcp'] }, three: { command: 'npx', args: ['some-mcp@1.2.3'] }, four: { command: 'npx', args: ['tsx', 'server.ts'] } }))
+  r.write('package.json', json({ devDependencies: { tsx: '^4.0.0' } }))
+  const f = await one(t, r, ID)
+  assert.deepEqual([f.rule, f.cls, f.count, f.fix], ['unpinned', 'convenient', 2, 'pin'])
+  assert.ok(f.text.includes("'one' and 'two'"), f.text)
+  assert.match(next(f).text, /pin it to an exact version or commit in \.mcp\.json/)
+})
+
+test('user-level servers are scope machine and appear once for two repositories; those of a project belong to it', async t => {
+  const repos = [start(t), makeRepo(t, { files: { b: 'b\n' } })]
+  const at = home(t, { claude: { history: [token('typed')], mcpServers: { u: { command: 'npx', args: ['x'], env: { KEY: token('u') } } }, projects: { [repos[0].dir]: { mcpServers: { p: { command: 'node', env: { KEY: anthropic('p') } } } }, '/somewhere/else': { mcpServers: { z: { command: 'uvx', args: ['z'], env: { KEY: token('z') } } } } } } })
+  const seen = []
+  for (const r of repos) {
+    const { findings, notChecked } = await look(t, r, { env: at.env })
+    assert.deepEqual(notChecked, [])
+    seen.push(findings.map(f => [f.scope, f.rule]).sort())
+    assert.ok(findings.every(f => f.path === '~/.claude.json'))
+  }
+  const machine = [['machine', 'literal'], ['machine', 'unpinned']]
+  assert.deepEqual(seen, [[...machine, ['repo', 'project-literal']], machine])
+  assert.equal(fs.readdirSync(path.join(at.state, 'tech-lead/doctor/machine/checks')).length, 1)
+})
+
+test('a file of the user of several MB is read, and only its servers', async t => {
+  const r = start(t), at = home(t, { claude: { projects: { x: { history: Array(4000).fill(`${token('typed')} ${'x'.repeat(1500)}`) } }, mcpServers: { u: { command: 'node', env: { KEY: token('u') } } } } })
+  const f = await one(t, r, ID, { env: at.env })
+  assert.deepEqual([f.count, f.scope], [1, 'machine'])
+})
+
+test('the file of the user: in CLAUDE_CONFIG_DIR when that is set, and needs-you when it is not JSON', async t => {
+  const r = start(t), at = home(t, { claude: { mcpServers: { u: { command: 'node', env: { KEY: token('u') } } } } }), env = { ...at.env, CLAUDE_CONFIG_DIR: path.join(at.home, '.claude') }
+  await none(t, r, ID, { env })
+  fs.writeFileSync(path.join(at.home, '.claude/.claude.json'), servers({ v: { command: 'node', env: { KEY: token('v') } } }))
+  assert.equal((await one(t, r, ID, { env })).path, '~/.claude/.claude.json')
+  fs.writeFileSync(path.join(at.home, '.claude/.claude.json'), '{"mcpServers": ')
+  const { findings, notChecked } = await look(t, r, { env })
+  assert.deepEqual([findings.map(f => f.stale), notChecked.length], [[true], 1])
+  assert.match(notChecked[0].text, /not valid JSON/)
+})
+
+test('an untracked and an ignored .mcp.json, one of a plugin without the outer name, and the staged version', async t => {
+  const r = makeRepo(t, { files: { '.gitignore': 'b/\n', 'c/.mcp.json': json({ s: { command: 'node', env: { KEY: token('c') } } }), 'd/.mcp.json': servers({ s: { command: 'node', env: { KEY: token('d') } } }), 'node_modules/x/.mcp.json': servers({ s: { command: 'npx', args: ['x'], env: { KEY: token('n') } } }) } })
+  r.write('.mcp.json', servers({ s: { command: 'node', env: { KEY: token('a') } } }))
+  r.write('b/.mcp.json', servers({ s: { command: 'node', env: { KEY: token('b') } } }))
+  r.write('d/.mcp.json', servers({ s: { command: 'npx', args: ['x@1.0.0'] } }))
+  assert.deepEqual((await look(t, r)).findings.map(f => [f.path, f.rule]).sort(), ['.mcp.json', 'b/.mcp.json', 'c/.mcp.json', 'd/.mcp.json'].map(file => [file, 'literal']))
+  pushed(r, URL)
+  assert.deepEqual((await look(t, r)).findings.filter(f => f.values[0].on.length).map(f => f.path).sort(), ['c/.mcp.json', 'd/.mcp.json'])
+  // What starts is what the file says now.
+  r.write('d/.mcp.json', servers({ s: { command: 'npx', args: ['x'] } }))
+  r.git('add', '-f', 'd/.mcp.json')
+  r.write('d/.mcp.json', servers({ s: { command: 'npx', args: ['x@1.0.0'] } }))
+  assert.ok(!(await look(t, r)).findings.some(f => f.rule === 'unpinned'))
+})
+
+test('a broken .mcp.json is needs-you, with its certain keys; a huge address is read in time', async t => {
+  const r = start(t)
+  r.write('.mcp.json', servers({ s: { command: 'node', env: { KEY: token() } } }).replace(/}\s*$/, ',}'))
+  const { findings, notChecked } = await look(t, r)
+  assert.deepEqual([kinds(findings[0]), findings[0].partial, notChecked.length], [['github-token'], true, 1])
+  const begun = Date.now()
+  r.write('deep/.mcp.json', `${'['.repeat(2e5)}"b"${',"b"'.repeat(1e5)}${']'.repeat(2e5)}`)
+  r.write('.mcp.json', servers({ a: http(`https://x.example.dev/${'aB3/'.repeat(5e4)}?${'k=v&'.repeat(5e4)}`).s, b: { command: 'npx', args: Array(2e4).fill('--x') } }))
+  await none(t, r, ID)
+  assert.ok(Date.now() - begun < 6000)
+  for (const url of [`https://x.example.dev/?${'k=aB3xY9kL&'.repeat(2e5)}`, `https://x.example.dev/${`${made(30)}/`.repeat(6e4)}`]) {
+    const start = performance.now()
+    addressHits(url, start)
+    assert.ok(performance.now() - start < 1500, `${performance.now() - start}`)
+  }
+})
