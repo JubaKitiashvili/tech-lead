@@ -18,11 +18,14 @@ const MAX_LOG = 16 * 1024 * 1024
 const UNDERWAY = /^(?:rebase-merge|rebase-apply|MERGE_HEAD|MERGE_AUTOSTASH|CHERRY_PICK_HEAD|REVERT_HEAD|BISECT_LOG|sequencer)$/
 // What an install, a build or a run makes again, when git ignores it. A shorter list than that of what is no work of
 // one's own in work-files.mjs: notes and settings of a tool are left out there, but nothing brings them back.
+// These names nobody gives to work of one's own, so all below them counts.
 const MADE_AGAIN = new RegExp(`(?:^|/)(?:${[
-  'node_modules', '\\.?venv', '\\.tox', '\\.nox', '__pycache__', '[^/]*\\.py[co]', // packages and what an interpreter keeps
-  '\\.cache', '\\.[a-z]+[_-]?cache', '\\.turbo', '\\.gradle', '\\.expo', '\\.DS_Store', // caches
-  'dist', 'build', 'out', 'target', '\\.next', '\\.nuxt', '\\.output', '\\.svelte-kit', '[^/]*\\.tsbuildinfo', // output of a build
-].join('|')})(?:/|$)|^coverage(?:/|$)`)
+  'node_modules', '\\.venv', '\\.tox', '\\.nox', '__pycache__', '[^/]*\\.py[co]', // packages and what an interpreter keeps
+  '\\.cache', '\\.[a-z]+[_-]?cache', '\\.turbo', '\\.gradle', '\\.expo', '\\.DS_Store', '[^/]*\\.tsbuildinfo', // caches
+].join('|')})(?:/|$)`)
+// People use these for folders of their own too, with a file in them that git ignores. So they count only as a
+// folder that git ignores as a whole.
+const OUTPUT = /(?:^|\/)(?:dist|build|out|target|venv|\.next|\.nuxt|\.output|\.svelte-kit)\/$|^coverage\/$/
 
 const DEAD = { wt: null, name: 'dead' }
 
@@ -179,12 +182,13 @@ async function ignoredIn({ repo }, w) {
   const files = [], folders = new Set()
   await repo.gitIn(w.path, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], {
     onStdout: byNul(file => {
-      // A folder that holds nothing else is in the list too, beside what is in it.
+      // A folder that git does not ignore itself, but that holds nothing else, is in the list too, beside what is in
+      // it. Of one that git ignores itself nothing more is listed.
       for (let end = file.lastIndexOf('/', file.length - 2); end > 0; end = file.lastIndexOf('/', end - 1)) folders.add(file.slice(0, end + 1))
       if (!MADE_AGAIN.test(file)) files.push(file)
     }),
   })
-  return files.filter(file => !folders.has(file))
+  return files.filter(file => !folders.has(file) && !OUTPUT.test(file))
 }
 
 // Since when HEAD and its log are untouched; 0 when that cannot be read or something is underway.

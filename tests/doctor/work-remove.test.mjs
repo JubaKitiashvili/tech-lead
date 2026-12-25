@@ -90,7 +90,7 @@ test('worktrees: a command to remove one is offered only when all that is ignore
   const again = ['node_modules/a.js', 'web/node_modules/a.js', 'dist/a.js', '__pycache__/a.pyc', '.venv/bin/python', '.next/a', '.pytest_cache/a', '.eslintcache', 'coverage/a']
   const own = ['.superpowers/sdd/rulings.md', '.vscode/launch.json', '.idea/run.xml', '.claude/settings.local.json', '.env', 'run.log', '.orca/note', '.vercel/project.json', '.claude/logs/a']
   const make = t => {
-    const r = clonedPlain(t); save(r, 90, { '.gitignore': [...again, ...own].map(file => `/${file}\n`).join('') }); r.git('push', '-q', 'origin', 'main')
+    const r = clonedPlain(t); save(r, 90, { '.gitignore': ['node_modules/', '/dist/', '__pycache__/', '.venv/', '/.next/', '.pytest_cache/', '.eslintcache', '/coverage/', ...own.map(file => `/${file}`)].join('\n') }); r.git('push', '-q', 'origin', 'main')
     return { r: r.away(), dir: worktree(r, 'free', 31) }
   }
   const put = (dir, ...files) => { for (const file of files) { fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); fs.writeFileSync(path.join(dir, file), 'x') } }
@@ -104,6 +104,35 @@ test('worktrees: a command to remove one is offered only when all that is ignore
   assert.equal(gone.length, again.length)
   losesNothing(r, f); assert.equal(fs.existsSync(dir), false)
   assert.deepEqual(gone.filter(file => !again.includes(file)), [])
+})
+
+test('worktrees: a folder of a build goes only when git ignores the folder itself', async t => {
+  const FOLDERS = ['build', 'dist', 'out', 'target', 'coverage', '.output', '.next', 'venv']
+  const make = (t, ignore, tracked = {}) => {
+    const r = clonedPlain(t); save(r, 90, { '.gitignore': ignore, ...tracked }); r.git('push', '-q', 'origin', 'main')
+    return { r: r.away(), dir: worktree(r, 'free', 31) }
+  }
+  const put = (dir, ...files) => { for (const file of files) { fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); fs.writeFileSync(path.join(dir, file), 'x') } }
+  await t.test('a tracked folder with an ignored file in it', async t => {
+    const { r, dir } = make(t, '.env\n', Object.fromEntries(FOLDERS.map(name => [`${name}/run.sh`, 'x\n'])))
+    for (const name of FOLDERS) {
+      put(dir, `${name}/.env`)
+      const f = await one(t, r, 'worktrees')
+      assert.equal(next(f).command, undefined, name); names(f, `${name}/.env`)
+      fs.rmSync(path.join(dir, `${name}/.env`))
+    }
+  })
+  await t.test('a folder that holds nothing but an ignored file', async t => {
+    const { r, dir } = make(t, '.env\n'); put(dir, 'build/.env', 'app/out/.env')
+    const f = await one(t, r, 'worktrees')
+    assert.equal(next(f).command, undefined); names(f, 'build/.env', 'app/out/.env')
+  })
+  await t.test('all of it', async t => {
+    const { r, dir } = make(t, 'build/\n'); put(dir, 'build/a.js', 'build/sub/.env', 'app/build/b.js')
+    const f = await one(t, r, 'worktrees')
+    assert.deepEqual(ignoredOf(dir).sort(), ['app/build/b.js', 'build/a.js', 'build/sub/.env'])
+    losesNothing(r, f); assert.equal(fs.existsSync(dir), false)
+  })
 })
 
 test('worktrees: files that only git ignores there, and a submodule', async t => {
