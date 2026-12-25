@@ -18,6 +18,10 @@
 //   runs first and sees "$@".
 // pushed(repo, url, {name = 'origin', commit = 'HEAD', branch = 'main'}?): what a fetch from a remote at
 //   this address would have left: the remote, and a tracking ref on the commit. Nothing is fetched.
+// deletedBranch(repo, url) -> oid: a pull request that was merged as one commit and whose branch is gone
+//   on the remote, after `fetch --prune`; the local branch `feature` is still there. The oid is that of a
+//   file that only its first commit had. The remote is a real one beside the repository; at the end
+//   its address is url.
 // commitObject(repo, path) -> oid: the version of a file that HEAD has.
 // treeHash(dir) -> string: changes when the content, mtime, inode or mode of a file below dir
 //   changes, .git included, or when one appears or goes. .git/sharedindex.* counts without its
@@ -104,6 +108,25 @@ export function fakeHome(t) {
 export function pushed(repo, url, { name = 'origin', commit = 'HEAD', branch = 'main' } = {}) {
   repo.git('remote', 'add', name, url)
   repo.git('update-ref', `refs/remotes/${name}/${branch}`, commit)
+}
+
+export function deletedBranch(repo, url) {
+  const remote = beside(repo, 'remote.git')
+  repo.git('init', '-q', '--bare', '-b', 'main', remote)
+  repo.git('remote', 'add', 'origin', remote)
+  repo.git('push', '-q', '-u', 'origin', 'main')
+  repo.git('checkout', '-q', '-b', 'feature')
+  repo.write('feature.txt', 'with a key\n'); repo.commit('one')
+  const oid = commitObject(repo, 'feature.txt')
+  repo.write('feature.txt', 'without\n'); repo.commit('two')
+  repo.git('push', '-q', '-u', 'origin', 'feature')
+  repo.git('checkout', '-q', 'main')
+  repo.git('merge', '-q', '--squash', 'feature'); repo.commit('feature (#1)')
+  repo.git('push', '-q', 'origin', 'main')
+  repo.git('-C', remote, 'update-ref', '-d', 'refs/heads/feature')
+  repo.git('fetch', '-q', '--prune')
+  repo.git('remote', 'set-url', 'origin', url)
+  return oid
 }
 
 export const commitObject = (repo, file) => repo.git('rev-parse', `HEAD:${file}`)

@@ -9,7 +9,7 @@
 // openScan(dir, {env, now, limitMs, order, offline}) -> Promise<{repo, store, ctx}>: one scan. now:
 //   what the clock says, for everything that is compared or saved. limitMs: how long the scan may
 //   take from this call on, in real time.
-// For run.mjs: insideOf(ctx) -> the scan behind a ctx from openScan. contextFor(scan, {timeoutMs,
+// For run.mjs: insideOf(ctx) -> the scan behind a ctx from openScan; its end() ends that ctx. contextFor(scan, {timeoutMs,
 //   needsNetwork}) -> {ctx, cutAt, end()}: the ctx of one check.
 //
 // ctx = {
@@ -40,7 +40,7 @@
 //   onRemotes(oid)    Promise<{on: [remote], unsure}>, for `values`: the remotes outside this Mac
 //                that hold this version (any object id), as owner/repo or a hash, or held it before
 //                a force-push, as far as this clone knows. unsure: one of them may hold it and
-//                cannot be asked, or only a tag reaches it
+//                cannot be asked, or only a tag reaches it, or a branch whose upstream is gone
 //   resolveSshHost    for parseRemote: the answers of ssh that this scan uses everywhere
 //   allowed(what)     the owner's yes: 'npm-names'
 //   facts        shared by all checks. What one learns for the others or for the report:
@@ -91,13 +91,14 @@ export async function openScan(dir, { env = process.env, now = Date.now(), limit
   const project = await openProject(dir, { env, now, deadline: endAt, order })
   const scan = { ...project, env, now: new Date(now).getTime(), offline, endAt, facts: {}, illegible: 0, inSlot: slots(GIT_AT_ONCE) }
   // Read once for all checks, so with the time of the scan and not of the check that asks first.
-  const { ctx } = contextFor(scan, { from: begun, timeoutMs: limitMs, needsNetwork: true })
+  const { ctx, end } = contextFor(scan, { from: begun, timeoutMs: limitMs, needsNetwork: true })
   scan.index = once(async () => {
     const index = await readIndex(ctx.repo)
     scan.illegible = index.illegible
     return index
   })
   scan.held = once(() => heldOutside(scan, ctx.repo))
+  scan.end = end
   scans.set(ctx, scan)
   return { repo: project.repo, store: project.store, ctx }
 }
@@ -185,9 +186,9 @@ export function contextFor(scan, { from = Date.now(), timeoutMs, needsNetwork })
     texts: needsGit(async file => readTexts(own, await scan.index(), file)),
     onRemotes: needsGit(async oid => {
       if (!OID.test(oid)) throw new TypeError('ctx.onRemotes: not a full object id')
-      const { remotes, tagged } = await scan.held()
+      const { remotes, maybe } = await scan.held()
       const on = [...new Set(remotes.filter(r => r.has(oid)).map(r => r.name))].sort()
-      return { on, unsure: remotes.some(r => !r.isWhole && !r.has(oid)) || (on.length === 0 && tagged(oid)) }
+      return { on, unsure: remotes.some(r => !r.isWhole && !r.has(oid)) || (on.length === 0 && maybe(oid)) }
     }),
   })
   return { ctx, cutAt, end: () => { clearTimeout(clock); life.abort(timeout()) } }
@@ -250,15 +251,25 @@ async function stagedText(repo, oid) {
 
 // ---------------------------------------------------------------- what a remote holds
 
-// {remotes: [{name, has(oid), isWhole}], tagged(oid)}: what each remote outside this Mac holds, and
-// what a tag reaches that none of them is known to hold.
+// {remotes: [{name, has(oid), isWhole}], maybe(oid)}: what each remote outside this Mac holds, and what
+// was perhaps pushed although none of them is known to hold it.
 async function heldOutside(scan, { git }) {
   const offsite = scan.repo.remotes.filter(r => r.offsite)
-  if (!offsite.length) return { remotes: [], tagged: () => false }
+  if (!offsite.length) return { remotes: [], maybe: () => false }
   const known = offsite.filter(r => r.refs).map(r => `--glob=${r.refs}*`)
   // A clone gets tags from its remote, and keeps no record of the ones that it pushed.
-  const [tags, ...remotes] = await Promise.all([objectsFrom(git, ['--tags', '--not', ...known]), ...offsite.map(r => objectsAt(scan, git, r))])
-  return { remotes, tagged: tags.has }
+  const others = async () => objectsFrom(git, ['--tags', '--stdin', '--not', ...known], `${(await goneBranches(git, offsite)).join('\n')}\n`)
+  const [{ has: maybe }, ...remotes] = await Promise.all([others(), ...offsite.map(r => objectsAt(scan, git, r))])
+  return { remotes, maybe }
+}
+
+// The tips of the local branches that followed a branch on one of these remotes which is no longer
+// there: a pull request that was merged and deleted. Its reflog went with the tracking ref.
+async function goneBranches(git, remotes) {
+  // Not %(upstream:track): that counts the commits between the two, for each branch.
+  const out = await git(['for-each-ref', '--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:remotename)', 'refs/heads', 'refs/remotes'], { timeoutMs: Infinity })
+  const refs = out.split('\n').filter(Boolean).map(line => line.split('\0')), there = new Set(refs.map(([name]) => name)), names = new Set(remotes.map(r => r.name))
+  return refs.filter(([, , upstream, remote]) => names.has(remote) && !there.has(upstream)).map(([, oid]) => oid)
 }
 
 // isWhole: what is not in it is not there, as far as this clone knows.

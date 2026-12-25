@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
-import { beside, fakeHome, gitInFront, makeRepo, pushed, script, tempDir, treeHash } from './fixture.mjs'
+import { beside, deletedBranch, fakeHome, gitInFront, makeRepo, pushed, script, tempDir, treeHash } from './fixture.mjs'
 import { doctor, DOCTOR, fakeCheck, NOT_LOOKED, NOTHING, scanIn } from './scan-fixture.mjs'
 import { FAKE_FETCH, fakeFetch } from './fake-fetch.mjs'
 import { cli } from '../../scripts/doctor.mjs'
@@ -269,6 +269,8 @@ test('a result of another form is an error of that check, and nothing of it is s
     { ...NOTHING, offers: [{ skill: 'x', mode: 'ask', text: 'x', args: ['x'] }] }, { ...NOTHING, offers: [{ skill: 'x', mode: 'ask', text: 'x', command: 1 }] },
     // Could not look, and yet "nothing exists any more".
     { ...NOTHING, notChecked: [{ reason: 'login', kind: 'needs-you', text: 'log in' }] },
+    // Found something there, and yet it does not exist any more.
+    { done: [], partial: [{ target, findings: [f] }], targets: [] }, { done: [{ target: HISTORY, findings: [] }], partial: [{ target, findings: [f] }], targets: [HISTORY] },
     // The first target is good, and must not be saved either.
     ...[...['x', `work-${f.id.slice(4)}`, undefined].map(id => ({ ...f, id, target: { wt: null, name: 'y' } })), { ...f, target: { wt: null, name: 'z' } }, { ...f, target: { wt: 'ffffffff', name: 'y' } }].map(wrong => ({ done: [{ target: HISTORY, findings: [{ ...f, target: HISTORY }] }, { target: { wt: null, name: 'y' }, findings: [wrong] }], targets: null })),
     { done: [{ target: HISTORY, findings: [] }], targets: [HISTORY, { wt: null, name: 'a b' }] }, { done: [{ target: HISTORY, findings: [] }], partial: [{ target: { wt: 'ffffffff', name: 'y' }, findings: [] }], targets: null },
@@ -556,6 +558,12 @@ test('a key that a force-push took away again is urgent in a public repository, 
   assert.deepEqual([after.cls, after.text], ['urgent', '1 keys in a file'])
 })
 
+test('a key on a branch that was merged and deleted is never "no copy found"', async t => {
+  const { scan, r } = setUp(t), oid = deletedBranch(r, 'https://github.com/me/app')
+  const f = one((await scan([fakeCheck('leaks', async ctx => ({ done: [{ target: HISTORY, findings: [secret('leaks', HISTORY, [value(1, await ctx.onRemotes(oid))])] }], targets: [HISTORY] }))])).items)
+  assert.deepEqual([f.cls, f.text], ['important', '1 keys in a file'])
+})
+
 // ---------------------------------------------------------------- the process
 
 test('fake-fetch: recorded answers, every other address fails, requests are written down', async t => {
@@ -592,14 +600,14 @@ test('an error that nobody waits for is told, without its text, and costs neithe
 
 test('a scan that is stopped from outside leaves no program behind', async t => {
   const { env, r } = setUp(t), dir = tempDir(t)
-  const slow = gitInFront(t, `case "$*" in *ls-files*) echo $$ >> '${dir}/pids'; exec sleep 60;; esac`)
+  const slow = gitInFront(t, `case "$*" in *'worktree list'*) echo $$ >> '${dir}/pids'; exec sleep 60;; esac`)
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
     fs.rmSync(path.join(dir, 'pids'), { force: true })
     const child = spawn(process.execPath, [DOCTOR, 'scan', '--dir', r.dir], { env: { ...env, ...slow }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, killSignal: 'SIGKILL' })
     let printed = ''
     child.stdout.on('data', piece => { printed += piece })
     const ended = new Promise(resolve => { child.on('close', (code, sig) => resolve([code, sig])) })
-    while (!fs.existsSync(path.join(dir, 'pids'))) await wait(10)
+    while (!fs.existsSync(path.join(dir, 'pids')) && child.exitCode === null) await wait(10)
     child.kill(signal)
     assert.deepEqual([await ended, printed], [[null, signal], ''])
     await wait(50)
@@ -637,4 +645,17 @@ test('the title takes no time from the checks, and is there when they end first'
   })
   const out = await scan([check], [], { env: { PATH: slow.PATH }, limitMs: 8000 })
   assert.deepEqual([out.repo.stack, out.checks_run, out.needs_you], [['Next.js 16'], 1, []])
+})
+
+test('a title that takes too long is left out, and nothing of it runs on', async t => {
+  const { scan } = setUp(t, { files: { 'package.json': '{"dependencies":{"next":"16.0.0"}}' } }), dir = tempDir(t)
+  const slow = gitInFront(t, `case "$*" in *ls-files*) echo $$ >> '${dir}/pids'; exec sleep 60;; esac`)
+  const pids = () => (fs.existsSync(path.join(dir, 'pids')) ? fs.readFileSync(path.join(dir, 'pids'), 'utf8').trim().split('\n') : [])
+  const target = { wt: null, name: 'x' }, begun = Date.now()
+  const check = fakeCheck('a', async () => { while (pids().length < 2) await wait(10); return { done: [{ target, findings: [plain('a', target)] }], targets: [target] } })
+  const out = await scan([check], [], { env: { PATH: slow.PATH }, limitMs: 8000 })
+  assert.ok(Date.now() - begun < 4000, `${Date.now() - begun} ms`)
+  assert.deepEqual([out.repo.stack, out.items.length, out.checks_run, out.needs_you], [[], 1, 1, []])
+  await wait(50)
+  for (const pid of pids()) assert.equal(alive(Number(pid)), false)
 })

@@ -15,6 +15,7 @@
 //           important, convenient}, collapsed:[{text, count}], needs_you:[{check, reason, text, fix?}],
 //           not_available:[{check, reason, text}], stale:[{id, rev}], offers:[{skill, args, mode, text,
 //           command?}], deep_scan}
+//        stack: [] also when the manifests could not be read in time
 //        items: every urgent one, and others up to ten in all; ranked. {id, rev, cls, status, check,
 //           rule, path, line?, count, text, next:{kind, text, skill?, command?}, seen?, partial?, lastSeen?}.
 //           partial: found, but the check did not come to its end; it has no rev and cannot be judged
@@ -92,10 +93,12 @@ const COMMANDS = {
   async scan({ opts, groups }, env, now, { checks, limitMs = opts.quick ? QUICK_MS : FULL_MS, strays }) {
     const { repo, store, ctx } = await openScan(opts.dir ?? '.', { env, now, limitMs, order: checks.map(check => check.id), offline: Boolean(opts.offline) })
     if (opts['allow-npm-names']) store.allow('npm-names')
-    const title = stackOf(ctx) // beside the checks: they share the time
+    // Beside the checks, with which it shares the time. runChecks ends it when it takes too long.
+    let stack = []
+    const title = stackOf(ctx).then(names => { stack = names })
     const found = await runChecks(ctx, checks.filter(check => groups.includes(check.group) && (!opts.quick || check.when === 'quick')), { groups, alongside: title })
     for (const code of new Set(strays)) found.notChecked.push({ check: 'doctor', reason: 'error', kind: 'needs-you', text: `a check left an error behind (${code}), so something may be missing; scan again` })
-    return report(found, { repo, store, stack: await title, all: opts.all })
+    return report(found, { repo, store, stack, all: opts.all })
   },
 
   async judge({ opts }, env, now, { checks, limitMs = QUICK_MS }) {

@@ -7,7 +7,7 @@ import http from 'node:http'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { spawnSync } from 'node:child_process'
-import { beside, commitObject, fakeHome, gitInFront, makeRepo, pushed, script, tempDir } from './fixture.mjs'
+import { beside, commitObject, deletedBranch, fakeHome, gitInFront, makeRepo, pushed, script, tempDir } from './fixture.mjs'
 import { fakeCheck, NOTHING, scanIn } from './scan-fixture.mjs'
 import { parseRemote } from '../../scripts/lib/doctor/remote.mjs'
 import { runChecks } from '../../scripts/lib/doctor/run.mjs'
@@ -251,6 +251,19 @@ test('onRemotes: what only a tag reaches may have been pushed with it', async t 
   assert.deepEqual([await ask(side), await ask(first), await ask(local)], [{ on: [], unsure: true }, { on: ['me/app'], unsure: false }, { on: [], unsure: false }])
 })
 
+test('onRemotes: what only a branch reaches whose upstream is gone was pushed once', async t => {
+  const { env } = fakeHome(t), r = makeRepo(t, { files: { 'a.txt': 'a\n' } })
+  const key = deletedBranch(r, 'https://github.com/me/app'), merged = commitObject(r, 'feature.txt')
+  const only = name => { r.write('a.txt', `${name}\n`); r.commit(name); return commitObject(r, 'a.txt') }
+  // One whose upstream is there, one without, and one that followed a local branch.
+  r.git('checkout', '-q', '-b', 'open', '--track', 'origin/main'); const open = only('open')
+  r.git('checkout', '-q', '--no-track', '-b', 'plain', 'main'); const plain = only('plain')
+  r.git('branch', '-q', 'base'); r.git('checkout', '-q', '-b', 'local', '--track', 'base'); const local = only('local')
+  r.git('branch', '-q', '-D', 'base')
+  const { ctx } = await scanIn(r.dir, env), here = { on: [], unsure: false }
+  assert.deepEqual(await Promise.all([key, merged, open, plain, local].map(ctx.onRemotes)), [{ on: [], unsure: true }, { on: ['me/app'], unsure: false }, here, here, here])
+})
+
 test('onRemotes in a partial clone: what it knows of is there, of the rest it is not sure', async t => {
   const { env } = fakeHome(t), up = makeRepo(t, { files: { 'a.txt': 'a\n' } }), dir = beside(up, 'partial'), missing = commitObject(up, 'a.txt')
   up.write('a.txt', 'b\n'); up.commit('second')
@@ -349,6 +362,17 @@ test('a program that a check left behind ends with the scan', async t => {
   assert.equal(notChecked[0].reason, 'error')
   await wait(50)
   assert.equal(alive(Number(fs.readFileSync(path.join(dir, 'pid'), 'utf8'))), false)
+})
+
+test('work beside the checks that does not come to an end is ended a second after them', async t => {
+  const r = makeRepo(t, { files: { 'a.txt': 'a' } }), { env } = fakeHome(t), { ctx } = await scanIn(r.dir, env)
+  let code
+  const endless = (async () => { for (;;) await ctx.texts('a.txt') })().catch(e => { code = e.code })
+  const begun = Date.now()
+  await runChecks(ctx, [fakeCheck('a', async () => NOTHING)], { alongside: endless })
+  assert.ok(Date.now() - begun >= 900 && Date.now() - begun < 3000)
+  await wait(50)
+  assert.equal(code, 'TIMEOUT')
 })
 
 test('fetch: only for a check that says so, and it ends with the check', async t => {

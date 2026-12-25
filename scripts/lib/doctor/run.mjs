@@ -4,8 +4,8 @@
 // nothing of it is saved, so what it found earlier stays open.
 //
 // runChecks(ctx, checks, {groups, alongside}?) -> Promise<{findings, collapsed, notChecked, offers,
-//   checksRun, facts}>. alongside: a promise of other work with ctx; it is waited for before every
-//   program that still runs is ended. ctx: from openScan (context.mjs). checks: like CHECKS (checks/index.mjs). Throws only what
+//   checksRun, facts}>. alongside: a promise of other work with this ctx. After the
+//   checks it gets one more second; if that is not enough, ctx ends, and the work with it. ctx: from openScan (context.mjs). checks: like CHECKS (checks/index.mjs). Throws only what
 //   the state throws, and a TypeError for a check that registry refuses.
 //   findings    ranked, from `list` of the state, of these groups (default: those of `checks`): also
 //               what checks outside this scan found earlier. stale: its check was to run now and did not look at
@@ -21,7 +21,7 @@
 //   done        [{target, findings}]: targets looked at to the end. They are saved: a finding that
 //               was there before and is not in `findings` is closed
 //   partial?    [{target, findings}]: found before the time ran out. Shown, not saved, closes nothing
-//   targets     [target]: ALL that exist now, those of `done` among them; the results of others are
+//   targets     [target]: ALL that exist now, those of `done` and `partial` among them; the results of others are
 //               removed. []: nothing exists any more. null: they could not all be listed, or the check
 //               could not look at all; so [] together with a 'needs-you' is an error
 //   collapsed?  [{text, count}]   things to mention in one line
@@ -39,6 +39,7 @@ import { covers, FIXES, judgedValues, rank } from './finding.mjs'
 import { cleanText } from './secrets.mjs'
 
 const MAX_TEXT = 500
+const ALONGSIDE_MS = 1000
 const KINDS = ['needs-you', 'not-available']
 const MODES = ['start', 'ask', 'print']
 const OFFLINE = Symbol('offline')
@@ -48,7 +49,11 @@ const RESULT_FIELDS = ['done', 'partial', 'targets', 'collapsed', 'notChecked', 
 export async function runChecks(ctx, given, { groups, alongside } = {}) {
   const scan = insideOf(ctx), { store, facts } = scan, checks = registry(given)
   let runs
-  try { [runs] = await Promise.all([Promise.all(checks.map(check => runOne(scan, check))), alongside]) } finally { stopTools() }
+  const beside = Promise.resolve(alongside).then(() => true, () => true)
+  try {
+    runs = await Promise.all(checks.map(check => runOne(scan, check)))
+    if (!(await isDoneWithin(beside, ALONGSIDE_MS))) scan.end()
+  } finally { stopTools() }
 
   // Before anything gets a class: who can see the repository may have been learned in this scan.
   for (const [slug, value] of Object.entries(facts.visibility ?? {})) if (value === 'public' || value === 'private') store.visibility(slug, value)
@@ -76,6 +81,12 @@ export async function runChecks(ctx, given, { groups, alongside } = {}) {
     offers: results.flatMap(run => run.result.offers ?? []).map(offerOf),
     checksRun: results.length, facts,
   }
+}
+
+async function isDoneWithin(done, ms) {
+  let timer
+  const late = new Promise(resolve => { timer = setTimeout(resolve, ms, false) })
+  try { return await Promise.race([done, late]) } finally { clearTimeout(timer) }
 }
 
 const line = text => cleanText(text, MAX_TEXT)
@@ -135,7 +146,7 @@ function checkedResult({ id, group }, result) {
   need(done !== undefined && isListOf(done, isLooked) && isListOf(partial, isLooked), 'done and partial are lists of {target, findings} with findings of this check')
   need(targets === null || Array.isArray(targets), 'targets is a list or null')
   need(done.every(({ target }, i) => done.findIndex(other => sameTarget(other.target, target)) === i), 'a target is twice in done')
-  need(targets === null || done.every(({ target }) => targets.some(other => sameTarget(other, target))), 'done has a target that targets does not name')
+  need(targets === null || [...done, ...(partial ?? [])].every(({ target }) => targets.some(other => sameTarget(other, target))), 'done or partial has a target that targets does not name')
   need(isListOf(collapsed, x => isText(x?.text) && Number.isSafeInteger(x.count)), 'collapsed')
   need(isListOf(notChecked, x => /^[a-z][a-z0-9-]*$/.test(x?.reason) && KINDS.includes(x.kind) && isText(x.text)), 'notChecked')
   need(targets?.length !== 0 || !notChecked?.some(x => x.kind === 'needs-you'), 'targets is null when the check could not look; [] says that nothing exists any more')
