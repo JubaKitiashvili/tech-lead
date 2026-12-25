@@ -399,10 +399,13 @@ test('a cut never leaves half of an emoji', () => {
   assert.ok(maskText(`პაროლი🔑password=🔑${PASS}🔑 🔑`).isWellFormed())
 })
 
-// Four times the text may take four times as long; quadratic code takes 16 times. Compared are 8 and
-// 32 KB, and where that is not clear 32 and 128 KB; a caller reads up to 512 KB.
+// Four times the text may take four times the work; quadratic code takes 16 times. Compared are 8 and
+// 32 KB, and where that is not clear 32 and 128 KB, then up to 128 and 512 KB, the most a caller reads.
+// Processor time, because other processes take the clock; and the least of several runs, small and big in
+// turn, because a busy machine also moves this one to a slower core.
 test('time grows with the length, also for hostile text', () => {
-  const fill = (piece, size) => piece.repeat(Math.ceil(size / piece.length)).slice(0, size), size = 32 * 1024
+  // Only whole pieces, and an even number: one quote more or less can double what there is to read.
+  const fill = (piece, size) => piece.repeat(2 * Math.ceil(size / piece.length / 2)), size = 32 * 1024
   const near = ['a', 'A', '0', '-', '_', '=', '.', '/', '\\', '"', "'", '%', '$', ' ', '\n', '\u200b', '\u001b[', 'a_', 'a.', 'a-', 'aB', 'A1', 'a1', '%41', '\\"', '"+"', '${', '$(', '{{',
     'eyJ', 'eyJaaaaaaaa.', 'a://', 'a://b:', 'a://b:c@', 'https://u:p', '://', 'curl ', 'curl -u ', 'curl -u a:b ', ' -u a:b', 'bearer ', 'token=', 'token="', "token=\\'", 'token= ', 'token=a&', 'token: ',
     'token=1a2b3c4d ', '--token ', 'password', 'sshpass -p ', 'aws_secret_access_key', 'aws_secret_access_key=', 'secret_', 'sk' + '-', 'sk' + '-ant-', 'gh' + 'p_', 'SG' + '.a', 'dp' + '.st.', 'xo' + 'xb-', '1:', '12345678:AA',
@@ -411,13 +414,24 @@ test('time grows with the length, also for hostile text', () => {
     // Openings that are never closed, and one that a quote hides; an empty value in a long word.
     "$(\\'it's ", "''\"${$(\\'it's ", "\"$(\\'it's ", "<(\\'it's ", "`$(\\'a' ", '"$(\'"\' ', '(TOKEN=', '\\TOKEN=,${', '{"TOKEN=(', 'TOKEN=(\\', 'TOKEN=(process.env.X_', 'key']
   const forms = [(piece, n) => fill(piece, n), (piece, n) => 'token="' + fill(piece, n), (piece, n) => 'admin' + fill(piece, n) + 'z!', (piece, n) => 'curl -u a:b ' + fill(piece, n) + 'x']
-  const time = (run, text) => { const start = performance.now(); run(text); return performance.now() - start }
+  const work = (run, text) => { const start = process.cpuUsage(); run(text); const { user, system } = process.cpuUsage(start); return (user + system) / 1000 }
   const check = (what, run, make, piece) => {
-    const best = n => Math.min(time(run, make(piece, n)), time(run, make(piece, n)))
-    let small = time(run, make(piece, size)), big = Infinity
-    if (small < 10 || (small < 1500 && small < 5 * best(size / 4))) return // 10 ms: with 512 KB at most 2.5 s, also when quadratic
-    for (let i = 0; i < 3 && small < 1500 && big >= small * 8; i++) [small, big] = [Math.min(small, best(size)), Math.min(big, best(size * 4))]
-    assert.ok(big < small * 8, `${what} ${JSON.stringify(piece.slice(0, 60))}: ${Math.round(small)} ms, then ${Math.round(big)} ms`)
+    let small, big = work(run, make(piece, size))
+    if (big < 10) return // with 512 KB at most 2.5 s, also when quadratic
+    const text = make(piece, size / 4)
+    small = Math.min(work(run, text), work(run, text))
+    if (big < small * 5) return
+    if (big < 1500) big = Math.min(big, work(run, make(piece, size))) // the first run may have been slow to start
+    if (big < small * 5) return
+    // What is linear needs one clear look in four; quadratic code shows more the longer the text is.
+    for (const n of [size, size * 2, size * 4, size * 4]) {
+      if (big > 1500) break
+      const texts = [make(piece, n), make(piece, n * 4)]
+      small = big = Infinity
+      for (let i = 0; i === 0 || (i < 3 && big < 5000); i++) [small, big] = [Math.min(small, work(run, texts[0])), Math.min(big, work(run, texts[1]))]
+      if (big < small * 8) return
+    }
+    assert.fail(`${what} ${JSON.stringify(piece.slice(0, 60))}: ${Math.round(small)} ms, with four times the text ${Math.round(big)} ms`)
   }
   const rest = { scanString: scan, judgeValue: text => judgeValue(text, { name: 'TOKEN' }), 'judgeValue, name': name => judgeValue('abc', { name }), pemKind, secretName, norm, envLines, valueKind }
   for (const [i, piece] of near.entries()) {
