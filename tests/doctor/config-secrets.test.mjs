@@ -5,9 +5,9 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { jsonStrings, pathOf } from '../../scripts/lib/doctor/checks/config-common.mjs'
+import { configFiles, jsonStrings, pathOf } from '../../scripts/lib/doctor/checks/config-common.mjs'
 import { isTestPath } from '../../scripts/lib/doctor/test-paths.mjs'
-import { anthropic, certainties, home, json, kinds, MARK, noLeak, password, privateKey, token } from './config-fixture.mjs'
+import { anthropic, certainties, home, json, kinds, made, MARK, noLeak, password, privateKey, token } from './config-fixture.mjs'
 import { makeRepo, pushed, tempDir } from './fixture.mjs'
 import { doctor, scanIn } from './scan-fixture.mjs'
 import { look as lookFor, next, none, one, URL } from './work-fixture.mjs'
@@ -126,8 +126,8 @@ test('the settings of the owner are scope machine, and appear once for two repos
     const { findings } = await look(t, r, { env: at.env })
     assert.deepEqual(findings.map(f => [f.path, f.scope]).sort(), [['~/.claude/settings.json', 'machine'], ['~/.claude/settings.local.json', 'machine']])
   }
-  assert.equal(fs.readdirSync(path.join(at.state, 'tech-lead/doctor/machine/checks')).filter(name => name.startsWith(ID)).length, 2)
-  fs.rmSync(path.join(at.home, '.claude/settings.json'))
+  assert.equal(fs.readdirSync(path.join(at.state, 'tech-lead/doctor/machine/checks')).filter(name => name.startsWith(ID)).length, 1)
+  for (const name of ['settings.json', 'settings.local.json']) fs.rmSync(path.join(at.home, '.claude', name))
   const other = path.join(tempDir(t), 'config')
   fs.mkdirSync(other)
   await none(t, makeRepo(t, { files: { a: 'a\n' } }), ID, { env: { ...at.env, CLAUDE_CONFIG_DIR: other } })
@@ -144,10 +144,77 @@ test('exposure: pushed, also when only an older version of the file was pushed',
   assert.equal(f.cls, 'important')
 })
 
-test('test data lowers how loud a finding is; a token of a provider stays an item', async t => {
-  const r = makeRepo(t, { files: { 'tests/fixtures/.claude/settings.json': json({ permissions: { allow: [bearer(token())] }, env: { MY_SECRET: password() } }) } })
+test('settings are in use wherever they are: a password in docs/ or examples/ is an item', async t => {
+  const r = makeRepo(t, { files: { a: 'a\n' } }), files = ['docs/.claude/settings.local.json', 'examples/web/.claude/settings.json']
+  for (const file of files) r.write(file, json({ env: { MY_SECRET: password(file) } }))
   const { findings, collapsed } = await look(t, r)
-  assert.deepEqual([findings.map(kinds), collapsed.length], [[['github-token']], 1])
+  assert.deepEqual([findings.map(f => f.path).sort(), collapsed], [files, []])
+})
+
+test('with CLAUDE_CONFIG_DIR elsewhere, what Claude Code wrote in the home folder is still read', async t => {
+  const at = home(t, { local: { env: { A_TOKEN: password('l') } } }), other = path.join(tempDir(t), 'config')
+  fs.mkdirSync(other)
+  assert.equal((await one(t, makeRepo(t, { files: { a: 'a\n' } }), ID, { env: { ...at.env, CLAUDE_CONFIG_DIR: other } })).path, '~/.claude/settings.local.json')
+})
+
+test('many rules with one key, and a key over 28 rules: the step names all of them, as ranges', async t => {
+  const r = makeRepo(t, { files: { a: 'a\n' } }), lines = privateKey().trim().split('\n')
+  assert.equal(lines.length, 28)
+  r.write(LOCAL, allow('WebSearch', ...lines.map(line => `Bash(${line})`), 'Bash(ls)', bearer(token())))
+  assert.match(next(await one(t, r, ID)).text, /delete permission rule 2 to 29, 31 \(allow\) in /)
+  // More places than a step can name: it says that there are more.
+  r.write(LOCAL, allow(...Array.from({ length: 900 }, (_, i) => (i % 2 ? bearer(token()) : 'WebSearch'))))
+  assert.match(next(await one(t, r, ID)).text, /delete permission rule 2, 4, 6, .* \(allow\) and \d+ more, which the next scan will name, in /)
+})
+
+test("the owner's own settings may be a link, as dotfile managers make them", async t => {
+  const dots = tempDir(t), at = home(t), r = makeRepo(t, { files: { 'claude/settings.json': allow(bearer(token('in'))) } }), at2 = path.join(at.home, '.claude/settings.json')
+  const linkTo = to => { fs.rmSync(at2, { force: true }); fs.symlinkSync(to, at2) }
+  fs.writeFileSync(path.join(dots, 'settings.json'), allow(bearer(token('dots'))))
+  linkTo(path.join(dots, 'settings.json'))
+  const f = await one(t, r, ID, { env: at.env })
+  assert.deepEqual([f.path, f.scope], ['~/.claude/settings.json', 'machine'])
+  // A folder of links, and a link to a link.
+  fs.symlinkSync(path.join(dots, 'settings.json'), path.join(dots, 'again.json'))
+  linkTo(path.join(dots, 'again.json'))
+  await one(t, r, ID, { env: at.env })
+  execFileSync('mkfifo', [path.join(dots, 'pipe')])
+  for (const [to, words] of [[path.join(dots, 'none'), /a link that leads nowhere/], [dots, /it cannot be opened/], [path.join(dots, 'pipe'), /it cannot be opened/], [path.join(r.dir, 'claude/settings.json'), /a link into this project/]]) {
+    linkTo(to)
+    const { notChecked } = await look(t, r, { env: at.env })
+    assert.equal(notChecked.length, 1, to)
+    assert.match(notChecked[0].text, words)
+  }
+  // The whole folder as a link.
+  fs.rmSync(path.join(at.home, '.claude'), { recursive: true })
+  fs.symlinkSync(dots, path.join(at.home, '.claude'))
+  await one(t, r, ID, { env: at.env })
+})
+
+test('a home folder that is a repository too: a link into it is not one into the scanned project', async t => {
+  const r = makeRepo(t, { files: { a: 'a\n' } }), HOME = path.dirname(r.dir), { env } = home(t)
+  execFileSync('git', ['init', '-q', HOME])
+  for (const dir of ['.claude', 'dots']) fs.mkdirSync(path.join(HOME, dir))
+  fs.writeFileSync(path.join(HOME, 'dots/settings.json'), allow(bearer(token())))
+  fs.symlinkSync('../dots/settings.json', path.join(HOME, '.claude/settings.json'))
+  await one(t, r, ID, { env: { ...env, HOME } })
+  // The folder of the configuration is the scanned project itself: nothing in it is a link.
+  r.write('settings.json', allow(bearer(token('own'))))
+  await one(t, r, ID, { env: { ...env, CLAUDE_CONFIG_DIR: r.dir } })
+})
+
+test('a file with thousands of values: what is printed stays short, and the finding is known again', async t => {
+  const r = makeRepo(t, { files: { '.env': Array.from({ length: 15000 }, (_, i) => `K${i}=${['gh', 'p_', made(36, `n${i}`)].join('')}\n`).join('') } }), at = home(t)
+  const scan = () => doctor(at.env, ['scan', 'security', '--quick', '--dir', r.dir])
+  const first = scan(), item = first.json.items.find(x => x.check === 'tracked-secrets')
+  assert.ok(first.stdout.length < 20000, `${first.stdout.length} characters`)
+  assert.deepEqual([item.count, item.seen.values.length, item.seen.more], [15000, 20, 14980])
+  const judged = doctor(at.env, ['judge', '--dir', r.dir, '--json', JSON.stringify([{ id: item.id, rev: item.rev, as: 'dismissed', reason: 'test-data' }])])
+  assert.equal(judged.status, 0, judged.stdout)
+  assert.deepEqual(scan().json.items, [])
+  // One value more, which is not among the printed ones: the finding is open again.
+  fs.appendFileSync(path.join(r.dir, '.env'), `NEW=${token('new')}\n`)
+  assert.equal(scan().json.items.length, 1)
 })
 
 test('paths with spaces, quotes, a line break and other letters', async t => {
@@ -195,9 +262,10 @@ test('no planted value is in stdout, stderr or any state file', t => {
   const publicOne = ['EXPO', 'PUBLIC', 'OPENAI', 'API', 'KEY'].join('_'), values = [token('u'), token('name'), password('arg'), anthropic('m'), token('r'), password('env'), anthropic('pub'), token('mcp'), token('folder'), token('broken'), privateKey().split('\n')[4]]
   const r = makeRepo(t, { files: {
     [LOCAL]: allow(bearer(token('r'))), [`${token('folder')}/.claude/settings.json`]: allow(bearer(token('r'))), 'b/.claude/settings.json': `{,${allow(bearer(token('broken')))}`,
-    '.env': `DB_PASSWORD=${password('env')}\n${publicOne}=${anthropic('pub')}\n`, 'package.json': '{}', 'a.js': `f(process.env.${publicOne})\n`, 'deploy.pem': privateKey(),
+    '.env': `DB_PASSWORD=${password('env')}\n`, 'package.json': '{}', 'a.js': `f(process.env.${publicOne})\n`, 'deploy.pem': privateKey(),
     '.mcp.json': json({ mcpServers: { a: { type: 'http', url: `https://mcp.example.dev/x?api_key=${token('mcp')}` } } }),
   } })
+  r.write('.env.local', `${publicOne}=${anthropic('pub')}\n`)
   const out = doctor(at.env, ['scan', 'security', '--all', '--dir', r.dir])
   assert.equal(out.status, 0, out.stdout + out.stderr)
   assert.deepEqual(new Set(out.json.items.map(item => item.check)), new Set(['permission-rules', 'mcp-config', 'tracked-secrets', 'public-names']))
@@ -206,9 +274,24 @@ test('no planted value is in stdout, stderr or any state file', t => {
   for (const value of values) noLeak(value.replace(/^(?:gh.{2}|sk-ant-api03-)/, ''), out.stdout, out.stderr, ...state)
 })
 
+test('the list of files is begun again when the check that began it has ended', async t => {
+  const r = makeRepo(t, { files: { '.gitignore': '.env\n' } }), { ctx } = await scanIn(r.dir, home(t).env)
+  r.write('.env', 'A=1\n')
+  const git = async (args, options) => { if (args.includes('--ignored')) throw Object.assign(new Error(), { code: 'TIMEOUT' }); return ctx.repo.git(args, options) }
+  const ended = { ...ctx, left: () => 0, repo: { ...ctx.repo, git } }, isEnv = file => file === '.env'
+  await assert.rejects(configFiles(ended, isEnv), { code: 'TIMEOUT' })
+  const { files, isWhole } = await configFiles(ctx, isEnv)
+  assert.deepEqual([files.map(f => f.path), isWhole], [['.env'], true])
+})
+
 test('jsonStrings: every string with its line and place', () => {
   const text = '{"a": ["x", {"b\\"": "y"}, 1, "z"],\n "a": {"c": "\\u0041"}, "d": {}, "e": "f"}'
   assert.deepEqual([...jsonStrings(text)].filter(s => !s.isKey).map(s => [s.value, s.line, pathOf(s).join('/')]), [['x', 1, 'a/0'], ['y', 1, 'a/1/b"'], ['z', 1, 'a/3'], ['A', 2, 'a/c'], ['f', 2, 'e']])
+})
+
+test('a folder of docs or examples above an app says nothing about the files of the app', () => {
+  for (const [file, app] of [['apps/docs/.env', 'apps/docs'], ['examples/web/src/a.ts', 'examples/web']]) assert.deepEqual([isTestPath(file), isTestPath(file, app)], [true, false], file)
+  for (const [file, app] of [['apps/docs/tests/a.ts', 'apps/docs'], ['tests/app/a.ts', 'tests/app'], ['apps/docs/.env.example', 'apps/docs'], ['docs/a.ts', '']]) assert.ok(isTestPath(file, app), file)
 })
 
 test('test data by its path', () => {

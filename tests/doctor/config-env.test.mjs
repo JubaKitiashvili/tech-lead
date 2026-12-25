@@ -7,6 +7,8 @@ import path from 'node:path'
 import { ENV_FILE } from '../../scripts/lib/doctor/checks/config-common.mjs'
 import { anthropic, certainties, home, kinds, made, noLeak, password, privateKey, publicKey, serviceJwt, token } from './config-fixture.mjs'
 import { makeRepo, pushed } from './fixture.mjs'
+import { scanIn } from './scan-fixture.mjs'
+import { CHECKS } from '../../scripts/lib/doctor/checks/index.mjs'
 import { look as lookFor, next, none, one, URL } from './work-fixture.mjs'
 
 const ID = 'tracked-secrets'
@@ -61,6 +63,70 @@ test('sample files and test folders: doubtful values and private keys collapse, 
   assert.deepEqual(findings.map(f => [f.path, kinds(f)]).sort(), [['.env.example', ['github-token']], ['docs/prod.env', ['anthropic-key']]])
   assert.deepEqual(collapsed.map(line => line.count), [4])
   assert.match(next(findings.find(f => f.path === '.env.example')).text, /put a placeholder in place of the value in '\.env\.example'/)
+})
+
+test('two files whose names differ only by a space at the end', async t => {
+  const r = makeRepo(t, { files: { '.env.a': `A=${token('a')}\n`, '.env.a ': `A=${token('b')}\n`, "'.env.a'": 'x' } })
+  assert.deepEqual((await look(t, r)).findings.map(f => f.values[0].seen.kind), ['github-token', 'github-token'])
+})
+
+test('an assignment that is commented out counts like the one without the sign; words and placeholders do not', async t => {
+  const r = makeRepo(t, { files: { '.env': `A=1\n# DB_PASSWORD=${password('c')}\n  #export WEATHER_KEY=${made(32, 'c', '0123456789abcdef')}\n# Set API_KEY=${password('w')} here\n# API_KEY=your-api-key\n#A_TOKEN=\n` } })
+  const f = await one(t, r, ID)
+  assert.deepEqual(f.values.map(v => [v.seen.name, v.seen.line]).sort(), [['DB_PASSWORD', 2], ['WEATHER_KEY', 3]])
+})
+
+test("a raw key in a .key file, as Rails' master.key, is a doubtful value; words and a list are none", async t => {
+  const hex = made(32, 'rails', '0123456789abcdef')
+  const r = makeRepo(t, { files: { 'config/master.key': hex, 'config/credentials/production.key': `${hex}1\n`, 'x/server.key': `${made(43, 'raw')}=\n`, 'i18n.key': 'home.title\n', 'notes.key': 'one two three four five six seven\n', 'empty.key': '' } })
+  assert.deepEqual((await look(t, r)).findings.map(f => [f.path, certainties(f)]).sort(), [['config/credentials/production.key', ['look']], ['config/master.key', ['look']], ['x/server.key', ['look']]])
+})
+
+test('live env files are no test data because of their folder', async t => {
+  const r = makeRepo(t, { files: { 'apps/docs/package.json': '{}', 'apps/docs/.env': `X_SECRET=${password('d')}\n`, 'examples/web/.env.local': `X_SECRET=${password('e')}\n`, 'examples/web/.env.example': `X_SECRET=${password('s')}\n` } })
+  const { findings, collapsed } = await look(t, r)
+  assert.deepEqual([findings.map(f => f.path).sort(), collapsed.length], [['apps/docs/.env', 'examples/web/.env.local'], 1])
+})
+
+test('what git could not say about the remote is unknown, never "no copy outside this Mac"', async t => {
+  const r = makeRepo(t, { files: { '.env': `A=${token()}\n` } })
+  pushed(r, URL, { commit: r.git('commit-tree', r.git('hash-object', '-t', 'tree', '-w', '/dev/null'), '-m', 'other') })
+  let closed
+  const run = async front => {
+    const { ctx } = await scanIn(r.dir, home(t).env, {})
+    const { done, partial, notChecked } = await CHECKS.find(c => c.id === ID).run({ ...ctx, repo: { ...ctx.repo, git: (args, options) => front(args, () => ctx.repo.git(args, options), options) } })
+    closed = [done.length > 0, notChecked.length]
+    return [...done, ...partial].flatMap(x => x.findings)[0].values[0].unsure
+  }
+  assert.equal(await run((args, git) => git()), false)
+  assert.deepEqual(closed, [true, 0])
+  assert.equal(await run((args, git) => { if (args[0] === 'cat-file') throw Object.assign(new Error(), { code: 128 }); return git() }), true)
+  assert.deepEqual(closed, [false, 1])
+  // More branches than are looked at.
+  assert.equal(await run(async (args, git) => (args[0] === 'for-each-ref' ? Array(300).fill('refs/remotes/origin/main').join('\n') : git())), true)
+  // More names than are asked for in one go: 140 files at 299 tips.
+  for (let i = 0; i < 139; i++) r.write(`z${i}/.env`, `A=${token()}\n`)
+  r.commit('many')
+  const withTips = n => run(async (args, git, options) => {
+    if (args[0] === 'for-each-ref') return Array.from({ length: n }, (_, i) => `tip${i}`).join('\n')
+    return args[0] === 'cat-file' ? options.input.replace(/(?=\n)/g, ' missing').trimEnd() : git()
+  })
+  assert.deepEqual([await withTips(299), await withTips(100)], [true, false])
+  // An older version that is too much for one answer.
+  r.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+  r.write('.env', `A=${token('later')}\n`)
+  r.commit('later')
+  const isSizes = args => args[1] === '--batch-check=%(objectname) %(objectsize)'
+  assert.equal(await run(async (args, git) => (isSizes(args) ? (await git()).replace(/\d+$/gm, '99999999') : git())), true)
+  assert.equal(await run((args, git) => git()), false)
+})
+
+test('an env file that cannot be read is named once, and a tracked one with a shipped key is one item', async t => {
+  const name = ['NEXT', 'PUBLIC', 'OPENAI', 'API', 'KEY'].join('_')
+  const r = makeRepo(t, { files: { 'package.json': '{}', '.env': Buffer.from([65, 0, 1]), '.env.production': `${name}=${anthropic()}\nDB_PASSWORD=${password()}\n`, 'a.ts': `f(process.env.${name})\n` } })
+  const { findings, notChecked } = await lookFor(t, r, [ID, 'public-names'])
+  assert.deepEqual([notChecked.length, findings.map(f => [f.path, f.cls, f.count])], [1, [['.env.production', 'urgent', 2]]])
+  assert.match(findings[0].text, /1 of them ships with the app/)
 })
 
 test('exposure: pushed, not pushed, and pushed in an earlier version only', async t => {

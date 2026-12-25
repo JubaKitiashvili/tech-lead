@@ -6,7 +6,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { addressHits, isPinned, packageOf } from '../../scripts/lib/doctor/checks/config-mcp.mjs'
 import { anthropic, certainties, home, json, kinds, made, noLeak, password, token } from './config-fixture.mjs'
-import { makeRepo, pushed } from './fixture.mjs'
+import { beside, makeRepo, pushed, tempDir } from './fixture.mjs'
+import { scanIn } from './scan-fixture.mjs'
+import { CHECKS } from '../../scripts/lib/doctor/checks/index.mjs'
 import { look as lookFor, next, none, one, URL } from './work-fixture.mjs'
 
 const ID = 'mcp-config'
@@ -41,7 +43,7 @@ test('mcp literal: env, header, --api-key value, url query, url password, long p
   // A server is named, by its number when its name could hold a secret itself.
   r.write('.mcp.json', servers({ github: { command: 'node', env: { GH: token() } }, [token('name')]: { command: 'node', env: { OPTIONS: `--api-key=${P}` } } }))
   const { text } = await one(t, r, ID)
-  for (const part of ["github token GH, env of 'github'", 'github token, server 2', 'env of server 2']) assert.ok(text.includes(part), text)
+  for (const part of ["github token GH, env of 'github', line ", 'github token, name of a server, line 9', 'env of a server, line 12']) assert.ok(text.includes(part), text)
   // A plugin may leave the outer name out.
   r.write('.mcp.json', json({ s: { command: 'node', args: ['--api-key', P] } }))
   await one(t, r, ID)
@@ -65,6 +67,9 @@ const PACKAGES = [ // [command, args, pinned]
   ['npx', ['git+https://github.com/org/repo.git#v1.2.3'], false], ['npx', ['alias@npm:pkg@latest'], false], ['bunx', ['pkg'], false], ['bun', ['x', 'pkg'], false], ['pnpm', ['dlx', 'pkg'], false], ['npm', ['exec', '--', 'pkg'], false],
   ['uvx', ['pkg'], false], ['uvx', ['--from', 'pkg', 'cmd'], false], ['uvx', ['pkg@latest'], false], ['uvx', ['pkg>=1.2.3'], false], ['uvx', ['pkg==1.2.*'], false], ['uvx', ['--from', 'git+https://github.com/org/repo', 'cmd'], false],
   ['uvx', ['--from', 'git+https://github.com/org/repo@main', 'cmd'], false], ['uvx', ['--from', 'git+https://github.com/org/repo@v1.2.3', 'cmd'], false], ['uv', ['tool', 'run', 'pkg'], false], ['cmd', ['/c', 'npx', '-y', 'pkg'], false],
+  ['pnpx', ['pkg'], false], ['npm', ['x', 'pkg'], false], ['npm', ['--silent', 'exec', 'pkg'], false], ['pnpm', ['--silent', 'dlx', 'pkg'], false], ['pnpm', ['--dir', 'x', 'dlx', 'pkg'], false], ['cmd', ['/c', 'npx -y pkg'], false], ['cmd.exe', ['/d', '/s', '/c', 'npx -y pkg'], false],
+  ['bash', ['-c', 'A=x npx pkg'], false], ['bash', ['-lc', 'export A=x; npx pkg'], false], ['env', ['A=1', 'npx', 'pkg'], false], ['/usr/bin/env', ['-u', 'B', 'A=1', 'npx', 'pkg'], false], ['npx', ['-p', 'pkg@1.2.3', '-p', 'other', 'cmd'], false], ['npx', ['${PKG:-pkg}'], false], ['npx', ['${PKG:-pkg@1.2.3}'], true],
+  ['npx', ['-p', 'pkg@1.2.3', '-p', 'other@1.0.0', 'cmd'], true], ['npx', ['${PKG}'], true], ['env', ['A=1', 'npx', 'pkg@1.2.3'], true],
   ['/opt/homebrew/bin/npx', ['pkg'], false], ['npx.cmd', ['pkg'], false], ['sh', ['-c', 'cd x && exec npx -y pkg'], false], ['npx -y pkg', undefined, false],
   ['npx', ['pkg@1.2.3'], true], ['npx', ['-y', '@scope/pkg@1.2.3-beta.1'], true], ['npx', ['-y', '-p', 'pkg@1.2.3', 'cmd'], true], ['npx', ['alias@npm:@s/pkg@1.2.3'], true], ['npx', [`github:org/repo#${COMMIT}`], true], ['npx', [`org/repo#${COMMIT.slice(0, 8)}`], true],
   ['npx', ['./tools/server'], true], ['npx', ['file:../x'], true], ['npx', ['${CLAUDE_PLUGIN_ROOT}/server'], true], ['uvx', ['pkg==1.2.3'], true], ['uvx', ['pkg@1.2.3'], true], ['uvx', ['--python', '3.12', 'pkg[cli]==1.2.3'], true],
@@ -74,9 +79,9 @@ test('mcp unpinned: which package a server starts, and whether its version is ex
   for (const [command, args, pinned] of PACKAGES) {
     const found = packageOf(command, args)
     assert.ok(found, `${command} ${args}`)
-    assert.equal(isPinned(found.spec, found.kind), pinned, `${command} ${args}`)
+    assert.equal(found.specs.every(spec => isPinned(spec, found.kind)), pinned, `${command} ${args}`)
   }
-  for (const [command, args] of [['node', ['npx']], ['docker', ['run', 'x']], ['pnpm', ['start']], ['npx', []], ['npx', ['-c', 'pkg']], [undefined, undefined], ['', []], ['npx', [1, null]]]) assert.equal(packageOf(command, args), null)
+  for (const [command, args] of [['node', ['npx']], ['docker', ['run', 'x']], ['pnpm', ['start']], ['npx', []], ['npx', ['-c', 'pkg']], [undefined, undefined], ['', []], ['npx', [1, null]], ['npx', ['--no-install', 'pkg']], ['npx', ['--no', 'pkg']], ['env', ['A=1', 'node', 'npx']], ['env', []], ['bash', ['-c', 'echo npx']], ['npm', ['run', 'x']], ['pnpm', ['add', 'dlx']]]) assert.equal(packageOf(command, args), null)
   for (const spec of [`git+https://x/y${'@aaaaaaa#'.repeat(1e5)}\nx`, 'a@'.repeat(5e5), `${'a.'.repeat(5e5)}==`, '1.'.repeat(5e5)]) for (const kind of ['npm', 'python']) {
     const begun = performance.now()
     assert.equal(isPinned(spec, kind), false)
@@ -92,6 +97,51 @@ test('unpinned is one convenient line per file; a package that the project insta
   assert.deepEqual([f.rule, f.cls, f.count, f.fix], ['unpinned', 'convenient', 2, 'pin'])
   assert.ok(f.text.includes("'one' and 'two'"), f.text)
   assert.match(next(f).text, /pin it to an exact version or commit in \.mcp\.json/)
+})
+
+test('names that differ only by a sign that hashing levels out, a header without a readable name', async t => {
+  const r = start(t), odd = 'X-aB3+xY9/kLm2=Qw8.Zr5~Tn7Vb'
+  r.write('.mcp.json', servers({ 'a/b': { command: 'npx', args: ['x'] }, 'a\\/b': { command: 'npx', args: ['x'] }, h: { url: 'https://mcp.example.dev/', headers: { [odd]: token() } } }))
+  const { findings } = await look(t, r)
+  assert.deepEqual([findings.find(f => f.rule === 'unpinned').count, findings.find(f => f.rule === 'unpinned').evidence.length], [2, 2])
+  assert.match(findings.find(f => f.rule === 'literal').text, /github token, headers of 'h', line \d+\)/)
+})
+
+test('a key that is percent-encoded in an address is one value', async t => {
+  const r = start(t), value = `${made(24, 'enc')}+/9`
+  r.write('.mcp.json', servers(http(`https://mcp.example.dev/mcp?api_key=${encodeURIComponent(value)}`)))
+  assert.equal((await one(t, r, ID)).count, 1)
+})
+
+test('an .mcp.json is in use wherever it is', async t => {
+  const r = makeRepo(t, { files: { 'apps/docs/.mcp.json': servers({ s: { command: 'node', env: { MY_PASSWORD: password() } } }) } })
+  assert.deepEqual([(await one(t, r, ID)).rule], ['literal'])
+})
+
+test('ignored files that cannot be listed: it is said, and nothing is removed', async t => {
+  for (const id of [ID, 'public-names']) {
+    const { ctx } = await scanIn(start(t).dir, home(t).env, {})
+    const git = async (args, options) => { if (args.includes('--ignored')) throw Object.assign(new Error(), { code: 1 }); return ctx.repo.git(args, options) }
+    const result = await CHECKS.find(c => c.id === id).run({ ...ctx, repo: { ...ctx.repo, git } })
+    assert.deepEqual([result.targets, result.notChecked.map(n => n.reason)], [null, ['not-listed']], id)
+  }
+})
+
+test('servers of the main worktree and of a subfolder belong to a linked worktree too; those of a neighbour do not', async t => {
+  const r = start(t), linked = beside(r, 'linked')
+  r.git('worktree', 'add', '-q', '-b', 'side', linked)
+  const entry = seed => ({ mcpServers: { s: { command: 'node', env: { KEY: token(seed) } } } })
+  for (const [folder, dir, count] of [[r.dir, linked, 1], [path.join(r.dir, 'apps/web'), r.dir, 1], [`${r.dir}-other`, r.dir, 0], [linked, r.dir, 0]]) {
+    const { findings } = await look(t, r, { env: home(t, { claude: { projects: { [folder]: entry('w') } } }).env, dir })
+    assert.deepEqual(findings.map(f => f.rule), Array(count).fill('project-literal'), folder.slice(r.dir.length))
+  }
+})
+
+test('a linked .claude.json is read', async t => {
+  const at = home(t), to = path.join(tempDir(t), 'claude.json')
+  fs.writeFileSync(to, servers({ s: { command: 'node', env: { KEY: token() } } }))
+  fs.symlinkSync(to, path.join(at.home, '.claude.json'))
+  assert.equal((await one(t, start(t), ID, { env: at.env })).scope, 'machine')
 })
 
 test('user-level servers are scope machine and appear once for two repositories; those of a project belong to it', async t => {

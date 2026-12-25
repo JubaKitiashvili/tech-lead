@@ -1,7 +1,11 @@
 // scripts/lib/doctor/state.mjs
 // What the doctor remembers between runs, outside every project: what the checks found, and what the
-// owner has judged. No lock: every write is a whole new file and a rename, and no file is read in
-// order to be changed, except to see whether a newer scan wrote it.
+// owner has judged. No lock: every write is a whole new file and a rename, and no file is changed.
+//
+// Results: one file per check and home, whatever the number of targets, because each write waits for the
+// disk. A writer reads all files of the check, writes one with everything that still counts, and then
+// removes those that it read. Two that do so at once leave two files, and a reader takes the newest of each
+// target from all of them; the next writer joins them. So nothing of either is lost.
 //
 // openState(repo, {env, now, wt, order, resolveSshHost?}) -> Store. repo: from openRepo. now: when
 //   the scan started (milliseconds, a Date or an ISO instant; default the real clock). wt: the id of
@@ -11,8 +15,11 @@
 //   key                      Buffer for secretHash
 //   checkTarget(check, target, findings?) -> the target as it is saved; a TypeError when saveTarget or
 //                            prune would not take it
-//   saveTarget(check, target, findings) -> boolean: false when a scan that started later was there;
-//                            `list` of this store then calls the findings of this target stale
+//   saveTargets(check, [{target, findings}]) -> [boolean], all in one write: false when a scan that started
+//                            later was there; `list` of this store then calls the findings of this target
+//                            stale. Of a clean target for which nothing was saved only a mark is kept, so
+//                            that a slower scan which started earlier does not bring its finding back
+//   saveTarget(check, target, findings) -> boolean: the same for one
 //   prune(check, targets)    removes this check's results for targets that are gone. targets: ALL
 //                            that exist now for this worktree, the repository and the machine. The
 //                            results of another worktree go only when that worktree is gone
@@ -38,7 +45,9 @@
 //   machine/                         checks/ and judged/ of what belongs to the whole machine
 //   <16 hex of the git folder>/      info.json {v, common, dev, ino, birthtimeMs}: whose folder it is,
 //                                    known again by ino and birthtimeMs; dev can change at a restart
-//     checks/<check>.<target>.json   {started, target, findings, fixed}; fixed: how many are gone
+//     checks/<check>.<random>.json   {results: [{started, turn, target, findings, fixed}], clean:
+//                                    [{started, turn, keys}]}. fixed: how many are gone. keys: of the targets
+//                                    that were clean. turn: grows with each write, for two of the same time
 //     judged/<id>.<rev>.json         {id, evidence, values, cls, as, reason, at}
 //     visibility/<slug>.json         {value, at}
 //     shown/<what>, allowed/<what>   empty
@@ -57,6 +66,7 @@ const AS = ['confirmed', 'dismissed', 'important', 'convenient']
 const REASONS = ['verified', 'test-data', 'placeholder', 'public-by-design', 'revoked', 'not-used', 'accepted-risk', 'wrong-match']
 const WORD = /^[a-z][a-z0-9-]*$/
 const KEY_BYTES = 32
+const MAX_SEEN = 20
 const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants
 
 const fail = (code, detail) => Object.assign(new Error(detail), { code, detail })
@@ -140,8 +150,10 @@ function namesIn(dir) {
 const isText = v => typeof v === 'string'
 const isInstant = v => isText(v) && !Number.isNaN(Date.parse(v))
 const isInfo = r => r.v === 1 && (r.common === null || isText(r.common)) && ['dev', 'ino', 'birthtimeMs'].every(name => typeof r[name] === 'number')
-const isResult = r => isInstant(r.started) && isText(r.target?.name) && Number.isSafeInteger(r.fixed)
+const isTurn = r => isInstant(r?.started) && Number.isSafeInteger(r.turn)
+const isResult = r => isTurn(r) && isText(r.target?.name) && Number.isSafeInteger(r.fixed)
   && Array.isArray(r.findings) && r.findings.every(f => isText(f?.id) && Array.isArray(f.evidence) && f.target)
+const isResults = r => Array.isArray(r.results) && r.results.every(isResult) && Array.isArray(r.clean) && r.clean.every(m => isTurn(m) && Array.isArray(m.keys) && m.keys.every(isText))
 const isJudgement = r => isText(r.id) && Array.isArray(r.evidence) && Array.isArray(r.values) && CLASSES.includes(r.cls) && AS.includes(r.as) && isInstant(r.at)
 const isVisibility = r => ['public', 'private'].includes(r.value) && isInstant(r.at)
 
@@ -269,6 +281,10 @@ function findMoved(root, doctor, mine) {
 
 const targetKey = ({ wt, name, scope }) => hash16(canonicalJson([wt, name, scope ?? 'repo']))
 const RESULT = /^([a-z][a-z0-9-]*)\.([0-9a-f]{16})\.json$/
+const READ_ROUNDS = 200
+// No scan takes that long, also when the computer slept meanwhile, so none can still come with something older.
+const MARK_MS = 24 * 60 * 60 * 1000
+const isLater = (a, b) => Date.parse(a.started) - Date.parse(b.started) || a.turn - b.turn
 const JUDGEMENT = /^((?:sec|work)-[0-9a-f]{8})\.[0-9a-f]{8}\.json$/
 
 export function openState(repo, { env = process.env, now = Date.now(), wt, order = [], resolveSshHost } = {}) {
@@ -296,29 +312,75 @@ export function openState(repo, { env = process.env, now = Date.now(), wt, order
     if (findings.some(f => f.check !== check || targetKey(f.target) !== targetKey(target))) throw new TypeError('state: a finding of another check or target')
     return target
   }
-  const written = new Set() // names of the results that this store has saved
+  const written = new Set() // check and target of the results that this store has saved
 
-  function saveTarget(check, given, findings) {
-    const target = checkTarget(check, given, findings), name = `${check}.${targetKey(target)}.json`
-    const file = path.join(sub(homeOf(target.scope), 'checks', true), name)
-    const old = readRecord(file, isResult)
-    if (isNewer(old, 'started')) return false
-    const ids = new Set(findings.map(f => f.id)), gone = new Set((old?.findings ?? []).map(f => f.id).filter(id => !ids.has(id)))
-    replace(file, { started, target, findings, fixed: (old?.fixed ?? 0) + gone.size })
-    written.add(name)
-    return true
+  // check -> {files, turn, entries: Map of target key -> the newest {started, turn, result?}}; without a result
+  // it was clean. A file that is gone after the listing was replaced by another one: then all is listed again.
+  function resultsIn(home, only) {
+    const known = new Map(), listed = () => filesIn(home, 'checks', RESULT).filter(({ parts }) => !only || parts[1] === only)
+    for (let round = 0, files = listed(); round < READ_ROUNDS; round++) {
+      for (const { file } of files) if (!known.get(file)) known.set(file, readRecord(file, isResults))
+      const after = listed()
+      if (files.every(({ file }) => known.get(file)) && String(after.map(x => x.file)) === String(files.map(x => x.file))) return joined(files, known)
+      files = after
+    }
+    throw unreadable(path.join(home, 'checks'))
   }
+  function joined(files, known) {
+    const byCheck = new Map()
+    for (const { file, parts: [, check] } of files) {
+      if (!byCheck.has(check)) byCheck.set(check, { files: [], turn: 0, entries: new Map() })
+      const all = byCheck.get(check), { results, clean } = known.get(file)
+      all.files.push(file)
+      const add = (key, entry) => {
+        all.turn = Math.max(all.turn, entry.turn)
+        if (!all.entries.has(key) || isLater(entry, all.entries.get(key)) > 0) all.entries.set(key, entry)
+      }
+      for (const result of results) add(targetKey(result.target), { started: result.started, turn: result.turn, result })
+      for (const { started, turn, keys } of clean) for (const key of keys) add(key, { started, turn })
+    }
+    return byCheck
+  }
+
+  // The new file first: whoever reads now finds the old ones or it.
+  function writeResults(home, check, { files, entries }) {
+    const results = [], clean = []
+    for (const [turn, marks] of Map.groupBy([...entries].filter(([, x]) => !x.result && Date.parse(x.started) > time - MARK_MS), ([, x]) => `${x.started} ${x.turn}`)) {
+      clean.push({ started: turn.split(' ')[0], turn: Number(turn.split(' ')[1]), keys: marks.map(([key]) => key) })
+    }
+    for (const { result } of entries.values()) if (result) results.push(result)
+    if (results.length || clean.length) replace(path.join(sub(home, 'checks', true), `${check}.${crypto.randomBytes(8).toString('hex')}.json`), { results, clean })
+    for (const file of files) fs.rmSync(file, { force: true })
+  }
+
+  function saveTargets(check, given) {
+    const batch = given.map(({ target: wanted, findings }) => { const target = checkTarget(check, wanted, findings); return { target, findings, key: targetKey(target) } })
+    if (new Set(batch.map(x => x.key)).size < batch.length) throw new TypeError('state: a target is there twice')
+    const saved = new Set()
+    for (const [home, list] of Map.groupBy(batch, x => homeOf(x.target.scope))) {
+      const all = resultsIn(home, check).get(check) ?? { files: [], turn: 0, entries: new Map() }, turn = all.turn + 1
+      const mine = list.filter(({ key }) => !isNewer(all.entries.get(key) ?? null, 'started'))
+      for (const { key, target, findings } of mine) {
+        const old = all.entries.get(key)?.result, ids = new Set(findings.map(f => f.id)), gone = new Set((old?.findings ?? []).map(f => f.id).filter(id => !ids.has(id)))
+        all.entries.set(key, { started, turn, ...((old || findings.length) && { result: { started, turn, target, findings, fixed: (old?.fixed ?? 0) + gone.size } }) })
+        saved.add(key)
+      }
+      if (mine.length) writeResults(home, check, all)
+    }
+    for (const key of saved) written.add(`${check} ${key}`)
+    return batch.map(({ key }) => saved.has(key))
+  }
+  const saveTarget = (check, target, findings) => saveTargets(check, [{ target, findings }])[0]
 
   function prune(check, targets) {
     if (!Array.isArray(targets)) throw new TypeError('state: targets is a list')
     const keep = new Set(targets.map(target => targetKey(checkTarget(check, target)))), alive = new Set(repo.worktrees.map(w => w.id))
+    const isGone = wt => wt === null || wt === here || !alive.has(wt)
     for (const home of [own, machine]) {
-      for (const { file, parts } of filesIn(home, 'checks', RESULT)) {
-        if (parts[1] !== check || keep.has(parts[2])) continue
-        const old = readRecord(file, isResult)
-        if (old === null || isNewer(old, 'started')) continue
-        if (old.target.wt === null || old.target.wt === here || !alive.has(old.target.wt)) fs.rmSync(file, { force: true })
-      }
+      const all = resultsIn(home, check).get(check)
+      const gone = [...(all?.entries ?? [])].filter(([key, x]) => x.result && !keep.has(key) && !isNewer(x, 'started') && isGone(x.result.target.wt))
+      for (const [key] of gone) all.entries.delete(key)
+      if (gone.length) writeResults(home, check, all)
     }
   }
 
@@ -371,8 +433,9 @@ export function openState(repo, { env = process.env, now = Date.now(), wt, order
       const before = { ...f, cls: classify(f, visible) }
       before.rev = rev(before)
       before.text = finalText(before)
-      const facts = (f.values ?? []).map(v => v.seen).filter(Boolean)
-      if (facts.length) before.seen = { ...f.seen, values: facts }
+      const facts = ['certain', 'look'].flatMap(certainty => (f.values ?? []).filter(v => v.certainty === certainty)).map(v => v.seen).filter(Boolean)
+      // Only to look at: a finding is known again by its id, evidence and values, which hold all of them.
+      if (facts.length) before.seen = { ...f.seen, values: facts.slice(0, MAX_SEEN), ...(facts.length > MAX_SEEN && { more: facts.length - MAX_SEEN }) }
       const judged = judgements.get(f.id).find(j => j.home === homeOf(f.scope) && covers(j, before))
       return { before, after: { ...before, ...outcome(judged?.as ?? 'open', before.cls) }, last: judgements.get(f.id)[0]?.at }
     })
@@ -381,14 +444,13 @@ export function openState(repo, { env = process.env, now = Date.now(), wt, order
 
   function saved({ tried = [], done = [] } = {}) {
     const finished = new Set(done.map(targetKey))
-    return [own, machine].flatMap(home => filesIn(home, 'checks', RESULT).flatMap(({ file, parts: [name, check, target] }) => {
-      const result = readRecord(file, isResult)
+    return [own, machine].flatMap(home => [...resultsIn(home)].flatMap(([check, { entries }]) => [...entries].flatMap(([key, { result }]) => {
       if (!result || (result.target.wt !== null && result.target.wt !== here)) return []
       // Another check may have finished a target of the same name. The time does not tell: a fixed clock
       // gives two scans the same one.
-      const isSeen = finished.has(target) && written.has(name)
+      const isSeen = finished.has(key) && written.has(`${check} ${key}`)
       return result.findings.map(f => ({ ...f, stale: tried.includes(check) && !isSeen, ...(!isSeen && { lastSeen: result.started }) }))
-    }))
+    })))
   }
 
   function list({ checks, ...scan } = {}) {
@@ -425,7 +487,7 @@ export function openState(repo, { env = process.env, now = Date.now(), wt, order
 
   const word = what => { if (!WORD.test(what)) throw new TypeError('state: allow takes a fixed word'); return what }
   return {
-    key, checkTarget, saveTarget, prune, visibility, list, judge,
+    key, checkTarget, saveTarget, saveTargets, prune, visibility, list, judge,
     assess: findings => weigh(findings).map(x => x.after),
     firstTime: what => mark(path.join(sub(own, 'shown', true), hash16(what))),
     allow: what => { mark(path.join(sub(own, 'allowed', true), word(what))) },

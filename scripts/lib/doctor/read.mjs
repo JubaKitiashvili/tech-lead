@@ -5,6 +5,10 @@
 //
 // readInside(root, rel, {max = 1 MB, exact = false}) -> {ok: true, text, mtimeMs} | {ok: false,
 //   why}. Bytes that are not valid UTF-8 become U+FFFD in text; with exact they are 'binary'.
+// readOwners(root, rel, {max, notIn}) -> the same for a file of the owner's own configuration, which may be a
+//   link, or lie behind one: programs that manage such files make them. It is followed once, to its end, and
+//   what is there is read with the same limits. notIn: the folders of the scanned project. More answers
+//   for why: 'dangling', a link that leads nowhere, and 'into-project', a link into one of notIn.
 // statInside(root, rel) -> {mtimeMs, size, kind: 'file'|'dir'|'link'|'special'} | null: null only
 //   when there is nothing. When rel cannot be reached, mtimeMs and size are null and kind is the
 //   why: 'link', 'special' or 'outside'.
@@ -71,6 +75,32 @@ export function readInside(root, rel, { max = MAX_BYTES, exact = false } = {}) {
   } finally {
     if (fd !== undefined) fs.closeSync(fd)
   }
+}
+
+export function readOwners(root, rel, { max, notIn = [] } = {}) {
+  const no = why => ({ ok: false, why }), file = path.join(root, rel)
+  let real, plain
+  try {
+    real = fs.realpathSync.native(file)
+    // Where it would be without a link in the last two steps, the folder and the file.
+    plain = path.join(fs.realpathSync.native(path.dirname(root)), path.basename(root), rel)
+  } catch (e) {
+    if (whyOf(e) !== 'missing') return no('special')
+    return no(isLinkBelow(root, rel) ? 'dangling' : 'missing')
+  }
+  // Not a folder of the owner that is the project itself: only a link can lead out of what the owner chose.
+  if (real !== plain && notIn.some(folder => real === folder || real.startsWith(`${folder}/`))) return no('into-project')
+  return readInside(path.dirname(real), path.basename(real), { max })
+}
+
+// Something in the way to a file that is not there is a link.
+function isLinkBelow(root, rel) {
+  let file = path.dirname(root)
+  for (const part of [path.basename(root), ...rel.split('/')]) {
+    file = path.join(file, part)
+    try { if (fs.lstatSync(file).isSymbolicLink() && !fs.existsSync(file)) return true } catch { return false }
+  }
+  return false
 }
 
 // To the end of the file, which may have grown since fstat; null when that is past max.

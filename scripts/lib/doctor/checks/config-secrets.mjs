@@ -4,14 +4,17 @@
 // in config-common.mjs.
 //
 // CONFIG: Check[], in the order of the report.
+import path from 'node:path'
 import { finding } from '../finding.mjs'
 import { statInside } from '../read.mjs'
 import { envLines, joinedKeys } from '../secrets.mjs'
+import { appOf, isSamplePath, isTestPath, packagesIn } from '../test-paths.mjs'
 import {
-  certainIn, configFiles, ENV_FILE, fileOf, hitsIn, isTestData, jsonStrings, lookAt, loudAndQuiet, NOT_LISTED, parsed, pathOf, pause, resultOf, SECURITY, secretsOf, told, userFile, variableHits,
+  certainIn, common, configFiles, ENV_FILE, fileOf, findIn, hitsIn, jsonStrings, lookAt, NOT_LISTED, parsed, pathOf, pause, resultOf, SECURITY, told, userFile, variableHits,
 } from './config-common.mjs'
 import { mcpConfig } from './config-mcp.mjs'
 import { publicNames } from './config-names.mjs'
+import { isRandom, nameKind, PREFIX } from './key-names.mjs'
 import { fileNamed } from './work-common.mjs'
 
 const PER_TURN = 200
@@ -20,22 +23,29 @@ const PER_TURN = 200
 
 const SETTINGS = /(?:^|\/)\.claude\/settings(?:\.local)?\.json$/
 const LISTS = ['allow', 'ask', 'deny']
-const MAX_RULES = 20
+// Characters for the numbers of rules: in the step, where each one that is left out stays, and in the text.
+const RULES_IN_STEP = 350, RULES_IN_TEXT = 100
 
 const permissionRules = {
   ...SECURITY, id: 'permission-rules',
   async run(ctx) {
-    const { files, isWhole } = await configFiles(ctx)
-    // Claude Code writes the second one when it is started in the home folder.
-    const users = [['user-settings', 'settings.json'], ['user-settings-local', 'settings.local.json']].map(([name, file]) => userFile(ctx, name, ctx.configDir, file))
-    const looked = await lookAt(ctx, [...files.filter(file => SETTINGS.test(file.path)), ...users], async (file, texts) => {
-      const { secrets, why } = await secretsOf(ctx, file, texts, text => settingsHits(ctx, text))
+    const { files, isWhole } = await configFiles(ctx, file => SETTINGS.test(file)), all = [...files, ...ownSettings(ctx)]
+    const looked = await lookAt(ctx, all, (file, texts) => findIn(ctx, file, texts, text => settingsHits(ctx, text)), (file, secrets) => {
       // One value can be in a rule and elsewhere: two things to do.
       const placed = test => secrets.filter(({ hits }) => hits.some(test)).map(secret => ({ ...secret, hit: test(secret.hit) ? secret.hit : secret.hits.find(test) }))
-      return { why, findings: [...ruleFindings(file, placed(hit => hit.rules)), ...settingFindings(file, placed(hit => !hit.rules))] }
+      const inRules = placed(hit => hit.rules), others = placed(hit => !hit.rules)
+      return [...(inRules.length ? [ruleFinding(file, inRules)] : []), ...(others.length ? [settingFinding(file, others)] : [])]
     })
-    return resultOf(looked, isWhole ? targetsOf([...files.filter(file => SETTINGS.test(file.path)), ...users]) : null, { notChecked: isWhole ? [] : [NOT_LISTED] })
+    return resultOf(looked, isWhole ? targetsOf(all) : null, { notChecked: isWhole ? [] : [NOT_LISTED] })
   },
+}
+
+function ownSettings(ctx) {
+  const usual = path.join(ctx.home, '.claude')
+  const files = [userFile(ctx, 'user-settings', ctx.configDir, 'settings.json'), userFile(ctx, 'user-settings-local', ctx.configDir, 'settings.local.json')]
+  // Claude Code writes this one when it is started in the home folder, wherever CLAUDE_CONFIG_DIR is.
+  if (path.resolve(ctx.configDir) !== path.resolve(usual)) files.push(userFile(ctx, 'home-settings-local', usual, 'settings.local.json'))
+  return files
 }
 
 const targetsOf = files => files.map(file => file.target)
@@ -72,31 +82,46 @@ function placeOf(first, last = first) {
   return { rules: { list, numbers }, place: `${list} ${numbers.length > 1 ? `${numbers[0]} to ${numbers.at(-1)}` : numbers[0]}` }
 }
 
-// '3, 7 (allow), 2 (deny)'
-function rulesOf(secrets) {
-  const all = LISTS.flatMap(list => [...new Set(secrets.flatMap(({ hits }) => hits.filter(hit => hit.rules?.list === list).flatMap(hit => hit.rules.numbers)))].sort((a, b) => a - b).map(n => [list, n]))
-  const shown = [...Map.groupBy(all.slice(0, MAX_RULES), ([list]) => list)].map(([list, rules]) => `${rules.map(([, n]) => n).join(', ')} (${list})`).join(', ')
-  return { shown: all.length > MAX_RULES ? `${shown} and ${all.length - MAX_RULES} more` : shown, count: all.length }
+// {shown, count}: '2 to 29, 31 (allow), 2 (deny)'. more: what to say of those that are too many for `max` characters.
+function rulesOf(secrets, max, more) {
+  const numbersIn = list => [...new Set(secrets.flatMap(({ hits }) => hits.filter(hit => hit.rules?.list === list).flatMap(hit => hit.rules.numbers)))].sort((a, b) => a - b)
+  let count = 0, left = 0, length = 0
+  const shown = LISTS.flatMap(list => {
+    const words = []
+    for (const [from, to] of rangesOf(numbersIn(list))) {
+      const pieces = to > from + 1 ? [`${from} to ${to}`] : from === to ? [`${from}`] : [`${from}`, `${to}`], size = to - from + 1
+      count += size
+      length += pieces.join(', ').length + 2
+      if (length > max) left += size
+      else words.push(...pieces)
+    }
+    return words.length ? [`${words.join(', ')} (${list})`] : []
+  }).join(', ')
+  return { shown: left ? `${shown} and ${left} more${more}` : shown, count }
 }
 
-const common = (check, file, secrets) => ({
-  check, group: 'security', family: 'secret', path: file.path, target: file.target, line: secrets.find(({ hit }) => hit.line)?.hit.line,
-  count: secrets.length, values: secrets.map(({ value }) => value), test: isTestData(file),
-})
+function rangesOf(numbers) {
+  const ranges = []
+  for (const n of numbers) {
+    if (ranges.at(-1)?.[1] === n - 1) ranges.at(-1)[1] = n
+    else ranges.push([n, n])
+  }
+  return ranges
+}
 
-const ruleFindings = (file, all) => loudAndQuiet(file, all).map(([isLoud, secrets]) => {
-  const rules = rulesOf(secrets)
+function ruleFinding(file, secrets) {
+  const { shown, count } = rulesOf(secrets, RULES_IN_TEXT, '')
   return finding({
-    ...common('permission-rules', file, secrets), rule: isLoud ? 'rule' : 'rule-in-test-data', fix: 'drop-rule', fixFacts: { rules: rules.shown },
-    text: `Permission ${rules.count === 1 ? 'rule' : 'rules'} ${rules.shown} in ${fileNamed(file.path)} ${rules.count === 1 ? 'holds' : 'hold'} ${told(secrets)}`,
+    ...common('permission-rules', file, secrets), rule: 'rule', fix: 'drop-rule', fixFacts: { rules: rulesOf(secrets, RULES_IN_STEP, ', which the next scan will name,').shown },
+    text: `Permission ${count === 1 ? 'rule' : 'rules'} ${shown} in ${fileNamed(file.path)} ${count === 1 ? 'holds' : 'hold'} ${told(secrets)}`,
   })
-})
+}
 
-const settingFindings = (file, all) => loudAndQuiet(file, all).map(([isLoud, secrets]) => finding({
-  ...common('permission-rules', file, secrets), rule: isLoud ? 'setting' : 'setting-in-test-data', fix: 'revoke',
+const settingFinding = (file, secrets) => finding({
+  ...common('permission-rules', file, secrets), rule: 'setting', fix: 'revoke',
   fixFacts: { steps: `take the value out of ${fileNamed(file.path)}, revoke it at its provider if it still works, and keep a new one outside the file, for example in the environment of your shell` },
   text: `${fileNamed(file.path)} holds ${told(secrets)}`,
-}))
+})
 
 // ---------------------------------------------------------------- tracked-secrets
 
@@ -106,57 +131,88 @@ const KEY_STORE = /(?:^|\/)[^/]+\.(?:p12|pfx|jks|keystore)$/i
 // The key of debug builds is the same everywhere; a trust store holds certificates.
 const HARMLESS_STORE = /(?:^|\/)(?:debug\.(?:keystore|jks)|cacerts[^/]*|[^/]*trust[-_]?store[^/]*)$/i
 const LARGEST_KEY = 64 * 1024 // a larger binary file with the ending .key is a presentation
+const LONGEST_RAW = 200
 const PUTTY = /^PuTTY-User-Key-File-\d+:/, PUTTY_OPEN = /^Encryption: none\s*$/m
 
 const trackedSecrets = {
   ...SECURITY, id: 'tracked-secrets',
   async run(ctx) {
-    const { tracked } = await ctx.files()
-    const files = tracked.filter(({ path }) => !/(?:^|\/)node_modules\//.test(path) && (ENV_FILE.test(path) || KEY_FILE.test(path) || (KEY_STORE.test(path) && !HARMLESS_STORE.test(path)))).map(entry => fileOf(ctx, entry.path, entry))
-    return resultOf(await lookAt(ctx, files.map(file => (KEY_STORE.test(file.path) ? { ...file, read: async () => ({ texts: [] }) } : file)), async (file, texts, refused) => {
-      if (KEY_STORE.test(file.path)) return storeFinding(ctx, file)
-      const isEnv = ENV_FILE.test(file.path)
-      if (!isEnv && ['binary', 'too-big'].includes(refused)) {
-        const size = statInside(ctx.repo.top, file.path)?.size ?? 0
-        if (size > LARGEST_KEY && /\.key$/i.test(file.path)) return { findings: [], isSettled: true }
-        if (size > 0 && size <= LARGEST_KEY) return { ...await storeFinding(ctx, file), isSettled: true }
-      }
-      const { secrets, why } = await secretsOf(ctx, file, texts, text => (isEnv ? envHits(ctx, text) : keyHits(ctx, text)))
-      return { why, findings: trackedFindings(file, secrets, isEnv) }
-    }), targetsOf(files))
+    const { tracked } = await ctx.files(), packages = packagesIn(tracked.map(({ path: file }) => file))
+    const isWanted = file => !/(?:^|\/)node_modules\//.test(file) && (ENV_FILE.test(file) || KEY_FILE.test(file) || (KEY_STORE.test(file) && !HARMLESS_STORE.test(file)))
+    const files = tracked.filter(entry => isWanted(entry.path)).map(entry => ({ ...fileOf(ctx, entry.path, entry), kind: kindOf(entry.path), isTest: isTestData(packages, entry.path) }))
+    // What is in a key store is not read.
+    const read = files.map(file => (file.kind === 'store' ? { ...file, read: async () => ({ texts: [] }) } : file))
+    const looked = await lookAt(ctx, read, (file, texts, refused) => findTracked(ctx, file, texts, refused), (file, secrets) => trackedFindings(file, secrets))
+    return resultOf(looked, targetsOf(files))
   },
 }
 
+const kindOf = file => (ENV_FILE.test(file) ? 'env' : KEY_STORE.test(file) ? 'store' : 'key')
+// A file with this ending is in use wherever it is; the name of a sample says that it is one.
+const isTestData = (packages, file) => (/\.local$/i.test(file) ? isSamplePath(file) : isTestPath(file, appOf(packages, file)))
+
+function findTracked(ctx, file, texts, refused) {
+  if (file.kind === 'store') return findStore(ctx, file)
+  if (file.kind === 'key' && ['binary', 'too-big'].includes(refused)) {
+    const size = statInside(ctx.repo.top, file.path)?.size ?? 0
+    if (size > LARGEST_KEY && /\.key$/i.test(file.path)) return { isSettled: true }
+    if (size > 0 && size <= LARGEST_KEY) return findStore(ctx, file)
+  }
+  return findIn(ctx, file, texts, text => (file.kind === 'env' ? envHits(ctx, text) : keyHits(ctx, file.path, text)))
+}
+
+// What a framework ships, and what is made to be public, is no secret because of its look alone.
+const isMeant = ({ certainty, kind, name = '' }) => certainty !== 'certain' && kind !== 'password-in-url' && PREFIX.test(name) && nameKind(name) === null
+
 async function envHits(ctx, text) {
   const { now } = ctx, hits = []
-  for (const [i, { name, value, line }] of envLines(text).entries()) {
+  for (const [i, { name, value, line }] of [...envLines(text), ...commentedOut(text)].entries()) {
     if (i % PER_TURN === 0) await pause(ctx)
-    for (const hit of variableHits(value, { name, now })) hits.push({ ...hit, line })
+    for (const hit of variableHits(value, { name, now })) if (!isMeant(hit)) hits.push({ ...hit, line })
   }
   await pause(ctx)
-  // A line that is commented out, and a key over several lines without quotes, are no assignment.
+  // A key in a sentence, or over several lines without quotes, is no assignment.
   const known = new Set(hits.map(hit => ctx.hash(hit.value)))
   return { hits: [...hits, ...certainIn(text, now).filter(hit => !known.has(ctx.hash(hit.value)))] }
 }
 
-const keyHits = async (ctx, text) => ({
-  hits: PUTTY.test(text) ? (PUTTY_OPEN.test(text) ? [{ kind: 'private-key', certainty: 'certain', value: text }] : []) : certainIn(text, ctx.now),
-})
-
-async function storeFinding(ctx, file) {
-  if (!file.entry.mode.startsWith('100')) return { findings: [] }
-  const hit = { kind: 'key-file', certainty: 'look', hash: ctx.hash(`file ${file.entry.oid}`) }
-  const { secrets, why } = await secretsOf(ctx, file, [{ where: 'staged', oid: file.entry.oid, text: '' }], async () => ({ hits: [hit] }))
-  return { why, findings: trackedFindings(file, secrets, false) }
+// `# DB_PASSWORD=...`: a sign in front of it hides nothing from whoever reads the file.
+function commentedOut(text) {
+  if (!text.includes('#')) return []
+  return text.split('\n').flatMap((line, i) => {
+    const [, rest] = line.match(/^[ \t]*#[# \t]*((?:export[ \t]+)?[A-Za-z_][\w.-]*[ \t]*=.*)$/) ?? []
+    return rest ? envLines(rest).map(found => ({ ...found, line: i + 1 })) : []
+  })
 }
 
-const trackedFindings = (file, all, isEnv) => loudAndQuiet(file, all).map(([isLoud, secrets]) => {
-  const named = fileNamed(file.path), isStore = secrets[0].hit.kind === 'key-file', isSample = isEnv && isTestData(file)
+function keyHits(ctx, file, text) {
+  if (PUTTY.test(text)) return { hits: PUTTY_OPEN.test(text) ? [{ kind: 'private-key', certainty: 'certain', value: text }] : [] }
+  const hits = certainIn(text, ctx.now), value = text.trim()
+  // config/master.key of Rails: one line, and nothing says what it is.
+  if (!hits.length && /\.key$/i.test(file) && value.length <= LONGEST_RAW && isRandom(value)) hits.push({ kind: 'raw-key', certainty: 'look', value, line: 1 })
+  return { hits }
+}
+
+async function findStore(ctx, file) {
+  if (!file.entry.mode.startsWith('100')) return { isSettled: true }
+  const hit = { kind: 'key-file', certainty: 'look', hash: ctx.hash(`file ${file.entry.oid}`) }
+  return { ...await findIn(ctx, file, [{ where: 'staged', oid: file.entry.oid, text: '' }], async () => ({ hits: [hit] })), isSettled: true }
+}
+
+// Of test data only the token of a provider is loud.
+function trackedFindings(file, secrets) {
+  const isLoud = ({ hit }) => !file.isTest || (hit.certainty === 'certain' && hit.kind !== 'private-key')
+  return [[true, secrets.filter(isLoud)], [false, secrets.filter(secret => !isLoud(secret))]].filter(([, list]) => list.length).map(([loud, list]) => trackedFinding(file, loud, list))
+}
+
+function trackedFinding(file, isLoud, secrets) {
+  const named = fileNamed(file.path), isStore = secrets[0].hit.kind === 'key-file', isEnv = file.kind === 'env'
+  const steps = `put a placeholder in place of the value in ${named}, and revoke the key at its provider`
   return finding({
-    ...common('tracked-secrets', file, secrets), rule: isLoud ? (isEnv ? 'env-file' : 'key-file') : 'test-data',
-    ...(isSample ? { fix: 'revoke', fixFacts: { steps: `put a placeholder in place of the value in ${named}, and revoke the key at its provider` } } : { fix: 'ignore-file' }),
+    ...common('tracked-secrets', file, secrets), test: file.isTest, rule: !isLoud ? 'test-data' : isEnv ? 'env-file' : 'key-file',
+    ...(isEnv && file.isTest ? { fix: 'revoke', fixFacts: { steps } } : { fix: 'ignore-file' }),
     text: isStore ? `${named} is in git and looks like a file with a private key; what is in it was not read` : `${named} is in git and holds ${told(secrets)}`,
   })
-})
+}
 
 export const CONFIG = [permissionRules, mcpConfig, trackedSecrets, publicNames]

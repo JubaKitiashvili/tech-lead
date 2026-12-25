@@ -249,7 +249,7 @@ test('ids that are gone are counted, and only the asked checks are listed', t =>
   const s = open(12)
   s.saveTarget('packages', FILES, [])
   const file = one(filesBelow(doctorOf(state)).filter(x => /checks\/packages\.[0-9a-f]{16}\.json$/.test(x.file))).file
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { started: T(12), target: FILES, findings: [], fixed: 2 })
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { results: [{ started: T(12), turn: 3, target: FILES, findings: [], fixed: 2 }], clean: [] })
   s.saveTarget('packages', FILES, [plain()]); s.saveTarget('leaks', FILES, [secret()])
   assert.deepEqual(s.list({ checks: ['leaks'] }).map(f => f.check), ['leaks'])
   assert.equal(s.list().length, 2)
@@ -299,6 +299,45 @@ test('two scans on a clock that stands still: what only the first one saved was 
   const s = open(10)
   s.saveTarget('packages', FILES, [])
   assert.deepEqual(s.list({ tried: ['leaks', 'packages'], done: [FILES] }).map(f => f.stale), [true])
+})
+
+test('many targets are saved in one file; a clean one for which nothing is saved is only a mark in it', t => {
+  const { open, state } = setUp(t), target = i => ({ wt: W1, name: `t${i}` }), of = i => plain({ target: target(i), path: `p${i}` })
+  const files = () => filesBelow(doctorOf(state)).filter(x => x.isFile && x.file.includes('/checks/')).map(x => x.file)
+  const all = Array.from({ length: 3000 }, (_, i) => ({ target: target(i), findings: i % 3 ? [] : [of(i)] })), begun = Date.now()
+  assert.ok(open(10).saveTargets('packages', all).every(Boolean))
+  assert.ok(Date.now() - begun < 2000, `${Date.now() - begun} ms`)
+  assert.equal(files().length, 1)
+  assert.equal((fs.readFileSync(files()[0], 'utf8').match(/"target":\{/g) ?? []).length, 2000, 'a target and its finding, for the thousand with one')
+  const s = open(11)
+  s.saveTargets('packages', all.slice(0, 1500).map(x => ({ ...x, findings: [] })))
+  s.prune('packages', all.slice(0, 2400).map(x => x.target))
+  assert.deepEqual([files().length, open(12).list().length], [1, 300])
+  assert.throws(() => s.saveTargets('packages', [all[0], { target: target(1), findings: [of(0)] }]), TypeError)
+  assert.throws(() => s.saveTargets('packages', [all[0], all[0]]), TypeError)
+})
+
+test('a scan that started earlier does not bring back what a newer one saw clean, also when nothing was saved for it', t => {
+  const { open } = setUp(t), slow = open(10), A = { wt: W1, name: 'a' }, quick = open(11)
+  assert.deepEqual(quick.saveTargets('leaks', [{ target: FILES, findings: [] }]), [true])
+  open(12).saveTargets('leaks', [{ target: A, findings: [] }]) // and a third one, which did not come to it
+  assert.deepEqual(slow.saveTargets('leaks', [{ target: FILES, findings: [secret()] }]), [false])
+  assert.deepEqual(open(13).list(), [])
+  assert.deepEqual(open(13).saveTargets('leaks', [{ target: FILES, findings: [secret()] }]), [true])
+  assert.equal(open(13).list().length, 1)
+})
+
+test('what an earlier file still says does not count, when a scan was ended before it could remove it', t => {
+  const { open, state } = setUp(t), checks = () => path.join(doctorOf(state), fs.readdirSync(doctorOf(state)).find(name => /^[0-9a-f]{16}$/.test(name)), 'checks')
+  open(10).saveTarget('leaks', FILES, [secret()])
+  const [name] = fs.readdirSync(checks()), old = fs.readFileSync(path.join(checks(), name))
+  for (const at of [...Array(12).fill(10), 11]) { // also on a clock that stands still, whatever the names of the files are
+    open(at).saveTarget('leaks', FILES, [])
+    fs.writeFileSync(path.join(checks(), name), old)
+    assert.deepEqual(open(12).list(), [])
+  }
+  open(12).saveTarget('leaks', FILES, [])
+  assert.equal(fs.readdirSync(checks()).length, 1)
 })
 
 test('a result is saved only under its own check, target and worktree', t => {
@@ -563,6 +602,11 @@ while (Date.now() < start);
 const { repo, ...rest } = options
 if (job === 'key') console.log(openState(repo, rest).key.toString('hex'))
 if (job === 'judge') openState(repo, rest).judge([arg])
+if (job === 'own') for (let i = 0; i < 25; i++) {
+  const s = openState(repo, rest), target = { wt: 'aaaa1111', name: arg.name }
+  s.saveTarget('packages', target, [finding({ check: 'packages', group: 'security', rule: 'x', path: arg.name, target, evidence: ['aaaaaaaa'], count: 1, text: 'x', fix: 'package', cls: 'important' })])
+  if (!s.list().some(f => f.path === arg.name)) throw new Error('lost')
+}
 if (job === 'scan') for (let i = 0; i < 25; i++) {
   const s = openState(repo, rest)
   s.saveTarget('packages', arg.target, arg.args.map(finding))
@@ -599,6 +643,13 @@ test('review focus 4: 8 processes judge 8 findings while 2 scan: all 8 judgement
   assert.equal(files.filter(x => x.file.includes('judged/')).length, 8)
   for (const { file } of files) if (file.endsWith('.json')) JSON.parse(fs.readFileSync(file, 'utf8'))
   assert.deepEqual(files.filter(x => x.file.includes('.tmp-')), [])
+})
+
+test('8 processes save results of one check at the same time: none is lost', { timeout: 60000 }, async t => {
+  const { open, env, repo, state } = setUp(t)
+  await race(t, Array.from({ length: 8 }, (_, i) => ['own', { repo, env, now: T(11), wt: W1, order: ORDER }, { name: `t${i}` }]))
+  assert.deepEqual(open(12).list().map(f => f.path).sort(), Array.from({ length: 8 }, (_, i) => `t${i}`))
+  assert.deepEqual(filesBelow(doctorOf(state)).filter(x => x.file.includes('.tmp-')), [])
 })
 
 test('8 processes start on an empty state folder: one key', { timeout: 60000 }, async t => {

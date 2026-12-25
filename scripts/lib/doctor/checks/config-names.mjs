@@ -3,65 +3,18 @@
 // ships, so a secret in such a variable is public as soon as the app is.
 //
 // publicNames: Check
-// nameKind(name) -> 'hard': no value of this name may be public; 'soft': perhaps not; null: it may, or the name has
-//   no such prefix
+// nameKind           from key-names.mjs, where the lists are
 // readsOf(text) -> {names: Map of name -> line, shipped: Set}: of a source file without its comments, the names with
 //   a prefix, and those that it reads in the form that the framework of that prefix replaces with the value
-import path from 'node:path'
 import { finding } from '../finding.mjs'
 import { envLines } from '../secrets.mjs'
-import { isTestPath } from '../test-paths.mjs'
-import { configFiles, hereTarget, judged, lookAt, NOT_LISTED, pause, resultOf, SECURITY, secretsOf, shownName, told } from './config-common.mjs'
+import { appOf, isSamplePath, isTestPath } from '../test-paths.mjs'
+import { common, configFiles, findIn, hereTarget, judged, lookAt, NOT_LISTED, pause, resultOf, SECURITY, shownName, told } from './config-common.mjs'
+import { nameKind, PREFIX, PREFIXES } from './key-names.mjs'
 import { count, fileNamed, some, textOf } from './work-common.mjs'
 import { statusOf } from './work-files.mjs'
 
-// ---------------------------------------------------------------- the lists
-
-// The form that is replaced: process.env.NAME, or import.meta.env.NAME. Nuxt reads its settings in its own way.
-const PREFIXES = { EXPO_PUBLIC: 'process', NEXT_PUBLIC: 'process', NUXT_PUBLIC: '', VITE: 'meta', REACT_APP: 'process', GATSBY: 'process', PUBLIC: 'meta' }
-// The last words of a name that says something about a secret, or is no value to hide.
-const ABOUT = `URL URI URLS HOST DOMAIN ORIGIN ENDPOINT PATH ROUTE FILE DIR ID IDS NAME NAMES LABEL TITLE TEXT HINT MESSAGE PLACEHOLDER TYPE MODE KIND
-  VERSION FORMAT ALGORITHM REGEX PATTERN RULES POLICY MIN MAX LENGTH SIZE LIMIT COUNT TTL EXPIRY EXPIRES EXPIRES_IN EXPIRATION TIMEOUT ENABLED DISABLED
-  REQUIRED PROTECTED PROTECTION VISIBLE RESET HEADER PREFIX SUFFIX FIELD PARAM REGION ADDRESS SYMBOL DECIMALS`
-const QUESTIONS = 'SHOW HIDE HAS IS ENABLE DISABLE REQUIRE ALLOW USE FORGOT FORGOTTEN RESET CHANGE'
-const DATABASES = 'DATABASE DB POSTGRES POSTGRESQL PG MONGO MONGODB MYSQL MARIADB REDIS'
-// API_SECRET is in SOFT.
-const HARD = `(?<!API_)SECRETS? SECRET_(?:KEY|TOKEN|ACCESS_KEY) PRIVATE_KEY SERVICE_ROLE SERVICE_KEY PASSWORD PASSWD PASSPHRASE ADMIN_KEY ADMIN_API_KEY
-  MASTER_KEY`
-const SOFT = 'TOKEN CREDENTIALS API_SECRET ACCESS_KEY'
-// Made to be public: keys of a site or a client, maps, analytics, Firebase.
-const MEANT = `ANON PUBLISHABLE PUBLIC SITE_KEY SITEKEY CLIENT_ID CLIENT_KEY CLIENT_TOKEN DSN SEARCH_KEY SEARCH_API_KEY WRITE_KEY APP_KEY FIREBASE RECAPTCHA HCAPTCHA
-  TURNSTILE MAP MAPS MAPBOX MAPTILER MAPKIT ARCGIS CESIUM ANALYTICS GA GTM POSTHOG MIXPANEL AMPLITUDE SEGMENT PLAUSIBLE UMAMI HOTJAR CLARITY BEACON REVENUECAT
-  INTERCOM ONESIGNAL APPSYNC`
-// Whose KEY or TOKEN spends money or opens an account: AI, mail and messages, cloud and code.
-const PROVIDERS = `AI LLM OPENAI ANTHROPIC CLAUDE GEMINI GENAI GROQ GROK XAI MISTRAL COHERE DEEPSEEK PERPLEXITY OPENROUTER REPLICATE HUGGINGFACE HUGGING_FACE HF
-  TOGETHER FIREWORKS ELEVENLABS ELEVEN_LABS DEEPGRAM ASSEMBLYAI STABILITY FAL PINECONE TAVILY FIRECRAWL LANGCHAIN LANGSMITH
-  RESEND SENDGRID MAILGUN POSTMARK MAILCHIMP MAILJET BREVO SENDINBLUE SPARKPOST TWILIO SLACK TELEGRAM
-  AWS AZURE GCP CLOUDFLARE DIGITALOCEAN VERCEL NETLIFY HEROKU FLY GITHUB GITLAB NPM`
-
-const anyOf = list => list.trim().split(/\s+/).join('|')
-const has = list => new RegExp(`(?:^|_)(?:${anyOf(list)})(?=_|$)`)
-const endsIn = list => new RegExp(`(?:^|_)(?:${anyOf(list)})$`)
-const PREFIX = new RegExp(`^(${Object.keys(PREFIXES).join('|')})_`)
-const DATABASE_ADDRESS = new RegExp(`(?:^|_)(?:${anyOf(DATABASES)})_(?:URL|URI|DSN|CONNECTION_STRING)$`)
-const IS_ABOUT = endsIn(ABOUT), IS_QUESTION = new RegExp(`^(?:${anyOf(QUESTIONS)})_`), IS_HARD = has(HARD), IS_SOFT = endsIn(SOFT), IS_MEANT = has(MEANT)
-const OF_PROVIDER = has(PROVIDERS), IS_KEY = has('KEY TOKEN SECRET PAT')
-// Which of several deployments a name is for says nothing about it.
-const STAGE = /_(?:DEV|DEVELOPMENT|PROD|PRODUCTION|STAGING|STAGE|PREVIEW|TEST|LOCAL|LIVE|V?\d+)$/
-
-export function nameKind(name) {
-  const [prefix] = name.match(PREFIX) ?? []
-  if (!prefix) return null
-  // openaiApiKey, OPENAI_APIKEY
-  const rest = name.slice(prefix.length).replace(/([a-z0-9])(?=[A-Z])/g, '$1_').toUpperCase().replace(/(?<=API|SECRET|ACCESS|PRIVATE)(?=KEY(?:_|$))|(?<=ACCESS|AUTH)(?=TOKEN(?:_|$))/g, '_').replace(STAGE, '')
-  if (/(?:^|_)FIREBASE_/.test(rest) && !IS_HARD.test(rest)) return null
-  if (DATABASE_ADDRESS.test(rest)) return 'hard'
-  if (IS_ABOUT.test(rest) || IS_QUESTION.test(rest)) return null
-  if (IS_HARD.test(rest)) return 'hard'
-  if (IS_MEANT.test(rest)) return null
-  if (OF_PROVIDER.test(rest) && IS_KEY.test(rest)) return 'hard'
-  return IS_SOFT.test(rest) ? 'soft' : null
-}
+export { nameKind }
 
 // ---------------------------------------------------------------- what the code reads
 
@@ -88,6 +41,9 @@ export function readsOf(text) {
 // code: without comments, on the same lines; plain: also without what is in strings. A sign can stand in a string, in the text of a
 // template (whose ${...} is code) or in a regular expression, so all of them are read. One pass.
 const NEXT_SIGN = /\/\/|\/\*|<!--|["'`/{}\n]/g
+// In the text of a page `https://x.dev` begins no comment, and an apostrophe or the sign for inches behind a letter or a
+// number no string. In code a word stands before a quote only when it is one of these.
+const IN_ADDRESS = /(?:^|[^A-Za-z])[A-Za-z][A-Za-z0-9+.-]*:$/, BEFORE_STRING = /(?:^|[^\w$.])(?:return|case|typeof|in|of|from|import|default|else|await|yield|new|extends|as)$/
 const BEFORE_REGEX = /(?:^|[(,=:[!&|?{};+\-*%<>~]|\b(?:return|typeof|case|in|of))\s*$/
 function withoutComments(text) {
   const code = [], plain = [], templates = [] // for each open template, how many { are open in its ${...}
@@ -113,11 +69,14 @@ function withoutComments(text) {
     if (!m) break
     const [sign] = m, start = m.index
     i = start + sign.length
+    const before = text.slice(Math.max(0, start - 20), start)
+    if (sign === '//' && IN_ADDRESS.test(before)) continue
     if (sign === '//') { take(start); const eol = text.indexOf('\n', i); skip(eol === -1 ? text.length : eol) }
     else if (sign === '/*') { take(start); skip(end('*/', i)) }
     else if (sign === '<!--') { take(start); skip(end('-->', i)) }
     else if (sign === '`') { take(start); template(i) }
     else if (sign === '"' || sign === "'") {
+      if (/[A-Za-z0-9]$/.test(before) && !BEFORE_STRING.test(before)) continue
       // An apostrophe in the text of a page is closed nowhere on its line.
       if (start < inVain[sign]) continue
       const close = sign === '"' ? /(?:[^\\\n"]|\\[^])*/y : /(?:[^\\\n']|\\[^])*/y
@@ -126,7 +85,7 @@ function withoutComments(text) {
       if (text[to] === sign) { take(start); quote(to + 1) }
       else inVain[sign] = to
     } else if (sign === '/') {
-      if (start < inVain[sign] || !BEFORE_REGEX.test(text.slice(Math.max(0, start - 20), start))) continue
+      if (start < inVain[sign] || !BEFORE_REGEX.test(before)) continue
       const re = /(?:[^\\\n/[]|\\.|\[(?:[^\\\n\]]|\\.)*\])+\//y
       re.lastIndex = i
       if (re.test(text)) { take(start); quote(re.lastIndex) }
@@ -154,20 +113,18 @@ const MAX_NAMES = 30
 export const publicNames = {
   ...SECURITY, id: 'public-names',
   async run(ctx) {
-    const { files, isWhole } = await configFiles(ctx)
-    const packages = new Set(files.filter(file => path.posix.basename(file.path) === 'package.json').map(file => path.posix.dirname(file.path)))
-    const envs = files.filter(file => /(?:^|\/)\.env(?:\.[^/]*)?$/.test(file.path) && packages.has(path.posix.dirname(file.path)) && !isTestPath(file.path))
-    const secretsIn = new Map()
-    const { done, gaps } = await lookAt(ctx, envs, async (file, texts) => {
-      const { secrets, why } = await secretsOf(ctx, file, texts, text => valueHits(ctx, text))
+    const { files: envs, isWhole, packages } = await configFiles(ctx, file => /(?:^|\/)\.env(?:\.[^/]*)?$/.test(file) && !isSamplePath(file))
+    const files = envs.filter(file => packages.has(file.path.replace(/\/?[^/]*$/, ''))), secretsIn = new Map()
+    const { done, gaps } = await lookAt(ctx, files, (file, texts) => findIn(ctx, file, texts, text => valueHits(ctx, text)), (file, secrets) => {
       secretsIn.set(file, secrets)
-      return { findings: [], why }
+      return []
     })
-    const code = await codeOf(ctx, new Set([...secretsIn.values()].flat().flatMap(({ hits }) => hits.map(hit => hit.name))))
+    const code = await codeOf(ctx, packages, new Set([...secretsIn.values()].flat().flatMap(({ hits }) => hits.map(hit => hit.name))))
     const partial = [], read = new Set(done.map(({ target }) => target)), shippedNames = new Set(), out = []
-    for (const file of envs) {
+    for (const file of files) {
+      const app = appOf(packages, file.path)
       const secrets = (secretsIn.get(file) ?? []).map(secret => {
-        const names = secret.hits.map(hit => hit.name).filter(name => code.shipped.has(name))
+        const names = secret.hits.map(hit => hit.name).filter(name => code.shipped.get(name)?.has(app))
         for (const name of names) shippedNames.add(name)
         return { ...secret, value: { ...secret.value, shipped: names.length > 0 } }
       })
@@ -177,16 +134,27 @@ export const publicNames = {
       if (isSure) out.push({ target: file.target, findings })
       else if (findings.length) partial.push({ target: file.target, findings })
     }
-    const target = hereTarget(ctx, 'names'), named = [...code.uses].filter(([name]) => nameKind(name) === 'hard' && !shippedNames.has(name)).sort(([a], [b]) => (a < b ? -1 : 1))
-    const findings = named.slice(0, MAX_NAMES).map(([name, uses]) => nameFinding(ctx, target, name, uses, code.shipped.has(name)))
+    const target = hereTarget(ctx, 'names'), hard = [...code.uses.keys()].filter(name => nameKind(name) === 'hard' && !shippedNames.has(name)).sort()
+    const findings = hard.slice(0, MAX_NAMES).map(name => nameFinding(ctx, target, name, code.uses.get(name), code.shipped.has(name)))
     if (code.isWhole) out.push({ target, findings })
     else if (findings.length) partial.push({ target, findings })
-    const collapsed = [], line = (names, text) => { if (names.length) collapsed.push({ count: names.length, text: `${count(names.length, 'public variable name')} ${text}: ${some(names.filter(shownName).map(name => `'${shownName(name)}'`), { of: names.length })}` }) }
-    line(named.slice(MAX_NAMES).map(([name]) => name), 'more named like a secret')
-    line([...code.soft].sort(), 'named like a token; make sure that each value may be public')
-    line([...code.inTests].sort(), 'named like a secret, only in tests, examples or documentation')
-    return resultOf({ done: out, partial, gaps: [...gaps, ...code.gaps] }, isWhole ? [target, ...envs.map(file => file.target)] : null, { collapsed, notChecked: isWhole ? [] : [NOT_LISTED] })
+    // tracked-secrets says the same of a file that both read.
+    const isSaid = ({ path: file, isRefused }) => isRefused && files.some(x => x.path === file && x.entry)
+    return resultOf({ done: out, partial, gaps: [...gaps.filter(gap => !isSaid(gap)), ...code.gaps] }, isWhole ? [target, ...files.map(file => file.target)] : null, {
+      collapsed: namesInOneLine(hard.slice(MAX_NAMES), code), notChecked: isWhole ? [] : [NOT_LISTED],
+    })
   },
+}
+
+function namesInOneLine(more, code) {
+  return [
+    [more, 'more named like a secret'],
+    [[...code.soft].sort(), 'named like a token; make sure that each value may be public'],
+    [[...code.inTests].sort(), 'named like a secret, only in tests, examples or documentation'],
+  ].filter(([names]) => names.length).map(([names, words]) => {
+    const shown = names.filter(shownName).map(name => `'${shownName(name)}'`)
+    return { count: names.length, text: `${count(names.length, 'public variable name')} ${words}: ${some(shown, { of: names.length })}` }
+  })
 }
 
 // The variables with a public prefix whose value may not be public.
@@ -197,16 +165,23 @@ async function valueHits(ctx, text) {
     if (!PREFIX.test(name)) continue
     // NEXT_PUBLIC_KEY=$KEY ships the value of KEY.
     const [, other] = value.match(/^\$\{?([A-Za-z_]\w{0,200})\}?$/) ?? [], isHard = nameKind(name) === 'hard'
-    for (const hit of judged(values.get(other) ?? value, { name, now, rule: isHard ? 'named-secret' : undefined })) if (isHard || hit.certainty === 'certain') hits.push({ ...hit, line })
+    const found = judged(values.get(other) ?? value, { name, now, rule: isHard ? 'named-secret' : undefined })
+    // The password of a database is one behind any name.
+    for (const hit of found) if (isHard || hit.certainty === 'certain' || hit.kind === 'password-in-url') hits.push({ ...hit, line })
   }
   return { hits }
 }
 
-// {uses: Map of name -> [{path, line}], shipped: Set, soft: Set, inTests: Set, gaps, isWhole}: what the code of the checkout
-// says of the hard and soft names, and of `wanted`. isWhole: false when a use may be missing.
-async function codeOf(ctx, wanted) {
-  const uses = new Map(), shipped = new Set(), soft = new Set(), inTests = new Set(), gaps = [], staged = new Map()
+// {uses: Map of name -> Map of path -> line, shipped: Map of name -> Set of the apps whose code reads it, soft: Set, inTests: Set,
+// gaps, isWhole}: what the code of the checkout says of the hard and soft names, and of `wanted`. isWhole: false when a use may
+// be missing. App: the folder of the nearest package.json. A package that others take in is one of its own.
+async function codeOf(ctx, packages, wanted) {
+  const uses = new Map(), shipped = new Map(), soft = new Set(), inTests = new Set(), gaps = [], staged = new Map(), tests = new Map()
   let isWhole = true
+  const isTest = file => {
+    if (!tests.has(file)) tests.set(file, isTestPath(file, appOf(packages, file)))
+    return tests.get(file)
+  }
   const isWanted = name => wanted.has(name) || nameKind(name) === 'hard'
   const failed = (e, file) => {
     if (e instanceof TypeError || e instanceof ReferenceError || e instanceof RangeError) throw e
@@ -216,12 +191,16 @@ async function codeOf(ctx, wanted) {
   const see = (file, name) => {
     const kind = nameKind(name)
     if (!wanted.has(name) && !kind) return
-    if (isTestPath(file)) { if (kind) inTests.add(name) } else if (kind === 'soft') soft.add(name)
+    if (isTest(file)) { if (kind) inTests.add(name) } else if (kind === 'soft') soft.add(name)
   }
-  const use = (name, at) => { if (!uses.has(name)) uses.set(name, []); uses.get(name).push(at) }
+  const use = (name, file, line) => {
+    if (!uses.has(name)) uses.set(name, new Map())
+    if (!uses.get(name).has(file)) uses.get(name).set(file, line)
+  }
+  const ships = (name, file) => { shipped.set(name, (shipped.get(name) ?? new Set()).add(appOf(packages, file))) }
   try { await grepNames(ctx, (file, line, name) => {
     see(file, name)
-    if (isTestPath(file) || !isWanted(name)) return
+    if (isTest(file) || !isWanted(name)) return
     if (!staged.has(file)) staged.set(file, new Map())
     if (!staged.get(file).has(name)) staged.get(file).set(name, line)
   }) } catch (e) { failed(e, 'the code') }
@@ -242,18 +221,18 @@ async function codeOf(ctx, wanted) {
       const { names, shipped: here } = readsOf(text)
       for (const [name, line] of names) {
         see(file, name)
-        if (isTestPath(file) || !isWanted(name)) continue
-        if (!uses.get(name)?.some(at => at.path === file)) use(name, { path: file, line })
-        if (here.has(name)) shipped.add(name)
+        if (isTest(file) || !isWanted(name)) continue
+        use(name, file, line)
+        if (here.has(name)) ships(name, file)
       }
     }
     if (!refused || refused === 'missing' || (refused === 'link' && !staged.has(file))) continue
     gaps.push({ path: file, why: refused })
-    if (staged.has(file)) for (const [name, line] of staged.get(file)) use(name, { path: file, line })
+    if (staged.has(file)) for (const [name, line] of staged.get(file)) use(name, file, line)
     else isWhole = false
   }
   // Not read in time: the name stands there all the same.
-  if (!isWhole) for (const [file, names] of staged) for (const [name, line] of names) if (!uses.has(name)) use(name, { path: file, line })
+  if (!isWhole) for (const [file, names] of staged) for (const [name, line] of names) if (!uses.has(name)) use(name, file, line)
   for (const name of [...uses.keys(), ...soft]) inTests.delete(name)
   return { uses, shipped, soft, inTests, gaps, isWhole }
 }
@@ -289,18 +268,19 @@ const shippedText = (all, ships) => {
 function valueFinding(file, secrets) {
   const ships = secrets.filter(({ value }) => value.shipped), named = fileNamed(file.path)
   return finding({
-    check: 'public-names', group: 'security', family: 'secret', rule: 'value', path: file.path, target: file.target, line: secrets.find(({ hit }) => hit.line)?.hit.line,
-    count: secrets.length, values: secrets.map(({ value }) => value), fix: 'key-in-code',
+    ...common('public-names', file, secrets), rule: 'value', fix: 'key-in-code',
     text: `${secrets.length === 1 ? 'A variable' : 'Variables'} in ${named} with a public prefix ${secrets.length === 1 ? 'holds' : 'hold'} ${told(secrets)}; ${shippedText(secrets.length, ships.length)}`,
     fixFacts: { steps: `revoke the key, take it out of ${named}, give the new one a name without the public prefix and use it only on a server` },
   })
 }
 
 function nameFinding(ctx, target, name, uses, isShipped) {
-  const shown = shownName(name), places = [...uses].sort((a, b) => (a.path < b.path ? -1 : 1)), [first] = places
+  const shown = shownName(name), places = [...uses].sort(([a], [b]) => (a < b ? -1 : 1)), [[first, line]] = places
+  const where = `${fileNamed(first)} (line ${line})${places.length > 1 ? ` and ${count(places.length - 1, 'more file')}` : ''}`
+  const how = isShipped ? 'the code reads it, so whatever is set in it ships with the app' : 'its value would ship if the code reads it'
   return finding({
     check: 'public-names', group: 'security', rule: `name ${shown || ctx.hash(`name:${name}`)}`, target, evidence: [ctx.hash(`name:${name}`)], count: places.length, cls: 'important', fix: 'key-in-code',
-    text: `${shown ? `'${shown}'` : 'A variable'} is public by its prefix and named like a secret, in ${fileNamed(first.path)} (line ${first.line})${places.length > 1 ? ` and ${count(places.length - 1, 'more file')}` : ''}; ${isShipped ? 'the code reads it, so whatever is set in it ships with the app' : 'its value would ship if the code reads it'}`,
+    text: `${shown ? `'${shown}'` : 'A variable'} is public by its prefix and named like a secret, in ${where}; ${how}`,
     fixFacts: { steps: 'use the key only on a server, under a name without the public prefix; if a real key was ever set in this one, revoke it' },
   })
 }

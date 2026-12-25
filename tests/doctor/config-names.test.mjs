@@ -2,6 +2,8 @@
 // public-names: variables that a framework ships by their prefix.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import { nameKind, publicNames, readsOf } from '../../scripts/lib/doctor/checks/config-names.mjs'
 import { anthropic, certainties, home, made, noLeak, password, token } from './config-fixture.mjs'
 import { makeRepo, pushed } from './fixture.mjs'
@@ -36,10 +38,11 @@ test("shipped: the dot form of each framework; not brackets, not another framewo
   }
   const name = `${EXPO}X`, read = `process.env.${name}`
   assert.deepEqual(shipped(`import { ${PUBLIC}A, ${PUBLIC}B as b } from '$env/static/public'`), [`${PUBLIC}A`, `${PUBLIC}B`])
-  for (const text of [`process.env['${name}']`, `const { ${name} } = process.env`, `// ${read}`, `/* a\n${read} */`, `<!-- ${read} -->`, `f('${read}')`, `\`${read}\``, `${read} = 1`, `my.${read}`, `f(process.env.${NUXT}X)`, `useRuntimeConfig().public.x`, `import { ${PUBLIC}A } from './env'`]) {
+  for (const text of [`process.env['${name}']`, `const { ${name} } = process.env`, `// ${read}`, `/* a\n${read} */`, `<!-- ${read} -->`, `f('${read}')`, `\`${read}\``, `${read} = 1`, `my.${read}`, `f(process.env.${NUXT}X)`, `useRuntimeConfig().public.x`, `import { ${PUBLIC}A } from './env'`, `x = 1;// ${read}`, `return'${read}'`]) {
     assert.deepEqual(shipped(text), [], text)
   }
-  for (const text of [`f('https://x.dev', ${read})`, `\`https://x.dev?k=\${${read}}\``, `<p>Don't</p>\n<A k={${read}} />`, `s.replace(/["'\`/]/g, ${read})`, `a / b; /* x */ ${read}`, `if (${read} === '') x()`, `\`\${f({ a: \`//\` })}\` + ${read}`, `process\n  .env\n  .${name}`]) {
+  for (const text of [`f('https://x.dev', ${read})`, `\`https://x.dev?k=\${${read}}\``, `<p>Don't</p>\n<A k={${read}} />`, `s.replace(/["'\`/]/g, ${read})`, `a / b; /* x */ ${read}`, `if (${read} === '') x()`, `\`\${f({ a: \`//\` })}\` + ${read}`, `process\n  .env\n  .${name}`,
+    `<p>See https://x.dev/{${read}}</p>`, `<p>Don't use {${read}}, it's old</p>`, `<p>5" and {${read}} 6"</p>`, `const a = b?'x':'y'; f(${read}); return'z'`]) {
     assert.deepEqual(shipped(text), [name], text)
   }
   assert.deepEqual([...readsOf(`/*\n\n*/ 'a'\nx['${name}']`).names], [[name, 4]])
@@ -111,6 +114,46 @@ test('a value: shipped when the code reads it, else it would ship; certain, doub
   r.write('a.ts', `f(process.env.${NEXT}THING)\n`)
   f = await one(t, r, ID, env)
   assert.deepEqual([f.cls, f.count], ['urgent', 1])
+})
+
+test('an app below docs/ or examples/ ships its keys like any other; a sample file by its name does not', async t => {
+  const name = NEXT + AI, r = makeRepo(t, { files: { '.gitignore': '.env*\n' } })
+  for (const app of ['apps/docs', 'examples/web']) {
+    r.write(`${app}/package.json`, '{}'); r.write(`${app}/app/page.tsx`, `f(process.env.${name})\n`)
+    r.write(`${app}/.env.local`, `${name}=${anthropic(app)}\n`); r.write(`${app}/.env.example`, `${name}=${anthropic('sample')}\n`)
+  }
+  assert.deepEqual((await look(t, r)).findings.map(f => [f.path, f.cls]).sort(), [['apps/docs/.env.local', 'urgent'], ['examples/web/.env.local', 'urgent']])
+})
+
+test('what keeps an env file from being judged is said, unless tracked-secrets says it', async t => {
+  const name = NEXT + AI, r = makeRepo(t, { files: { 'package.json': '{}', '.gitignore': '.env.local\n', '.env': `${name}=${anthropic()}\n` } })
+  r.write('.env.local', Buffer.from([65, 0, 1]))
+  assert.deepEqual((await look(t, r)).notChecked.map(n => n.reason), ['not-read'])
+  // A failure of git on its own way, of a file that the other check may well have finished.
+  pushed(r, URL)
+  const { ctx } = await scanIn(r.dir, home(t).env, {})
+  const git = async (args, options) => { if (args[0] === 'cat-file') throw Object.assign(new Error(), { code: 128 }); return ctx.repo.git(args, options) }
+  r.write('.env.local', 'A=1\n')
+  assert.deepEqual((await publicNames.run({ ...ctx, repo: { ...ctx.repo, git } })).notChecked.map(n => n.reason), ['not-read'])
+})
+
+test('a value ships only with the app that its file belongs to', async t => {
+  const name = NEXT + AI, r = makeRepo(t, { files: { '.gitignore': '.env*\n', 'package.json': '{}', 'apps/web/package.json': '{}', 'apps/admin/package.json': '{}', 'packages/ai/package.json': '{}', 'packages/ai/index.ts': `f(process.env.${name})\n` } })
+  r.write('apps/web/.env.local', `${name}=${anthropic()}\n`)
+  const value = async () => (await look(t, r)).findings.find(f => f.rule === 'value')
+  // A shared package: whether this app takes it in is not known.
+  assert.deepEqual([(await value()).values[0].shipped, /would ship if the code reads it/.test((await value()).text)], [false, true])
+  r.write('apps/admin/a.ts', `f(process.env.${name})\n`)
+  assert.equal((await value()).values[0].shipped, false)
+  r.write('apps/web/src/a.ts', `f(process.env.${name})\n`)
+  assert.equal((await value()).values[0].shipped, true)
+})
+
+test('code that cannot be opened is counted once', async t => {
+  const r = makeRepo(t, { files: { 'a.ts': `process.env.${EXPO + AI}\n` } })
+  fs.rmSync(path.join(r.dir, 'a.ts')); fs.mkdirSync(path.join(r.dir, 'a.ts'))
+  const { findings } = await look(t, r)
+  assert.deepEqual([findings.length, findings[0].count], [1, 1])
 })
 
 test('env files count only beside a package.json, and no sample', async t => {

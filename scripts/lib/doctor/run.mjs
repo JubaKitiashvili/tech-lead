@@ -14,7 +14,7 @@
 //               partial: true, without rev: found now and not saved
 //   collapsed   [{text, count}]
 //   notChecked  [{check, reason, kind: 'needs-you'|'not-available', text, fix?}]. Of the runner:
-//               reason 'timeout', 'error', 'offline' and 'file-names'
+//               reason 'timeout', 'error', 'offline', 'file-names', and 'not-saved': the scan had no time left for it
 //   checksRun   how many came to an end
 //   facts       ctx.facts
 //
@@ -41,6 +41,7 @@ import { cleanText } from './secrets.mjs'
 
 const MAX_TEXT = 500
 const ALONGSIDE_MS = 1000
+const SAVING_MS = 2000 // after the end of the scan, the second above among them; what is not begun by then is not saved
 const KINDS = ['needs-you', 'not-available']
 const MODES = ['start', 'ask', 'print']
 const OFFLINE = Symbol('offline')
@@ -60,7 +61,7 @@ export async function runChecks(ctx, given, { groups, alongside } = {}) {
   for (const [slug, value] of Object.entries(facts.visibility ?? {})) if (value === 'public' || value === 'private') store.visibility(slug, value)
   const done = [], unsaved = []
   for (const run of runs) {
-    try { save(store, run, { done, unsaved }) } catch (e) {
+    try { save(store, run, { done, unsaved, isOver: Date.now() > scan.endAt + SAVING_MS }) } catch (e) {
       if (!(e instanceof TypeError)) throw e
       run.problem = problemOf(run.check, e) // a target or a finding that the state cannot take
       run.result = null
@@ -135,7 +136,7 @@ function learn(facts, more) {
   for (const [name, value] of Object.entries(more)) facts[name] = isMap(value) && isMap(facts[name]) ? { ...facts[name], ...value } : value
 }
 
-const sameTarget = (a, b) => a.wt === b.wt && a.name === b.name && a.scope === b.scope
+const nameOf = ({ wt, name, scope }) => JSON.stringify([wt, name, scope])
 
 function checkedResult({ id, group }, result) {
   const need = (ok, what) => { if (!ok) throw new TypeError(`result of ${id}: ${what}`) }
@@ -146,8 +147,9 @@ function checkedResult({ id, group }, result) {
   const { done, partial, targets, collapsed, notChecked, offers } = result
   need(done !== undefined && isListOf(done, isLooked) && isListOf(partial, isLooked), 'done and partial are lists of {target, findings} with findings of this check')
   need(targets === null || Array.isArray(targets), 'targets is a list or null')
-  need(done.every(({ target }, i) => done.findIndex(other => sameTarget(other.target, target)) === i), 'a target is twice in done')
-  need(targets === null || [...done, ...(partial ?? [])].every(({ target }) => targets.some(other => sameTarget(other, target))), 'done or partial has a target that targets does not name')
+  need(new Set(done.map(({ target }) => nameOf(target))).size === done.length, 'a target is twice in done')
+  const all = targets && new Set(targets.map(target => nameOf(target ?? {})))
+  need(!all || [...done, ...(partial ?? [])].every(({ target }) => all.has(nameOf(target))), 'done or partial has a target that targets does not name')
   need(isListOf(collapsed, x => isText(x?.text) && Number.isSafeInteger(x.count)), 'collapsed')
   need(isListOf(notChecked, x => /^[a-z][a-z0-9-]*$/.test(x?.reason) && KINDS.includes(x.kind) && isText(x.text)), 'notChecked')
   need(targets?.length !== 0 || !notChecked?.some(x => x.kind === 'needs-you'), 'targets is null when the check could not look; [] says that nothing exists any more')
@@ -157,32 +159,39 @@ function checkedResult({ id, group }, result) {
 
 // ---------------------------------------------------------------- what is left open
 
-function save(store, { check, applies, result }, { done, unsaved }) {
-  if (!applies) { store.prune(check.id, []); return }
+function save(store, run, { done, unsaved, isOver }) {
+  const { check, applies, result } = run
+  if (!applies) { if (!isOver) store.prune(check.id, []); return }
   if (!result) return
   // All of it before the first is saved: a result counts whole or not at all.
   for (const { target, findings } of [...result.done, ...(result.partial ?? [])]) store.checkTarget(check.id, target, findings)
   for (const target of result.targets ?? []) store.checkTarget(check.id, target)
-  for (const { target, findings } of result.done) {
-    // false: a scan that started later has saved its own. What this one saw is shown all the same.
-    if (store.saveTarget(check.id, target, findings)) done.push(target)
-    else unsaved.push(...findings)
+  unsaved.push(...(result.partial ?? []).flatMap(x => x.findings))
+  if (isOver && result.done.length) {
+    unsaved.push(...result.done.flatMap(x => x.findings))
+    const n = result.done.length
+    run.problem = { reason: 'not-saved', kind: 'needs-you', text: `${check.id}: ${n} result${n === 1 ? ' was' : 's were'} not saved, because the time of the scan was over; what was saved earlier stays open` }
+  }
+  if (isOver) return
+  // false: a scan that started later has saved its own. What this one saw is shown all the same.
+  for (const [i, isSaved] of store.saveTargets(check.id, result.done).entries()) {
+    if (isSaved) done.push(result.done[i].target)
+    else unsaved.push(...result.done[i].findings)
   }
   if (result.targets) store.prune(check.id, result.targets)
-  unsaved.push(...(result.partial ?? []).flatMap(x => x.findings))
 }
 
 // The findings that are not saved and say more than the saved one with the same id. That one counts
 // as looked at again when all of it was seen.
 function onlyNew(unsaved, saved) {
-  const out = []
+  const out = [], byId = Map.groupBy(saved, s => s.id)
   for (const f of unsaved) {
     if (f.status === 'dismissed') continue
-    const same = saved.find(s => s.id === f.id && covers({ evidence: s.evidence, values: judgedValues(s), cls: s.cls }, f))
+    const same = byId.get(f.id)?.find(s => covers({ evidence: s.evidence, values: judgedValues(s), cls: s.cls }, f))
     if (!same) {
       const { rev, ...rest } = f
       out.push({ ...rest, partial: true })
-    } else if (same.evidence.length === f.evidence.length && sameTarget(same.target, f.target)) Object.assign(same, { stale: false, lastSeen: undefined })
+    } else if (same.evidence.length === f.evidence.length && nameOf(same.target) === nameOf(f.target)) Object.assign(same, { stale: false, lastSeen: undefined })
   }
   return out
 }

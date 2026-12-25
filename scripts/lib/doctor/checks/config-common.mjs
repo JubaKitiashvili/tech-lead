@@ -4,13 +4,14 @@
 //
 // SECURITY          the fields that these checks have in common
 // ENV_FILE          matches the path of an env file
-// configFiles(ctx) -> Promise<{files: [File], isWhole}>, once per scan: tracked, untracked and those ignored
-//                   files that may hold settings, none in node_modules. isWhole: false when git could
-//                   not list the ignored ones
+// configFiles(ctx, test) -> Promise<{files: [File], isWhole, packages}>: those that test(path) wants of the tracked,
+//                   untracked and those ignored files that may hold settings, none in node_modules. isWhole: false
+//                   when git could not list the ignored ones. packages: for appOf (test-paths.mjs)
 //   File = {path, entry?, target, read()}. entry: from ctx.files(), when git tracks it. target: each file has
-//   its own, so that one that cannot be read keeps nothing else open. read() -> what ctx.texts gives
+//   its own, so that one that cannot be read keeps nothing else open. read() -> what ctx.texts gives, in the
+//   time of the ctx that asked: only paths are kept for all checks, never a ctx
 // fileOf(ctx, path, entry?) -> File. userFile(ctx, name, dir, file, max?) -> File of the owner's own
-//                   configuration, scope 'machine'; name is the word for its target
+//                   configuration, scope 'machine', also when it is a link; name is the word for its target
 // jsonStrings(text) -> every string of a text that JSON.parse takes, also below a key that is there twice:
 //   {value, line, key, list, isKey}. key: its name or index in list, the object or array around it:
 //   {isArray, key, up, depth}. pathOf(string) -> its keys from the top, or [] deeper than 12
@@ -20,24 +21,26 @@
 //   skip. place: fixed words and numbers for the text. hash: instead of that of value
 // hitsIn(value, {name, now}) -> [Hit] of one string; judged(value, {name, rule, now}) -> [Hit]: a value as a whole;
 // variableHits(value, {name, now}) -> [Hit] of the value of a variable: as a whole, or else what stands in it
-// lookAt(ctx, files, look) -> Promise<{done, partial, gaps}>: look(file, texts) -> {findings, why?} for each file.
-//   why: what stood in the way; then the file is not in done. Its third argument is why a part could not be
-//   read; with isSettled in the answer that is no gap
+// lookAt(ctx, files, look, show) -> Promise<{done, partial, gaps}>: first look(file, texts, refused) -> {found?, why?,
+//   isSettled?, ...} for each file, then where the values of all files were pushed to, in a few calls of git, then
+//   show(file, secrets, looked) -> Finding[]. found: from findIn. refused: why a part could not be read. why: what
+//   stood in the way; then the file is not in done. refused is that too, unless isSettled; its gap has isRefused
 // resultOf({done, partial, gaps}, targets, more?) -> CheckResult, with one line per reason
-// secretsOf(ctx, file, texts, read) -> Promise<{secrets, why?}>: read(text) -> {hits, why?}, for the texts of
-//   a file, and for the versions on the remotes when git tracks it. secrets: one per value,
-//   {value: an entry for `values`, hit, hits}, certain ones first
-// isTestData(file)  as isTestPath, but nothing in the owner's own configuration is test data
-// loudAndQuiet(file, secrets) -> [[isLoud, secrets]], without empty ones: in test data only a provider's token is loud
+// findIn(ctx, file, texts, read) -> Promise<{found, why?}>: read(text) -> {hits, why?}, for the texts of a file, and
+//   later for its versions on the remotes when git tracks it
+// Secret = {value: an entry for `values`, hit, hits}: one per value, certain ones first
+// common(check, file, secrets) -> the fields of a finding that say what and where
 // told(secrets) -> '1 secret (github token GH, line 3) and 2 values that look like a secret (...; ...)'
 // shownName(name) -> the name, or '' when it does not read as one: then it may hold a secret
 // pause(ctx)        between many short steps: the timers get their turn, and the time of the check holds
 import { isUtf8 } from 'node:buffer'
 import path from 'node:path'
 import { setImmediate as nextTurn } from 'node:timers/promises'
-import { readInside, statInside } from '../read.mjs'
-import { facts, joinedKeys, judgeValue, scanString, secretName } from '../secrets.mjs'
-import { isTestPath } from '../test-paths.mjs'
+import { sha256Hex } from '../../canonical.mjs'
+import { readOwners, statInside } from '../read.mjs'
+import { cleanText, facts, joinedKeys, judgeValue, scanString, secretName } from '../secrets.mjs'
+import { packagesIn } from '../test-paths.mjs'
+import { keyRule } from './key-names.mjs'
 import { byNul, count, fileNamed, QUICK, shared, some, textOf } from './work-common.mjs'
 
 export const SECURITY = Object.freeze({ ...QUICK, group: 'security' })
@@ -51,6 +54,8 @@ const MAX_DEPTH = 12
 const MAX_TIPS = 300
 const MAX_VERSIONS = 20
 const MAX_TEXT = 1024 * 1024
+const MAX_ASKED = 40000 // names of versions in one question to git
+const MAX_ANSWER = 48 * 1024 * 1024 // of versions together
 const SHORTEST = 12 // `a://b:cdef@h`: nothing shorter says of itself that it holds a secret
 const SHORTEST_NAMED = 8 // nothing shorter is one because of its name; saves time in a long file of short lines
 
@@ -63,22 +68,28 @@ export async function pause(ctx) {
 
 const worktreeOf = ({ repo }) => repo.worktrees.find(w => w.path === repo.top)?.id ?? null
 export const hereTarget = (ctx, name) => ({ wt: worktreeOf(ctx), name })
-export const fileOf = (ctx, file, entry) => ({ path: file, entry, target: hereTarget(ctx, ctx.hash(`file ${file}`)), read: () => ctx.texts(file) })
+// The path as it is: ctx.hash takes two names for one that differ only by a space or a quote around them.
+export const fileOf = (ctx, file, entry) => ({ path: file, entry, target: hereTarget(ctx, sha256Hex(file).slice(0, 16)), read: () => ctx.texts(file) })
 
 export function userFile(ctx, name, dir, file, max) {
   const root = path.resolve(ctx.home, dir), full = path.join(root, file)
   return {
     path: full.startsWith(`${ctx.home}/`) ? `~${full.slice(ctx.home.length)}` : full, target: { wt: null, name, scope: 'machine' }, isUsers: true,
     async read() {
-      const { ok, text, why } = readInside(root, file, { max })
+      const { ok, text, why } = readOwners(root, file, { max, notIn: [ctx.repo.top, ...ctx.repo.worktrees.map(w => w.path)] })
       return ok ? { texts: [{ where: 'file', text }] } : { texts: [], refused: why }
     },
   }
 }
 
-export const configFiles = ctx => shared(ctx, 'config files', async () => {
-  const { tracked, untracked } = await ctx.files(), files = new Map(), illegible = []
-  const add = (file, entry) => { if (!IN_PACKAGES.test(file) && !files.has(file)) files.set(file, fileOf(ctx, file, entry)) }
+export async function configFiles(ctx, test) {
+  const { paths, isWhole, packages } = await pathsOf(ctx)
+  return { files: [...paths].filter(([file]) => test(file)).map(([file, entry]) => fileOf(ctx, file, entry)), isWhole, packages }
+}
+
+const pathsOf = ctx => shared(ctx, 'config files', async () => {
+  const { tracked, untracked } = await ctx.files(), paths = new Map(), illegible = []
+  const add = (file, entry) => { if (!IN_PACKAGES.test(file) && !paths.has(file)) paths.set(file, entry) }
   for (const entry of tracked) add(entry.path, entry)
   for (const file of untracked) add(file)
   let isWhole = true
@@ -90,10 +101,12 @@ export const configFiles = ctx => shared(ctx, 'config files', async () => {
   // It walks through every ignored folder. Half of the time is for reading what is known.
   try { await ctx.repo.git(['ls-files', '--others', '--ignored', '--exclude-standard', '-z'], { onStdout, timeoutMs: ctx.left() / 2 }) } catch (e) {
     if (e instanceof TypeError) throw e
+    // Only the check that began this has no time left: another one begins it again.
+    if (ctx.left() <= 0) throw Object.assign(new Error('the time is over'), { code: 'TIMEOUT' })
     isWhole = false
   }
   for (const file of AT_THE_TOP) if (statInside(ctx.repo.top, file)) add(file)
-  return { files: [...files.values()], isWhole: isWhole && !illegible.length }
+  return { paths, isWhole: isWhole && !illegible.length, packages: packagesIn([...paths.keys()]) }
 })
 
 // ---------------------------------------------------------------- JSON
@@ -142,7 +155,14 @@ export function pathOf({ key, list }) {
 
 const live = hits => hits.filter(hit => hit.certainty !== 'skip')
 
-export const judged = (value, { name = '', rule, now }) => (value.length < SHORTEST_NAMED ? [] : live([judgeValue(value, { name, now, ...(rule && { rule }) })]).map(hit => ({ ...hit, name })))
+// 40 hex digits behind 0x are the address of an account or a contract, which everybody may know.
+const ADDRESS = /^0x[0-9a-f]{40}$/i
+
+export function judged(value, { name = '', rule, now }) {
+  if (value.length < SHORTEST_NAMED || ADDRESS.test(value.trim())) return []
+  const why = rule ?? keyRule(name, value)
+  return live([judgeValue(value, { name, now, ...(why && { rule: why }) })]).map(hit => ({ ...hit, name }))
+}
 
 export function hitsIn(value, { name = '', now }) {
   const hits = value.length < SHORTEST ? [] : live(scanString(value, { now }))
@@ -172,22 +192,34 @@ export function certainIn(text, now) {
 
 // ---------------------------------------------------------------- one file after the other
 
-export async function lookAt(ctx, files, look) {
-  const done = [], partial = [], gaps = []
+const isMistake = e => e instanceof TypeError || e instanceof ReferenceError || e instanceof RangeError
+const whyOf = e => (e?.code === 'TIMEOUT' ? 'timeout' : 'special')
+
+export async function lookAt(ctx, files, look, show) {
+  const done = [], partial = [], gaps = [], all = []
   for (const file of files) {
-    let result
+    let looked
     try {
       const { texts, refused } = await file.read()
       // What a tracked link leads to is not in the repository, and a submodule is another one.
       const isGap = refused && refused !== 'missing' && !(/^1[26]0000$/.test(file.entry?.mode) && ['link', 'special'].includes(refused))
-      result = await look(file, texts, isGap ? refused : undefined)
-      if (isGap && !result.isSettled) result.why ??= refused
+      looked = await look(file, texts, isGap ? refused : undefined)
+      if (isGap && !looked.isSettled && !looked.why) Object.assign(looked, { why: refused, isRefused: true })
     } catch (e) {
-      if (e instanceof TypeError || e instanceof ReferenceError || e instanceof RangeError) throw e
-      result = { findings: [], why: e?.code === 'TIMEOUT' ? 'timeout' : 'special' }
+      if (isMistake(e)) throw e
+      looked = { why: whyOf(e) }
     }
-    const { findings, why } = result
-    if (why) gaps.push({ path: file.path, why })
+    all.push({ file, looked })
+  }
+  await placeAll(ctx, all)
+  for (const { file, looked } of all) {
+    let findings = []
+    try { findings = await show(file, looked.found ? secretsOf(looked.found) : [], looked) } catch (e) {
+      if (isMistake(e)) throw e
+      looked.why ??= whyOf(e)
+    }
+    const { why } = looked
+    if (why) gaps.push({ path: file.path, why, isRefused: looked.isRefused })
     if (!why) done.push({ target: file.target, findings })
     else if (findings.length) partial.push({ target: file.target, findings })
   }
@@ -195,7 +227,7 @@ export async function lookAt(ctx, files, look) {
 }
 
 const WHY = {
-  link: 'the scan does not follow a link', 'too-big': 'too big', binary: 'not a text', special: 'it cannot be opened', outside: 'it cannot be opened',
+  link: 'the scan does not follow a link', dangling: 'a link that leads nowhere', 'into-project': 'a link into this project', 'too-big': 'too big', binary: 'not a text', special: 'it cannot be opened', outside: 'it cannot be opened',
   'not-json': 'not valid JSON (a comment or a comma too many is enough), so only known key formats were looked for', timeout: 'not in time',
 }
 const REASON = { timeout: 'timeout', 'not-json': 'not-json' }
@@ -211,18 +243,18 @@ export const NOT_LISTED = { reason: 'not-listed', kind: 'needs-you', text: 'the 
 
 // ---------------------------------------------------------------- the secrets of one file
 
-export async function secretsOf(ctx, file, texts, read) {
-  const found = new Map(), versions = []
+// found = {values: Map of hash -> {hash, hit, hits}, versions: [{oid, hashes}], entry?, path, hashesIn(text), placesOf(hash)}
+export async function findIn(ctx, file, texts, read) {
+  const values = new Map(), versions = [], hashOf = hit => hit.hash ?? ctx.hash(hit.value)
   let why
-  const hashOf = hit => hit.hash ?? ctx.hash(hit.value)
   for (const { where, oid, text } of texts) {
     const { hits, why: gap } = await read(text)
     why ??= gap
     const hashes = new Set()
     for (const hit of hits) {
-      const hash = hashOf(hit), known = found.get(hash)
+      const hash = hashOf(hit), known = values.get(hash)
       hashes.add(hash)
-      if (!known) found.set(hash, { hash, hit, hits: [hit] })
+      if (!known) values.set(hash, { hash, hit, hits: [hit] })
       else {
         if (known.hit.certainty !== 'certain' && hit.certainty === 'certain') known.hit = hit
         // The staged version says the same again.
@@ -232,60 +264,113 @@ export async function secretsOf(ctx, file, texts, read) {
     // The file is the staged version when that is not given beside it. Of a link git keeps the address.
     if (oid || (texts.length === 1 && file.entry?.mode.startsWith('100'))) versions.push({ oid: oid ?? file.entry.oid, hashes })
   }
-  if (!found.size) return { secrets: [], why }
-  let placesOf = () => ({ on: [], unsure: false })
-  if (file.entry && ctx.repo.remotes.length) {
-    try { placesOf = await placesIn(ctx, file, versions, async text => new Set((await read(text)).hits.map(hashOf))) } catch (e) {
-      if (e instanceof TypeError || e instanceof ReferenceError) throw e
-      placesOf = () => ({ on: [], unsure: true })
-      why ??= e?.code === 'TIMEOUT' ? 'timeout' : 'special'
-    }
-  }
-  const secrets = [...found.values()].map(({ hash, hit, hits }) => ({ hit, hits, value: { hash, certainty: hit.certainty, ...placesOf(hash), seen: seenOf(hit) } }))
-  return { why, secrets: secrets.sort((a, b) => Number(a.hit.certainty !== 'certain') - Number(b.hit.certainty !== 'certain')) }
+  const hashesIn = async text => new Set((await read(text)).hits.map(hashOf))
+  return { why, found: { values, versions, path: file.path, isTracked: Boolean(file.entry), hashesIn, placesOf: () => ({ on: [], unsure: false }) } }
+}
+
+function secretsOf({ values, placesOf }) {
+  const secrets = [...values.values()].map(({ hash, hit, hits }) => ({ hit, hits, value: { hash, certainty: hit.certainty, ...placesOf(hash), seen: seenOf(hit) } }))
+  return secrets.sort((a, b) => Number(a.hit.certainty !== 'certain') - Number(b.hit.certainty !== 'certain'))
 }
 
 function seenOf(hit) {
-  const { kind, name, length } = facts({ ...hit, value: hit.value ?? '' })
+  const { kind, name: given, length } = facts({ ...hit, value: hit.value ?? '' }), name = readable(given)
   return { kind, ...(name && { name }), ...(length && { length }), ...(hit.line && { line: hit.line }) }
 }
 
-// Where each value was pushed to. The version here may be new, and the one on the remote older with the same
-// key in it: so the file is also read as it is at the tip of each branch there.
-async function placesIn(ctx, { path: file }, versions, hashesIn) {
-  const all = [...versions], known = new Set(all.map(v => v.oid))
-  const tips = await shared(ctx, 'tips on remotes', async () => (await ctx.repo.git(['for-each-ref', '--format=%(refname)', '--sort=-committerdate', `--count=${MAX_TIPS}`, 'refs/remotes'])).split('\n').filter(Boolean))
-  let isAll = tips.length < MAX_TIPS && !file.includes('\n') // one name per line
-  if (tips.length && !file.includes('\n')) {
-    const answer = await ctx.repo.git(['cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize)'], { input: tips.map(tip => `${tip}:${file}\n`).join('') })
-    const older = new Map([...answer.matchAll(/^([0-9a-f]{40,64}) blob (\d+)$/gm)].map(([, oid, size]) => [oid, Number(size)]).filter(([oid]) => !known.has(oid)))
-    for (const [oid, size] of [...older].slice(0, MAX_VERSIONS)) {
-      if (size > MAX_TEXT) { isAll = false; continue }
-      all.push({ oid, hashes: await hashesIn(await ctx.repo.git(['cat-file', 'blob', oid])) })
+// Where each value was pushed to, for all files together: git is started a few times, not once for each.
+async function placeAll(ctx, all) {
+  if (!ctx.repo.remotes.length) return
+  const open = all.filter(({ looked }) => looked.found?.isTracked && looked.found.values.size)
+  if (!open.length) return
+  try { await findPlaces(ctx, open.map(({ looked }) => looked.found)) } catch (e) {
+    if (isMistake(e)) throw e
+    for (const { looked } of open) {
+      looked.found.placesOf = () => ({ on: [], unsure: true })
+      looked.why ??= whyOf(e)
     }
-    if (older.size > MAX_VERSIONS) isAll = false
   }
+}
+
+// The version here may be new, and the one on the remote older with the same key in it: so each file is also read as it is
+// at the tip of each branch there.
+async function findPlaces(ctx, files) {
+  const listed = await shared(ctx, 'tips on remotes', async () => {
+    const refs = await ctx.repo.git(['for-each-ref', '--format=%(objectname)', '--sort=-committerdate', `--count=${MAX_TIPS}`, 'refs/remotes'])
+    return refs.split('\n').filter(Boolean)
+  })
+  const tips = [...new Set(listed)]
+  const asked = files.filter(({ path: file }) => !file.includes('\n')) // one name per line
+  const near = tips.slice(0, Math.max(1, Math.floor(MAX_ASKED / Math.max(1, asked.length))))
+  const older = await olderVersions(ctx, asked, near)
+  const contents = await contentsOf(ctx, new Set([...older.values()].flatMap(({ oids }) => oids)))
   const places = new Map()
-  for (const { oid } of all) places.set(oid, await ctx.onRemotes(oid))
-  return hash => {
-    const own = all.filter(v => v.hashes.has(hash)).map(v => places.get(v.oid))
-    const on = [...new Set(own.flatMap(place => place.on))]
-    return { on, unsure: own.some(place => place.unsure) || (!isAll && !on.length) }
+  for (const file of files) {
+    const all = [...file.versions], { oids = [], isAll = false } = older.get(file) ?? {}
+    let isWhole = isAll && listed.length < MAX_TIPS && near.length === tips.length
+    for (const oid of oids) {
+      if (contents.has(oid)) all.push({ oid, hashes: await file.hashesIn(contents.get(oid)) })
+      else isWhole = false
+    }
+    for (const { oid } of all) if (!places.has(oid)) places.set(oid, await ctx.onRemotes(oid))
+    file.placesOf = hash => {
+      const own = all.filter(v => v.hashes.has(hash)).map(v => places.get(v.oid))
+      const on = [...new Set(own.flatMap(place => place.on))]
+      return { on, unsure: own.some(place => place.unsure) || (!isWhole && !on.length) }
+    }
   }
 }
 
-export const isTestData = file => !file.isUsers && isTestPath(file.path)
-
-export function loudAndQuiet(file, secrets) {
-  const isLoud = ({ hit }) => !isTestData(file) || (hit.certainty === 'certain' && hit.kind !== 'private-key')
-  return [true, false].map(loud => [loud, secrets.filter(secret => isLoud(secret) === loud)]).filter(([, list]) => list.length)
+// Map of file -> {oids, isAll}: its versions at these tips that were not read yet.
+async function olderVersions(ctx, files, tips) {
+  const out = new Map(files.map(file => [file, { oids: [], isAll: true }]))
+  if (!tips.length || !files.length) return out
+  const input = files.flatMap(({ path: file }) => tips.map(tip => `${tip}:${file}\n`)).join('')
+  // One line of answer for each name, in the same order.
+  const answers = (await ctx.repo.git(['cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize)'], { input })).split('\n')
+  for (const [i, file] of files.entries()) {
+    const known = new Set(file.versions.map(v => v.oid)), mine = out.get(file)
+    for (const answer of answers.slice(i * tips.length, (i + 1) * tips.length)) {
+      const [, oid, size] = answer.match(/^([0-9a-f]{40,64}) blob (\d+)$/) ?? []
+      if (!oid || known.has(oid)) continue
+      known.add(oid)
+      if (mine.oids.length === MAX_VERSIONS || Number(size) > MAX_TEXT) mine.isAll = false
+      else mine.oids.push(oid)
+    }
+  }
+  return out
 }
+
+// Map of oid -> text. What is too much for one answer is not in it.
+async function contentsOf(ctx, oids) {
+  const out = new Map()
+  if (!oids.size) return out
+  const sizes = (await ctx.repo.git(['cat-file', '--batch-check=%(objectname) %(objectsize)'], { input: [...oids].map(oid => `${oid}\n`).join('') })).split('\n').map(line => line.split(' '))
+  let left = MAX_ANSWER
+  const wanted = sizes.filter(([, size]) => (left -= Number(size) + 100) > 0).map(([oid]) => oid)
+  const bytes = await ctx.repo.git(['cat-file', '--batch'], { input: wanted.map(oid => `${oid}\n`).join(''), buffer: true })
+  // For each "<oid> blob <size>\n<content>\n".
+  for (let at = 0; at < bytes.length;) {
+    const end = bytes.indexOf(10, at), [oid, type, size] = bytes.toString('latin1', at, end).split(' ')
+    if (type !== 'blob') throw new Error('git gave an unknown answer')
+    out.set(oid, bytes.toString('utf8', end + 1, end + 1 + Number(size)))
+    at = end + Number(size) + 2
+  }
+  return out
+}
+
+export const common = (check, file, secrets) => ({
+  check, group: 'security', family: 'secret', path: file.path, target: file.target, line: secrets.find(({ hit }) => hit.line)?.hit.line,
+  count: secrets.length, values: secrets.map(({ value }) => value),
+})
 
 // ---------------------------------------------------------------- words
 
-export const shownName = name => facts({ kind: '', name, value: '' }).name
+// Cleaning would put a mask in place of a part of it: then it says nothing.
+const readable = name => (cleanText(name) === name ? name : '')
+export const shownName = name => readable(facts({ kind: '', name, value: '' }).name)
 
-const WORDS = { 'named-secret': 'value under a secret name', 'path-segment': 'long random part of an address', 'key-file': 'key store', jwt: 'login token (JWT)' }
+const WORDS = { 'named-secret': 'value under a secret name', 'path-segment': 'long random part of an address', 'key-file': 'key store', 'raw-key': 'long random text', jwt: 'login token (JWT)' }
 const kindWord = kind => WORDS[kind] ?? kind.replaceAll('-', ' ')
 const oneOf = ({ hit, value }) => [`${kindWord(hit.kind)}${value.seen.name ? ` ${value.seen.name}` : ''}`, hit.place, !hit.place && hit.line && `line ${hit.line}`].filter(Boolean).join(', ')
 

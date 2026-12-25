@@ -9,7 +9,9 @@ import { PassThrough } from 'node:stream'
 import { spawnSync } from 'node:child_process'
 import { beside, commitObject, deletedBranch, fakeHome, gitInFront, gone, makeRepo, pidsIn, pushed, script, tempDir } from './fixture.mjs'
 import { fakeCheck, NOTHING, scanIn } from './scan-fixture.mjs'
+import { finding } from '../../scripts/lib/doctor/finding.mjs'
 import { parseRemote } from '../../scripts/lib/doctor/remote.mjs'
+import { insideOf } from '../../scripts/lib/doctor/context.mjs'
 import { runChecks } from '../../scripts/lib/doctor/run.mjs'
 import { secretHash } from '../../scripts/lib/doctor/secrets.mjs'
 
@@ -389,6 +391,22 @@ test('a check that waits for the work of others is told in time that its own tim
   }, { timeoutMs: 800 })])
   assert.deepEqual([facts.codes, notChecked], [['TIMEOUT', 'TIMEOUT', 'TIMEOUT'], []])
   assert.ok(Date.now() - begun < 2000)
+})
+
+test('the limit of the scan holds for saving too: what was not saved is shown and said', async t => {
+  const r = makeRepo(t), { env } = fakeHome(t), at = name => ({ wt: null, name })
+  const found = name => finding({ check: 'late', group: 'security', rule: 'x', path: name, target: at(name), evidence: ['aaaaaaaa'], count: 1, text: 'x', fix: 'package', cls: 'important' })
+  const first = await scanIn(r.dir, env)
+  await runChecks(first.ctx, [fakeCheck('late', async () => ({ done: [{ target: at('a'), findings: [found('a')] }], targets: [at('a')] }))])
+  const { ctx } = await scanIn(r.dir, env, { now: Date.now() + 1000 })
+  const { findings, notChecked } = await runChecks(ctx, [fakeCheck('late', async () => {
+    insideOf(ctx).endAt = Date.now() - 5000 // everything took much longer than it may
+    return { done: [{ target: at('b'), findings: [found('b')] }], targets: [at('b')] }
+  })])
+  assert.deepEqual(notChecked.map(n => [n.check, n.reason, n.kind]), [['late', 'not-saved', 'needs-you']])
+  assert.match(notChecked[0].text, /1 result was not saved/)
+  assert.deepEqual(findings.map(f => [f.path, Boolean(f.stale), Boolean(f.partial)]).sort(), [['a', true, false], ['b', false, true]])
+  assert.deepEqual((await scanIn(r.dir, env)).store.list().map(f => f.path), ['a'])
 })
 
 test('a program that a check left behind ends with the scan', async t => {

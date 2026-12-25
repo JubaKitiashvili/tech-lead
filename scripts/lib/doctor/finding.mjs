@@ -38,7 +38,8 @@
 //   before any judgement, so for a finding from `list` take its own `rev`
 // covers(judged, f) -> boolean: nothing about f is new or worse than in {evidence, values, cls}
 // joinRepeats(findings, order) -> Finding[]: without what another one already says. order: the
-//   check ids; the result does not depend on the order of the findings
+//   check ids; the result does not depend on the order of the findings. ships: true when only
+//   another check has seen that a value ships with the app; finalText says it
 // finalText(f) -> string: the text with its numbers, after joinRepeats and classify
 // rank(findings) -> Finding[]: class, certain before look, security before work, id
 import path from 'node:path'
@@ -227,18 +228,30 @@ function withStrongestFacts(findings) {
     const { certainty, exposure, shipped } = facts.get(v.hash) ?? {}
     facts.set(v.hash, { certainty: higher(CERTAINTIES, v.certainty, certainty), exposure: higher(EXPOSURES, exposed(v), exposure), shipped: v.shipped || Boolean(shipped) })
   }
-  return findings.map(f => (f.values ? { ...f, values: f.values.map(v => ({ ...v, ...facts.get(v.hash) })) } : f))
+  return findings.map(f => {
+    if (!f.values) return f
+    const values = f.values.map(v => ({ ...v, ...facts.get(v.hash) }))
+    // Its own text does not say so: another check has seen it.
+    return { ...f, values, ...(values.some((v, i) => v.shipped && !f.values[i].shipped) && { ships: true }) }
+  })
 }
 
-// Two checks that read the same file. Two findings of one check are two on purpose.
+// Two checks that read the same file: the earlier one says it all when it has every value of the later one. Two findings of one
+// check are two on purpose.
 function withoutLaterChecks(findings, order) {
-  const placeInOrder = new Map(order.map((check, i) => [check, i])), earliest = new Map()
+  const placeInOrder = new Map(order.map((check, i) => [check, i])), byFile = new Map()
   const at = f => placeInOrder.get(f.check) ?? order.length
-  const same = (f, isCurrent) => canonicalJson([f.scope, isCurrent, f.pathId, f.values.map(v => v.hash).sort()])
+  const fileOf = (f, isCurrent) => canonicalJson([f.scope, isCurrent, f.pathId])
   const isCurrent = f => f.target.wt !== null
-  for (const f of findings) if (f.values) earliest.set(same(f, isCurrent(f)), Math.min(at(f), earliest.get(same(f, isCurrent(f))) ?? Infinity))
+  for (const f of findings) {
+    if (!f.values) continue
+    const file = fileOf(f, isCurrent(f))
+    if (!byFile.has(file)) byFile.set(file, [])
+    byFile.get(file).push({ at: at(f), hashes: new Set(f.values.map(v => v.hash)) })
+  }
+  const isSaid = (f, current) => byFile.get(fileOf(f, current))?.some(other => other.at < at(f) && f.values.every(v => other.hashes.has(v.hash)))
   // What is in the files now never goes because of something older.
-  return findings.filter(f => !f.values || !(earliest.get(same(f, true)) < at(f) || (!isCurrent(f) && earliest.get(same(f, false)) < at(f))))
+  return findings.filter(f => !f.values || !(isSaid(f, true) || (!isCurrent(f) && isSaid(f, false))))
 }
 
 // An old version says nothing new about a value that is in the files now, unless it is worse there: a
@@ -271,7 +284,9 @@ function withoutLockfileParts(findings) {
 
 export function finalText(f) {
   const worst = (f.parts ?? []).reduce((a, { severity }) => higher(SEVERITIES, a, severity), NOT_RATED)
-  const text = f.text.replace(/\{(count|worst)\}/g, (_, what) => (what === 'count' ? f.count : worst))
+  let text = f.text.replace(/\{(count|worst)\}/g, (_, what) => (what === 'count' ? f.count : worst))
+  const ships = f.ships ? f.values.filter(v => v.shipped).length : 0
+  if (ships) text = `${text.replace(/\.$/, '')}; ${f.count === 1 ? 'it ships' : ships === f.count ? 'they ship' : `${ships} of them ${ships === 1 ? 'ships' : 'ship'}`} with the app`
   return f.values && f.cls === 'convenient' ? `${text.replace(/\.$/, '')}; ${NO_COPY}` : text
 }
 
