@@ -43,11 +43,12 @@
 //   Repo = {top, common, head, branch, shallow, partial, roots, git(args, opts?),
 //     gitIn(cwd, args, opts?),
 //     worktrees: [{path, id, head, branch, detached, locked, prunable, main}],
-//     remotes: [{name, url, pushUrls, offsite, refs}]}
+//     remotes: [{name, url, pushUrls, offsite, refs, holds}]}
 //   git and gitIn take the options of readGit except env, and end at the deadline in any case. A
 //   branch is named without refs/heads/. A worktree whose folder is gone, or now belongs to
 //   another repository, is prunable. refs is 'refs/remotes/<name>/', or null when a ref below it
-//   does not prove that a commit is at url.
+//   does not prove that a commit is at url. holds is the same folder of refs, or null when one below it
+//   does not even prove that a commit is at some place outside this Mac.
 import { isUtf8 } from 'node:buffer'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -626,5 +627,9 @@ async function readRemote(ask, session, name, settings) {
   const { env, roots, deadline } = session
   const believed = url !== '' && pushUrls.length > 0 && hasPlainRefs(name, settings)
     && await samePlace(url, pushUrls, { env, roots, timeoutMs: Math.min(3000, deadline - Date.now()) })
-  return { name, url, pushUrls, offsite: isOffsite(url), refs: believed ? `refs/remotes/${name}/` : null }
+  // git writes these refs after a fetch and after a push. Many forks have a word such as no_push as the
+  // push address, which leads nowhere, so that no push to it can work.
+  const isNowhere = to => to === '/dev/null' || (!to.includes('/') && !roots.some(root => [to, `${to}.git`].some(name => fs.existsSync(path.join(root, name)))))
+  const isHeld = isOffsite(url) && hasPlainRefs(name, settings) && pushUrls.every(to => isOffsite(to) || isNowhere(to))
+  return { name, url, pushUrls, offsite: isOffsite(url), refs: believed ? `refs/remotes/${name}/` : null, holds: isHeld ? `refs/remotes/${name}/` : null }
 }

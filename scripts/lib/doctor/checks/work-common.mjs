@@ -6,14 +6,16 @@
 //                   important (90 days)
 // QUICK             the fields that all six checks have in common
 // shared(ctx, name, make) -> Promise: make() once per scan, for all checks that ask for name
-// remotesOf(repo) -> {offsite, usable, unusable, args}: the remotes outside this Mac; those of them
-//                   whose tracking refs prove something, and the others; args: `--remotes=<name>` of
-//                   the usable ones
+// remotesOf(repo) -> {offsite, usable, unusable, holding, args}: the remotes outside this Mac; those of them
+//                   whose tracking refs say what is there, and the others; holding: [{name, refs}], those
+//                   where a commit below such a ref is surely not only on this disk, which can be true of an
+//                   unusable one too; args: `--remotes=<name>` of these
 // cannotTell(remotes, what) -> an entry for notChecked
 // byNul(take) -> onStdout: take(token) for each token that ends with NUL. Names are latin1 strings
 //                   here, one character per byte, so that every name is told apart
-// rawLog(onVersion, onCommit?) -> onStdout for `log --raw -z --no-abbrev`: onVersion(path, oid, mode) with
-//                   what the commit made of it, onCommit(line) for the line of the format
+// rawLog(onVersion, onCommit?) -> onStdout for `log --raw -z --no-abbrev`: onVersion(path, oid, mode, was)
+//                   with what the commit made of it, and was: the mode in each parent, 000000 for no
+//                   file; onCommit(line) for the line of the format
 // GONE(oid) -> boolean: the id that stands for "no file"
 // textOf(latin1) -> string. named(name, max?) -> the name as it may stand in a sentence, in quotes
 // some(names, {max, of}?) -> "'a', 'b' and 3 more"; the names are already in quotes. of: how many there are
@@ -22,7 +24,7 @@
 // since(ms) -> 'today', '12 days ago'
 // fileNamed(path, max?) -> like named, for a path: when it is too long, or cleaning takes a part of it
 //                   for a secret (letter cases and digits mixed), the last name in it is still shown
-// placeOf(ctx, path) -> a folder like that, with ~ for the home folder
+// placeOf(ctx, path, max?) -> a folder like that, with ~ for the home folder
 // quoted(text) -> text for a command line, or null when it cannot stand in single quotes as it is
 import { cleanText } from '../secrets.mjs'
 
@@ -51,8 +53,8 @@ export async function shared(ctx, name, make) {
 }
 
 export function remotesOf({ remotes }) {
-  const offsite = remotes.filter(r => r.offsite), usable = offsite.filter(r => r.refs)
-  return { offsite, usable, unusable: offsite.filter(r => !r.refs), args: usable.map(r => `--remotes=${r.name}`) }
+  const offsite = remotes.filter(r => r.offsite), holding = offsite.filter(r => r.refs ?? r.holds).map(r => ({ name: r.name, refs: r.refs ?? r.holds }))
+  return { offsite, usable: offsite.filter(r => r.refs), unusable: offsite.filter(r => !r.refs), holding, args: holding.map(r => `--remotes=${r.name}`) }
 }
 
 export const cannotTell = (remotes, what) => ({
@@ -73,13 +75,13 @@ export function rawLog(onVersion, onCommit = () => {}) {
   let version = null
   return byNul(token => {
     // What follows a record is a path, whatever it looks like.
-    if (version) { const { oid, mode } = version; version = null; onVersion(token, oid, mode); return }
+    if (version) { const { oid, mode, was } = version; version = null; onVersion(token, oid, mode, was); return }
     const line = token.replace(/^\n/, '')
     if (line === '') return
     if (!line.startsWith(':')) { onCommit(line); return }
     // One colon, mode and id per parent, then those of the result.
     const parents = line.match(/^:+/)[0].length, fields = line.slice(parents).split(' ')
-    version = { mode: fields[parents], oid: fields[2 * parents + 1] }
+    version = { mode: fields[parents], oid: fields[2 * parents + 1], was: fields.slice(0, parents) }
   })
 }
 export const GONE = oid => /^0+$/.test(oid)
@@ -101,6 +103,6 @@ export function fileNamed(file, max = MAX_NAME) {
   const text = cleanText(file), last = file.replace(/\/+$/, '').split('/').at(-1)
   return text.length <= max && !text.includes('<secret ') ? `'${text}'` : named(last === file ? file : `…/${last}`, max)
 }
-export const placeOf = ({ home }, folder) => fileNamed(folder.startsWith(`${home}/`) ? `~${folder.slice(home.length)}` : folder, MAX_NAME + 20)
+export const placeOf = ({ home }, folder, max = MAX_NAME + 20) => fileNamed(folder.startsWith(`${home}/`) ? `~${folder.slice(home.length)}` : folder, max)
 
 export const quoted = text => (/['\ufffd\p{Cc}]/u.test(text) ? null : `'${text}'`)

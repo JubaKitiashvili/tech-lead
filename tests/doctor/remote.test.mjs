@@ -44,10 +44,26 @@ test('remotes: insteadOf is applied, a missing fetch rule, a local one, odd name
   r.git('config', 'remote.-dash.url', 'https://example.com/a')
   r.git('config', 'remote.none.fetch', 'x')
   const remotes = Object.fromEntries((await openRepo(r.dir)).remotes.map(({ name, ...rest }) => [name, rest]))
-  assert.deepEqual(remotes.origin, { url: 'https://github.com/o/r', pushUrls: ['https://github.com/o/r'], offsite: true, refs: 'refs/remotes/origin/' })
-  assert.deepEqual(remotes.backup, { url: '../backup.git', pushUrls: ['../backup.git'], offsite: false, refs: null })
-  assert.deepEqual(remotes['-dash'], { url: 'https://example.com/a', pushUrls: ['https://example.com/a'], offsite: true, refs: null })
+  assert.deepEqual(remotes.origin, { url: 'https://github.com/o/r', pushUrls: ['https://github.com/o/r'], offsite: true, refs: 'refs/remotes/origin/', holds: 'refs/remotes/origin/' })
+  assert.deepEqual(remotes.backup, { url: '../backup.git', pushUrls: ['../backup.git'], offsite: false, refs: null, holds: null })
+  assert.deepEqual(remotes['-dash'], { url: 'https://example.com/a', pushUrls: ['https://example.com/a'], offsite: true, refs: null, holds: null })
   assert.deepEqual([remotes.none.offsite, remotes.none.refs], [false, null])
+})
+
+test('remotes: what a tracking ref holds is outside this Mac, unless a push can lead to a folder here', async t => {
+  const r = makeRepo(t, { remote: 'https://github.com/o/r' })
+  const holds = async (...push) => {
+    r.git('config', '--unset-all', 'remote.origin.pushurl'); for (const url of push) r.git('config', '--add', 'remote.origin.pushurl', url)
+    const [origin] = (await openRepo(r.dir)).remotes
+    assert.equal(origin.refs, null)
+    return origin.holds === 'refs/remotes/origin/'
+  }
+  r.git('config', 'remote.origin.pushurl', 'x')
+  for (const push of [['no_push'], ['DISABLED'], ['/dev/null'], ['https://github.com/fork/r'], ['no_push', 'git@github.com:fork/r']]) assert.equal(await holds(...push), true, push.join())
+  for (const push of [['../backup.git'], ['https://github.com/fork/r', '/backup/r.git'], ['file:///backup']]) assert.equal(await holds(...push), false, push.join())
+  for (const name of ['no_push', 'copy.git']) { r.git('init', '-q', '--bare', `${r.dir}/${name}`); assert.equal(await holds(name.replace('.git', '')), false, 'a folder of this name') }
+  r.git('config', '--add', 'remote.origin.fetch', '+refs/pull/*:refs/remotes/origin/pr/*')
+  assert.equal(await holds('https://github.com/fork/r'), false)
 })
 
 test('offsite', () => {

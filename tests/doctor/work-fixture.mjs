@@ -7,10 +7,14 @@
 // cloned(t, files?) -> the repo of makeRepo, whose main was pushed 100 days ago, with remote (its folder) and
 //   away(url = URL): from now on its remote is outside this Mac. clonedPlain(t): one whose path cleaning
 //   leaves as it is, so that a command with it is shown
+// copied(t, repo): a copy of one that cloned made, with a remote of its own
 // save(r, days, files, msg?) commits files `days` ago; branch(r, name, [[days, files]], from?) does so on a new
 //   branch and goes back to main; gitAt(r, days, ...args): git with that date for the commits it makes
+// pushMain(r): what a push of main leaves here, without the push
 // touch(r, file, days): the mtime of a file; worktree(r, name, days, {dir?, args?}) -> dir: a linked
 //   worktree whose HEAD and log were last written then
+// commitIn(r, dir, ...[files]): a commit for each in that worktree, null deletes a file; rest(r, dir): its HEAD and log are
+//   as old again as those of a worktree of 31 days
 // look(t, r, ids, {env?, dir?}) -> what the named checks say: {findings, notChecked, collapsed}; one(...): the
 //   one finding, with nothing left open; none(...): neither
 // losesNothing(r, f, {onRemote?}?): runs the command that f offers. Every commit, folder and file version that
@@ -44,20 +48,22 @@ export const save = (r, days, files, msg = 'work') => {
   for (const [file, text] of Object.entries(files)) r.write(file, text)
   return r.commit(msg, { date: ago(days) })
 }
+// What a push of main leaves here. Nothing asks the remote itself, and a real push takes four times as long.
+export const pushMain = r => r.git('update-ref', 'refs/remotes/origin/main', 'main')
 export const touch = (r, file, days) => fs.lutimesSync(path.join(r.dir, file), new Date(NOW - days * DAY), new Date(NOW - days * DAY))
 
 const START = { 'base.txt': lines(60), 'old.txt': 'old\n' }
 let start
 export function cloned(t, files) {
   // Six calls of git, made once and then copied.
-  if (!files) start ??= made(undefined, START)
-  const r = files ? made(t, files) : makeRepo(t, { copyOf: start }), remote = beside(r, 'remote.git')
-  if (!files) {
-    const config = path.join(r.dir, '.git/config')
-    fs.writeFileSync(config, fs.readFileSync(config, 'utf8').replace(beside(start, 'remote.git'), remote))
-  }
-  return Object.assign(r, { remote, away: (url = URL) => { r.git('remote', 'set-url', 'origin', url); return r } })
+  return files ? withRemote(made(t, files)) : copied(t, start ??= made(undefined, START))
 }
+export function copied(t, from) {
+  const r = makeRepo(t, { copyOf: from }), config = path.join(r.dir, '.git/config')
+  fs.writeFileSync(config, fs.readFileSync(config, 'utf8').replace(beside(from, 'remote.git'), beside(r, 'remote.git')))
+  return withRemote(r)
+}
+const withRemote = r => Object.assign(r, { remote: beside(r, 'remote.git'), away: (url = URL) => { r.git('remote', 'set-url', 'origin', url); return r } })
 function made(t, files) {
   const r = makeRepo(t, { commit: false }), remote = beside(r, 'remote.git')
   save(r, 100, files, 'base')
@@ -128,4 +134,17 @@ function ledTo(r) {
   }
   const there = ask(['cat-file', '--batch-check'], [...ids].join('\n')).filter(line => !line.endsWith(' missing')).map(line => line.split(' ')[0])
   return new Set(ask(['rev-list', '--objects', '--no-object-names', '--stdin'], there.join('\n')))
+}
+
+// Commits in the worktree, whose log is then as old as before.
+export function commitIn(r, dir, ...all) {
+  for (const files of all) {
+    for (const [file, text] of Object.entries(files)) if (text === null) fs.rmSync(path.join(dir, file)); else fs.writeFileSync(path.join(dir, file), text)
+    r.git('-C', dir, 'add', '-A'); gitAt(r, 40, '-C', dir, 'commit', '-q', '--allow-empty', '-m', Object.keys(files).join() || 'nothing')
+  }
+  rest(r, dir)
+}
+export function rest(r, dir) {
+  const record = r.git('-C', dir, 'rev-parse', '--absolute-git-dir')
+  for (const file of ['HEAD', 'logs/HEAD']) fs.utimesSync(path.join(record, file), new Date(NOW - 31 * DAY), new Date(NOW - 31 * DAY))
 }

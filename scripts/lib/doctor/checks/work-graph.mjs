@@ -8,6 +8,8 @@
 //   walk(oid, visit?) -> {commits, oldest, newest, outside: [oid]}: oid and all below it; times in
 //               milliseconds. outside: the commits that are not in the graph and that these build on
 //   below(oids) -> Set of oid: they and all below them
+//   between(from, to) -> Map(oid -> [parent]): to and the commits below it that build on from, each after its
+//               parents. from itself is not in it. from null: all of them
 export function graphOf(text) {
   const at = new Map(), ids = [], times = [], parents = []
   for (const line of text.split('\n')) {
@@ -48,6 +50,18 @@ export function graphOf(text) {
         visit(ids[i])
       })
       return { commits, oldest, newest, outside: [...outside] }
+    },
+    between(from, to) {
+      const start = at.get(from), end = at.get(to), found = new Map(), isOn = new Map(from === null ? [] : [[start, true]]), stack = [end]
+      while (stack.length) {
+        const i = stack.at(-1), open = isOn.has(i) ? [] : inside[i].filter(parent => !isOn.has(parent))
+        if (open.length) { stack.push(...open); continue }
+        stack.pop()
+        if (isOn.has(i)) continue
+        isOn.set(i, from === null || inside[i].some(parent => isOn.get(parent)))
+        if (isOn.get(i)) found.set(ids[i], parents[i])
+      }
+      return found
     },
     below(oids) {
       const found = new Set()

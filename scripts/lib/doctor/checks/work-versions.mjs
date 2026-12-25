@@ -2,16 +2,17 @@
 // Which file versions commits hold, for many commits with a few calls of git. Paths are latin1 strings,
 // one character per byte. A version is {oid, mode}.
 //
-// changesOf(git, revs, take, options?) -> Promise: take({oid, tree, files: [{file, oid, mode}]}) for each
+// changesOf(git, revs, take, options?) -> Promise: take({oid, tree, at, files: [{file, oid, mode, was}]}) for each
 //   commit that revs (arguments for `log`) name, the newest first: what it changed against all its
-//   parents, of a merge only what no parent has. When it throws, take had all that were read before
+//   parents, of a merge only what no parent has. at: milliseconds; was: as in rawLog. When it throws,
+//   take had all that were read before
 // versionsAt(git, wants) -> Promise<[Map(file -> version) | null]>: for each {tree, files} the versions these files have in
 //   this tree (an id, or '<commit>^{tree}'); a file that is not there is left out. null: a part of
 //   the tree is not in this clone or not readable. One call per level of folders, because `ls-tree`
 //   takes one tree at a time, and a path of the project may not stand in an argument
 import { rawLog } from './work-common.mjs'
 
-const RAW = ['--raw', '-z', '-c', '--no-renames', '--no-abbrev', '--ignore-submodules=none', '--format=%H %T']
+const RAW = ['--raw', '-z', '-c', '--no-renames', '--no-abbrev', '--ignore-submodules=none', '--format=%H %T %ct']
 const FOLDER = '40000'
 
 export async function changesOf(git, revs, take, options = {}) {
@@ -19,10 +20,10 @@ export async function changesOf(git, revs, take, options = {}) {
   const finish = () => { if (commit) take(commit); commit = null }
   await git(['log', ...RAW, ...revs, '--'], {
     ...options,
-    onStdout: rawLog((file, oid, mode) => { commit.files.push({ file, oid, mode }) }, line => {
+    onStdout: rawLog((file, oid, mode, was) => { commit.files.push({ file, oid, mode, was }) }, line => {
       finish()
-      const [oid, tree] = line.split(' ')
-      commit = { oid, tree, files: [] }
+      const [oid, tree, seconds] = line.split(' ')
+      commit = { oid, tree, at: Number(seconds) * 1000, files: [] }
     }),
   })
   finish()

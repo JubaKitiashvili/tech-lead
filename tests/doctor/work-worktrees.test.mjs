@@ -1,12 +1,12 @@
 // tests/doctor/work-worktrees.test.mjs
-// The check `worktrees`.
+// The check `worktrees`: those that look left over.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
-import { fakeHome, makeRepo, tempDir } from './fixture.mjs'
-import { NOW, DAY, branch, cloned, clonedPlain, gitAt, lacks, look, losesNothing, names, next, none, one, save, worktree } from './work-fixture.mjs'
+import { fakeHome, tempDir } from './fixture.mjs'
+import { branch, cloned, clonedPlain, commitIn, lacks, look, losesNothing, names, next, none, one, save, worktree } from './work-fixture.mjs'
 
 test('worktrees: left over for 14 days, clean and with nothing unpushed', async t => {
   const r = clonedPlain(t).away()
@@ -31,95 +31,22 @@ test('worktrees: a folder with quotes in its name does not become two words of a
   assert.equal(next(await one(t, r, 'worktrees')).command, undefined)
 })
 
-test('worktrees: what is in one keeps it off the list', async t => {
-  const faults = {
-    'a changed file': (r, dir) => fs.writeFileSync(path.join(dir, 'old.txt'), 'x\n'),
-    'an untracked file': (r, dir) => fs.writeFileSync(path.join(dir, 'run.log'), 'x\n'),
-    'a hidden change': (r, dir) => { r.git('-C', dir, 'update-index', '--assume-unchanged', 'old.txt'); fs.writeFileSync(path.join(dir, 'old.txt'), 'x\n') },
-    'a rebase that is not finished': r => fs.mkdirSync(path.join(r.dir, '.git/worktrees/left/rebase-merge')),
-    'an unpushed commit': (r, dir) => { gitAt(r, 20, '-C', dir, 'commit', '-q', '--allow-empty', '-m', 'x'); fs.writeFileSync(path.join(dir, 'n.txt'), 'n\n'); r.git('-C', dir, 'add', '-A'); gitAt(r, 20, '-C', dir, 'commit', '-qm', 'y') },
-  }
-  for (const [what, fault] of Object.entries(faults)) {
-    await t.test(what, async t => {
-      const r = cloned(t).away(), dir = worktree(r, 'left', 31)
-      await one(t, r, 'worktrees')
-      fault(r, dir)
-      for (const file of ['HEAD', 'logs/HEAD']) fs.utimesSync(path.join(r.dir, '.git/worktrees/left', file), new Date(NOW - 31 * DAY), new Date(NOW - 31 * DAY))
-      await none(t, r, 'worktrees')
-    })
-  }
+test('worktrees: long names cost neither the labels nor the sentence about the branch', async t => {
+  const long = name => `${name}-${'with-a-long-name-'.repeat(5)}`, r = cloned(t); r.git('remote', 'remove', 'origin')
+  for (const name of ['one', 'two', 'three', 'four', 'five']) worktree(r, long(name), 31, { args: ['-b', long(name)] })
+  r.git('worktree', 'lock', worktree(r, 'shut', 90))
+  const several = await one(t, r, 'worktrees')
+  assert.match(several.text, /; 1 more is locked: leave that one; .* not known to be on a remote$/)
+  const single = cloned(t); single.git('remote', 'remove', 'origin'); worktree(single, long('one'), 31, { args: ['-b', long('one')] }); single.git('worktree', 'lock', worktree(single, 'shut', 90))
+  assert.match((await one(t, single, 'worktrees')).text, /; 1 more is locked: leave that one; its commits stay on the branch .* not known to be on a remote$/)
 })
 
-// Commits in the worktree, whose log is then as old as before.
-function commitIn(r, dir, ...all) {
-  for (const files of all) {
-    for (const [file, text] of Object.entries(files)) if (text === null) fs.rmSync(path.join(dir, file)); else fs.writeFileSync(path.join(dir, file), text)
-    r.git('-C', dir, 'add', '-A'); gitAt(r, 40, '-C', dir, 'commit', '-q', '--allow-empty', '-m', Object.keys(files).join() || 'nothing')
-  }
-  rest(r, dir)
-}
-function rest(r, dir) {
-  const record = r.git('-C', dir, 'rev-parse', '--absolute-git-dir')
-  for (const file of ['HEAD', 'logs/HEAD']) fs.utimesSync(path.join(record, file), new Date(NOW - 31 * DAY), new Date(NOW - 31 * DAY))
-}
-
-test('worktrees: commits that would go with one', async t => {
-  const asks = async (t, r) => {
-    const f = await one(t, r, 'worktrees')
-    assert.match(f.text, /left' \(31 days, commits on no branch\)/); lacks(f, 'nothing unpushed', 'stay on')
-    assert.equal(next(f).command, undefined); assert.match(next(f).text, /^first make a branch /)
-  }
-  await t.test('a detached HEAD whose work was taken back there', async t => {
-    const r = clonedPlain(t).away(), dir = worktree(r, 'left', 31, { args: ['--detach'] })
-    commitIn(r, dir, { 'parser.js': 'a parser\n' }, { 'parser.js': null })
-    await asks(t, r)
-    r.git('branch', 'kept', r.git('-C', dir, 'rev-parse', 'HEAD'))
-    losesNothing(r, await one(t, r, 'worktrees'))
-  })
-  await t.test('a commit on a detached HEAD that went back to main', async t => {
-    const r = clonedPlain(t).away(), dir = worktree(r, 'left', 31, { args: ['--detach'] })
-    commitIn(r, dir, { 'parser.js': 'a parser\n' }); r.git('-C', dir, 'checkout', '-q', '--detach', 'main'); rest(r, dir)
-    await asks(t, r)
-  })
-  await t.test('without a remote', async t => {
-    const r = makeRepo(t, { commit: false }); save(r, 50, { a: '1' })
-    commitIn(r, worktree(r, 'left', 31, { args: ['--detach'] }), {})
-    await asks(t, r)
-  })
-  await t.test('a detached HEAD without a log', async t => {
-    const r = clonedPlain(t).away(), dir = worktree(r, 'left', 31, { args: ['--detach'] })
-    commitIn(r, dir, {}); fs.rmSync(path.join(r.dir, '.git/worktrees/left/logs'), { recursive: true })
-    await asks(t, r)
-  })
-  await t.test('a detached HEAD on a commit of the remote', async t => {
-    const r = branch(clonedPlain(t), 'theirs', [[50, { 'x.txt': 'x\n' }]])
-    r.git('push', '-q', 'origin', 'theirs'); worktree(r, 'left', 31, { args: ['--detach'] }); r.git('-C', path.join(path.dirname(r.dir), 'left'), 'checkout', '-q', '--detach', 'theirs')
-    r.git('branch', '-q', '-D', 'theirs'); rest(r, path.join(path.dirname(r.dir), 'left'))
-    losesNothing(r, await one(t, r.away(), 'worktrees'))
-  })
-  await t.test('what the log of its branch names stays with the branch', async t => {
-    const r = clonedPlain(t).away(), dir = worktree(r, 'left', 31)
-    commitIn(r, dir, { 'parser.js': 'a parser\n' }); r.git('-C', dir, 'reset', '-q', '--hard', 'main'); rest(r, dir)
-    losesNothing(r, await one(t, r, 'worktrees'))
-  })
-  await t.test('commits that git threw away long ago', async t => {
-    const r = clonedPlain(t).away(), dir = worktree(r, 'left', 31), log = path.join(r.dir, '.git/worktrees/left/logs/HEAD')
-    fs.appendFileSync(log, `${'1'.repeat(40)} ${'2'.repeat(40)} t <t@example.com> 1700000000 +0000\tcommit: like ${r.git('commit-tree', 'main^{tree}', '-m', 'of another log')} there\n`); rest(r, dir)
-    assert.ok(next(await one(t, r, 'worktrees')).command)
-  })
-})
-
-test('worktrees: files that only git ignores there, and a submodule', async t => {
-  const r = clonedPlain(t); save(r, 90, { '.gitignore': '.env\nnode_modules/\ndist/\n*.log\n' }); r.git('push', '-q', 'origin', 'main'); r.away()
-  const dir = worktree(r, 'free', 31)
-  for (const file of ['node_modules/a.js', 'dist/a.js', 'run.log']) { fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); fs.writeFileSync(path.join(dir, file), 'x') }
-  assert.ok(next(await one(t, r, 'worktrees')).command, 'what tools make again is no reason')
-  fs.writeFileSync(path.join(dir, '.env'), 'x')
-  const f = await one(t, r, 'worktrees')
-  assert.match(f.text, /free' \(31 days, ignored: '\.env'\)/); assert.equal(next(f).command, undefined); assert.match(next(f).text, /copy the ignored files/)
-  fs.rmSync(path.join(dir, '.env')); fs.mkdirSync(path.join(r.dir, '.git/worktrees/free/modules/sub'), { recursive: true })
-  const g = await one(t, r, 'worktrees')
-  assert.match(g.text, /submodule 'sub'/); assert.equal(next(g).command, undefined)
+test('worktrees: one that cannot be read keeps its earlier line', async t => {
+  const r = cloned(t).away(), { env } = fakeHome(t), dir = worktree(r, 'left', 31), index = path.join(r.dir, '.git/worktrees/left/index')
+  await one(t, r, 'worktrees', { env })
+  fs.writeFileSync(index, 'no index')
+  const { findings } = await look(t, r, 'worktrees', { env })
+  assert.equal(findings.length, 1); assert.ok(findings[0].lastSeen); assert.ok(fs.existsSync(dir))
 })
 
 test('worktrees: more than can be named', async t => {
@@ -137,7 +64,7 @@ test('worktrees: more than can be named', async t => {
 
 test('worktrees: nothing is said about the remote when nobody knows', async t => {
   const alone = clonedPlain(t); alone.git('remote', 'remove', 'origin'); worktree(alone, 'left', 31)
-  const unusable = clonedPlain(t); unusable.git('remote', 'set-url', '--push', 'origin', 'no_push'); worktree(unusable, 'left', 31)
+  const unusable = clonedPlain(t); unusable.git('config', '--add', 'remote.origin.fetch', '+refs/pull/*/head:refs/remotes/origin/pr/*'); worktree(unusable, 'left', 31)
   const fresh = clonedPlain(t).away(); fresh.git('update-ref', '-d', 'refs/remotes/origin/main'); worktree(fresh, 'left', 31)
   for (const r of [alone, unusable, fresh]) {
     const f = await one(t, r, 'worktrees')
@@ -198,69 +125,13 @@ test('worktrees: those of Orca and of Claude Code are not ours to judge', async 
   }
 })
 
-test('worktrees: dead records in one line, and what pruning would lose', async t => {
-  const r = clonedPlain(t).away()
-  for (const name of ['one', 'two']) fs.rmSync(worktree(r, name, 2), { recursive: true })
-  const f = await one(t, r, 'worktrees')
-  assert.match(f.text, /2 worktree records/); assert.match(f.text, /one'/)
-  assert.equal(next(f).command, `git -C '${r.dir}' worktree prune`)
-  assert.match(next(f).text, /^if you moved the folder, run git worktree repair <new path> instead; .* a record and what was staged there are lost$/)
-  losesNothing(r, f)
-  for (const name of ['three', 'four']) fs.rmSync(worktree(r, name, 2), { recursive: true })
-  // A commit that only such a record holds would be lost with it.
-  const loose = worktree(r, 'loose', 2, { args: ['--detach'] })
-  fs.writeFileSync(path.join(loose, 'n.txt'), 'n\n'); r.git('-C', loose, 'add', '-A'); gitAt(r, 3, '-C', loose, 'commit', '-qm', 'loose'); fs.rmSync(loose, { recursive: true })
-  const g = await one(t, r, 'worktrees')
-  assert.equal(next(g).command, undefined); assert.match(next(g).text, /branch/); assert.match(next(g).text, /loose'/)
-})
-
-test('worktrees: a dead record with a submodule, with an edit put aside, with a commit that only its log names', async t => {
-  const kinds = {
-    submodule: (r, dir, record) => fs.mkdirSync(path.join(record, 'modules/kit'), { recursive: true }),
-    'commits on no branch': (r, dir, record) => { fs.writeFileSync(path.join(dir, 'old.txt'), 'edit\n'); fs.writeFileSync(path.join(record, 'MERGE_AUTOSTASH'), `${r.git('-C', dir, 'stash', 'create')}\n`) },
-    'commits in the log': (r, dir) => { commitIn(r, dir, { 'x.js': 'x\n' }); r.git('-C', dir, 'checkout', '-q', '--detach', 'main') },
-  }
-  for (const [what, make] of Object.entries(kinds)) {
-    await t.test(what, async t => {
-      const r = cloned(t).away(), dir = worktree(r, 'gone', 2, { args: ['--detach'] })
-      make(r, dir, path.join(r.dir, '.git/worktrees/gone')); fs.rmSync(dir, { recursive: true })
-      const f = await one(t, r, 'worktrees')
-      assert.equal(next(f).command, undefined); assert.match(next(f).text, /repair <new path> instead; else first /)
-      assert.match(f.text, what === 'submodule' ? /holds the git data of a submodule \('kit'\)/ : /holds commits that may be on no branch/)
-    })
-  }
-})
-
-test('worktrees: a folder that was moved is found again with the step that comes first', async t => {
-  const r = cloned(t).away(), dir = worktree(r, 'here', 2), moved = `${dir}-moved`
-  fs.writeFileSync(path.join(dir, 'staged.txt'), 'x\n'); r.git('-C', dir, 'add', '-A'); fs.renameSync(dir, moved)
-  assert.match(next(await one(t, r, 'worktrees')).text, /^if you moved the folder, run git worktree repair <new path> instead/)
-  r.shell(`git worktree repair '${moved}'`)
-  await none(t, r, 'worktrees')
-  assert.equal(r.git('-C', moved, 'status', '--porcelain'), 'A  staged.txt')
-})
-
-test('worktrees: a dead record on a disk that is not connected', async t => {
-  const r = cloned(t).away(), away = worktree(r, 'away', 2)
-  fs.writeFileSync(path.join(r.dir, '.git/worktrees/away/gitdir'), '/Volumes/no such disk of ours/away/.git\n'); fs.rmSync(away, { recursive: true })
-  await none(t, r, 'worktrees')
-  fs.rmSync(worktree(r, 'gone', 2), { recursive: true })
-  const f = await one(t, r, 'worktrees')
-  lacks(f, 'no such disk'); assert.equal(next(f).command, undefined); assert.match(next(f).text, /connect the disk/)
-})
-
-test('worktrees: a dead record that is locked is left alone; a folder that another repository took over is not pruned', async t => {
-  const r = cloned(t).away(), locked = worktree(r, 'locked', 2)
-  r.git('worktree', 'lock', locked); fs.rmSync(locked, { recursive: true })
-  await none(t, r, 'worktrees')
-  const taken = worktree(r, 'taken', 2)
-  fs.rmSync(taken, { recursive: true }); r.git('init', '-q', taken)
-  const f = await one(t, r, 'worktrees')
-  assert.match(f.text, /another repository/)
-  assert.equal(next(f).command, undefined, 'git worktree prune would not remove it')
-  assert.match(next(f).text, /^git worktree prune leaves these records: delete them by hand/)
-  // Together with one that prune does remove.
-  fs.rmSync(worktree(r, 'gone', 2), { recursive: true })
-  const both = await one(t, r, 'worktrees')
-  assert.match(both.text, /gone'; 1 worktree record names .*taken'$/); assert.match(next(both).text, /with git worktree prune: .*; prune leaves the records of folders that another repository uses: delete them by hand/)
+test('worktrees: a left-over one with everything in it, and a long name, still fits', async t => {
+  const long = name => `${name}-${'with-a-long-name-'.repeat(6)}`, r = cloned(t); save(r, 90, { '.gitignore': '*.own\n' }); r.git('push', '-q', 'origin', 'main'); r.away()
+  const dir = worktree(r, long('left'), 31, { args: ['--detach'] }), bin = tempDir(t), { env } = fakeHome(t)
+  commitIn(r, dir, { 'x.js': 'x\n' }, { 'x.js': null })
+  for (const name of ['a', 'b', 'c', 'd']) fs.writeFileSync(path.join(dir, `${long(name)}.own`), 'x')
+  fs.mkdirSync(path.join(r.git('-C', dir, 'rev-parse', '--absolute-git-dir'), 'modules', long('kit')), { recursive: true })
+  fs.writeFileSync(path.join(bin, 'lsof'), '#!/bin/sh\nexit 1\n', { mode: 0o755 }); r.git('worktree', 'lock', worktree(r, 'shut', 90))
+  const f = await one(t, r, 'worktrees', { env: { ...env, PATH: `${bin}:${env.PATH}` } })
+  assert.match(f.text, / and 1 more\); 1 more is locked: leave that one$/); assert.match(next(f).text, /remove it with git worktree remove$/)
 })

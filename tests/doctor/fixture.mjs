@@ -108,7 +108,9 @@ export function makeRepo(t, { files = {}, commit = true, remote, copyOf } = {}) 
     commit(msg, { date } = {}) {
       run(['add', '-A'])
       run(['commit', '-q', '--allow-empty', '-m', msg], date && { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date })
-      return run(['rev-parse', 'HEAD'])
+      // The files say it too, and thousands of calls of git less are seconds less.
+      const [, ref] = /^ref: (.+)\n$/.exec(fs.readFileSync(path.join(dir, '.git/HEAD'), 'utf8')) ?? []
+      try { return fs.readFileSync(path.join(dir, '.git', ref), 'utf8').trim() } catch { return run(['rev-parse', 'HEAD']) }
     },
   }
   if (copyOf) return repo

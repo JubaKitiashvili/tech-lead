@@ -5,7 +5,7 @@
 // WORK: Check[], in the order of the report.
 import { finding } from '../finding.mjs'
 import { listInside, statInside } from '../read.mjs'
-import { cannotTell, count, named, placeOf, QUICK, quoted, RECENT, remotesOf, since, some, textOf } from './work-common.mjs'
+import { cannotTell, count, fileNamed, named, placeOf, QUICK, quoted, RECENT, remotesOf, since, some, textOf } from './work-common.mjs'
 import { uncommitted } from './work-files.mjs'
 import { unfinishedPlan } from './work-plans.mjs'
 import { stashes } from './work-stashes.mjs'
@@ -81,12 +81,15 @@ function notCompared(ctx, tips, { isLate }) {
   return `${subjectOf(tips)} ${names.length === 1 ? 'was' : 'were'} not compared with the remote ${isLate ? 'in time' : '(too many, or not readable)'}, so nobody knows if the work is only on this disk: ${some(names)}`
 }
 
+// A branch below a merged one looks merged, so its line says what is not.
+const onlyThere = ({ dropped = [] }) => (dropped.length ? `, only there: ${some(dropped.map(file => fileNamed(textOf(file), 30)), { max: 1 })}` : '')
+
 function findingOf(ctx, tips) {
   const { repo } = ctx, { usable } = remotesOf(repo)
   // Only a few are named: first those that count most, then the oldest.
   const isImportant = tip => ctx.now - tip.newest < RECENT && !tip.isGone && tip.missing > MOSTLY_THERE
   const ranked = [...tips].sort((a, b) => Number(isImportant(b)) - Number(isImportant(a)) || a.oldest - b.oldest || (a.oid < b.oid ? -1 : 1))
-  const branches = ranked.flatMap(tip => tip.branches), names = ranked.flatMap(tip => namesOf(ctx, tip).map(name => `${name} (${count(tip.commits, 'commit')}${tip.isGone ? ', deleted on the remote' : ''})`))
+  const branches = ranked.flatMap(tip => tip.branches), names = ranked.flatMap(tip => namesOf(ctx, tip).map(name => `${name} (${count(tip.commits, 'commit')}${tip.isGone ? ', deleted on the remote' : ''}${onlyThere(tip)})`))
   const oldest = Math.min(...tips.map(tip => tip.oldest))
   return finding({
     check: 'unpushed', group: 'work', rule: 'unpushed', target: TARGET, count: names.length, cls: tips.some(isImportant) ? 'important' : 'convenient', fix: 'keep-work',
