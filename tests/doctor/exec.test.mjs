@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { childEnv, cleanPath, isInside, tool, withTempFolder } from '../../scripts/lib/doctor/exec.mjs'
+import { childEnv, cleanPath, isInside, stopTools, tool, withTempFolder } from '../../scripts/lib/doctor/exec.mjs'
 import { listInside, readInside, statInside } from '../../scripts/lib/doctor/read.mjs'
 import { findRoots, openRepo } from '../../scripts/lib/doctor/git-read.mjs'
 import { fakeHome, makeRepo, script, tempDir } from './fixture.mjs'
@@ -288,4 +288,22 @@ test('readInside, statInside and listInside give what is there', t => {
 
   assert.deepEqual(listInside(root).names, ['big', 'dir', 'inner', 'link', 'linked', 'locked', 'pipe', 'zero'])
   for (const [rel, why] of [['linked', 'link'], ['linked/x', 'link'], ['big', 'special'], ['none', 'missing'], ['..', 'outside']]) assert.equal(listInside(root, rel).why, why, rel)
+})
+
+test('stopTools ends every program that still runs, with its children, and no later one', async t => {
+  const dir = tempDir(t), pids = path.join(dir, 'pids')
+  const bin = path.dirname(script(path.join(dir, 'bin/waits'), `sleep 60 & echo "$$ $!" >> '${pids}'; wait`))
+  const env = { PATH: `${bin}:/usr/bin:/bin` }, start = () => tool('waits', [], { env, roots: [], timeoutMs: 20000 })
+  const fed = tool('waits', [], { env, roots: [], timeoutMs: 20000, input: (async function* () { await new Promise(() => {}) })() })
+  const running = [start(), fed]
+  const lines = () => (fs.existsSync(pids) ? fs.readFileSync(pids, 'utf8').split('\n').filter(Boolean) : [])
+  while (lines().length < 2) await wait(10)
+  const begun = Date.now()
+  stopTools()
+  for (const r of await Promise.all(running)) assert.deepEqual([r.code, r.signal], [null, 'SIGKILL'])
+  assert.ok(Date.now() - begun < 5000)
+  await wait(50)
+  for (const pid of lines().join(' ').split(' ')) assert.equal(alive(Number(pid)), false)
+  stopTools()
+  assert.equal((await tool('true', [], { env, roots: [], timeoutMs: 20000 })).code, 0)
 })

@@ -1,0 +1,29 @@
+// tests/doctor/scan-fixture.mjs
+// To try a check, or the whole command line, on a repository of fixture.mjs.
+//
+// fakeCheck(id, run, more?) -> Check: a quick security check that always applies.
+// NOTHING: the CheckResult of a check that looked at nothing.
+// scanIn(dir, env, options?) -> Promise<{repo, store, ctx}>: openScan (context.mjs) with 20 s.
+// doctor(env, args, {node = [], ...options of spawnSync}?) -> {status, signal, stdout, stderr,
+//   json}: the command line in a process of its own, never longer than 30 s. json is null when
+//   stdout is not exactly one JSON line. node: arguments for node in front of the script.
+import path from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { ROOT } from '../helpers.mjs'
+import { openScan } from '../../scripts/lib/doctor/context.mjs'
+
+export const DOCTOR = path.join(ROOT, 'scripts/doctor.mjs')
+export const NOTHING = Object.freeze({ done: [], targets: [] })
+
+export const fakeCheck = (id, run, more = {}) => ({
+  id, group: 'security', when: 'quick', runsProjectCode: false, needsNetwork: false, needsDatabase: false, timeoutMs: 10000, applies: () => true, run, ...more,
+})
+
+export const scanIn = (dir, env, options = {}) => openScan(dir, { env, limitMs: 20000, ...options })
+
+export function doctor(env, args, { node = [], ...options } = {}) {
+  const r = spawnSync(process.execPath, [...node, DOCTOR, ...args], { encoding: 'utf8', env, cwd: '/', timeout: 30000, killSignal: 'SIGKILL', ...options })
+  let json = null
+  if (/^[^\n]*\n$/.test(r.stdout)) try { json = JSON.parse(r.stdout) } catch { /* the test shows stdout */ }
+  return { status: r.status, signal: r.signal, stdout: r.stdout, stderr: r.stderr, json }
+}

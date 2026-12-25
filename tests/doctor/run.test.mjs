@@ -1,0 +1,276 @@
+// tests/doctor/run.test.mjs
+// What a check gets: ctx. The runner itself and the command line are in cli.test.mjs.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { beside, commitObject, fakeHome, gitInFront, makeRepo, pushed, script, tempDir } from './fixture.mjs'
+import { fakeCheck, NOTHING, scanIn } from './scan-fixture.mjs'
+import { runChecks } from '../../scripts/lib/doctor/run.mjs'
+import { secretHash } from '../../scripts/lib/doctor/secrets.mjs'
+
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
+// Runs fn(ctx) as a check would, with the time and the limits of one; its answer, or its error.
+async function inCheck(scan, fn, more) {
+  let got
+  const r = await runChecks(scan.ctx, [fakeCheck('probe', async ctx => {
+    try { got = { value: await fn(ctx) } } catch (error) { got = { error } }
+    return NOTHING
+  }, more)])
+  return { ...got, notChecked: r.notChecked }
+}
+
+test('ctx has the agreed fields and nothing else', async t => {
+  const { env, home } = fakeHome(t), r = makeRepo(t)
+  const scan = await scanIn(r.dir, { ...env, SECRET_OF_THE_OWNER: 'x' }, { now: Date.parse('2026-12-24T10:00:00Z') })
+  const { value: ctx } = await inCheck(scan, ctx => ctx)
+  const FIELDS = ['allowed', 'configDir', 'env', 'facts', 'fetch', 'files', 'hash', 'home', 'left', 'now', 'onRemotes', 'repo', 'texts', 'tool']
+  assert.deepEqual([Object.keys(ctx).sort(), Object.keys(scan.ctx).sort()], [FIELDS, FIELDS])
+  assert.deepEqual([ctx.home, ctx.configDir, ctx.now], [home, path.join(home, '.claude'), Date.parse('2026-12-24T10:00:00Z')])
+  assert.equal(ctx.hash('a value'), secretHash(scan.store.key, 'a value'))
+  assert.equal(ctx.allowed('npm-names'), false)
+  scan.store.allow('npm-names')
+  assert.equal(ctx.allowed('npm-names'), true)
+  assert.equal(ctx.repo.top, r.dir)
+  const other = await scanIn(r.dir, { ...env, CLAUDE_CONFIG_DIR: '/else/where' })
+  assert.equal(other.ctx.configDir, '/else/where')
+})
+
+test('a tool sees the cleaned environment, runs nothing of the project and never git', async t => {
+  const { env } = fakeHome(t), r = makeRepo(t), out = tempDir(t)
+  script(path.join(r.dir, 'bin/made-up'), 'echo planted')
+  script(path.join(out, 'made-up'), 'echo "own [$SECRET_OF_THE_OWNER]"')
+  const scan = await scanIn(r.dir, { ...env, PATH: `${r.dir}/bin:${out}:${env.PATH}`, SECRET_OF_THE_OWNER: 'x' })
+  const { value } = await inCheck(scan, ctx => ctx.tool('made-up', []))
+  assert.equal(value.stdout, 'own []\n')
+  // Roots that a check names are added to those of the scan.
+  const more = await inCheck(scan, ctx => ctx.tool('made-up', [], { roots: [], env: { PATH: `${r.dir}/bin:${out}:${env.PATH}` } }))
+  assert.equal(more.value.stdout, 'own []\n')
+  assert.equal((await inCheck(scan, ctx => ctx.tool('made-up', [], { roots: [out] }))).value.missing, true)
+  const { error } = await inCheck(scan, ctx => ctx.tool('git', ['status']))
+  assert.ok(error instanceof TypeError)
+})
+
+test('files: tracked with oid and mode, untracked, not ignored; read once for all checks', async t => {
+  const r = makeRepo(t, { files: { '.gitignore': '*.log\n', 'a b/ü\n.txt': 'x\n', 'run.sh': 'y\n' } }), dir = tempDir(t)
+  fs.symlinkSync('run.sh', path.join(r.dir, 'link'))
+  r.commit('second')
+  r.write('new.txt', 'n'); r.write('x.log', 'l'); r.write('nested/n.txt', 'n')
+  assert.equal(spawnSync('git', ['init', '-q', path.join(r.dir, 'nested')], { env: { PATH: process.env.PATH, HOME: '/var/empty' } }).status, 0)
+  const env = gitInFront(t, `case "$*" in *ls-files*) echo x >> '${dir}/calls';; esac`)
+  const { ctx } = await scanIn(path.join(r.dir, 'a b'), env)
+  const [{ tracked, untracked }, again] = await Promise.all([ctx.files(), ctx.files()])
+  assert.deepEqual(tracked.map(f => [f.path, f.mode]), [['.gitignore', '100644'], ['a b/ü\n.txt', '100644'], ['link', '120000'], ['run.sh', '100644']])
+  assert.equal(tracked.find(f => f.path === 'run.sh').oid, commitObject(r, 'run.sh'))
+  assert.deepEqual(untracked, ['new.txt'])
+  assert.deepEqual([again.tracked, again.untracked], [tracked, untracked])
+  // One check cannot change what the next one sees.
+  for (const change of [() => tracked.reverse(), () => untracked.push('x'), () => { tracked[0].path = 'x' }]) assert.throws(change, TypeError)
+  assert.equal(fs.readFileSync(path.join(dir, 'calls'), 'utf8'), 'x\nx\n')
+})
+
+test('files: a file in conflict is one entry, and texts gives every staged version', async t => {
+  const r = makeRepo(t, { files: { 'a.txt': 'base\n' } }), { env } = fakeHome(t)
+  r.git('checkout', '-q', '-b', 'other'); r.write('a.txt', 'theirs\n'); r.commit('t')
+  r.git('checkout', '-q', 'main'); r.write('a.txt', 'ours\n'); r.commit('o')
+  assert.throws(() => r.git('merge', 'other'))
+  const { ctx } = await scanIn(r.dir, env)
+  assert.deepEqual((await ctx.files()).tracked, [{ path: 'a.txt', oid: commitObject(r, 'a.txt'), mode: '100644' }])
+  const { texts } = await ctx.texts('a.txt')
+  assert.deepEqual(texts.filter(x => x.where === 'staged').map(x => x.text).sort(), ['base\n', 'ours\n', 'theirs\n'])
+})
+
+test('a file name that is not valid text is counted as not checked, once and by number', async t => {
+  const r = makeRepo(t, { files: { 'a.txt': 'x' } }), { env } = fakeHome(t)
+  const name = Buffer.concat([Buffer.from(`100644 ${commitObject(r, 'a.txt')}\t`), Buffer.from([0x62, 0xff, 0x0a])])
+  assert.equal(spawnSync('git', ['-C', r.dir, 'update-index', '--index-info'], { input: name, env: { PATH: process.env.PATH, HOME: '/var/empty' } }).status, 0)
+  const scan = await scanIn(r.dir, env), names = async ctx => { const { tracked } = await ctx.files(); return { ...NOTHING, facts: { names: tracked.map(f => f.path) } } }
+  const { notChecked, facts } = await runChecks(scan.ctx, [fakeCheck('one', names), fakeCheck('two', names)])
+  assert.deepEqual(facts.names, ['a.txt'])
+  assert.deepEqual(notChecked.map(x => [x.kind, x.reason]), [['needs-you', 'file-names']])
+  assert.match(notChecked[0].text, /^1 file/)
+})
+
+// ---------------------------------------------------------------- texts
+
+test('texts: a staged key behind a blanked working copy', async t => {
+  const r = makeRepo(t, { files: { 'same.env': 'A=1\n', '.env': 'A=\n' } }), { env } = fakeHome(t)
+  r.write('.env', 'KEY=staged\n'); r.git('add', '.env')
+  r.write('.env', 'KEY=\n'); r.write('new.env', 'N=1\n')
+  const { ctx } = await scanIn(r.dir, env)
+  assert.deepEqual(await ctx.texts('.env'), { texts: [{ where: 'file', text: 'KEY=\n' }, { where: 'staged', oid: r.git('rev-parse', ':.env'), text: 'KEY=staged\n' }] })
+  assert.deepEqual(await ctx.texts('same.env'), { texts: [{ where: 'file', text: 'A=1\n' }] })
+  assert.deepEqual(await ctx.texts('new.env'), { texts: [{ where: 'file', text: 'N=1\n' }] })
+  assert.deepEqual(await ctx.texts('none'), { texts: [], refused: 'missing' })
+  assert.deepEqual(await ctx.texts('../x'), { texts: [], refused: 'outside' })
+})
+
+test('texts: a link, a removed file, a binary one, one that is too big, a submodule', async t => {
+  const r = makeRepo(t, { files: { 'link.env': 'K=1\n', 'gone.env': 'G=1\n', 'bin.env': 'B=1\n', 'big.env': 'x'.repeat(1024 * 1024 + 1), 'was-bin': 'a\0b' } }), { env } = fakeHome(t)
+  fs.symlinkSync('/etc/hosts', path.join(r.dir, 'always-link'))
+  r.commit('link')
+  r.git('update-index', '--add', '--cacheinfo', `160000,${r.git('rev-parse', 'HEAD')},sub`)
+  fs.rmSync(path.join(r.dir, 'link.env')); fs.symlinkSync('/etc/hosts', path.join(r.dir, 'link.env'))
+  fs.rmSync(path.join(r.dir, 'gone.env'))
+  r.write('bin.env', 'a\0b'); r.write('big.env', 'small'); r.write('was-bin', 'text')
+  const { ctx } = await scanIn(r.dir, env)
+  const short = async file => { const { texts, refused } = await ctx.texts(file); return [texts.map(x => [x.where, x.text]), refused] }
+  assert.deepEqual(await short('link.env'), [[['staged', 'K=1\n']], 'link'])
+  assert.deepEqual(await short('gone.env'), [[['staged', 'G=1\n']], 'missing'])
+  assert.deepEqual(await short('bin.env'), [[['staged', 'B=1\n']], 'binary'])
+  // What was not read is said, also when it is the staged version.
+  assert.deepEqual(await short('big.env'), [[['file', 'small']], 'too-big'])
+  assert.deepEqual(await short('was-bin'), [[['file', 'text']], 'binary'])
+  fs.rmSync(path.join(r.dir, 'big.env'))
+  assert.deepEqual(await short('big.env'), [[], 'too-big'])
+  // The staged version of a link is a path, not a text.
+  assert.deepEqual(await short('always-link'), [[], 'link'])
+  assert.deepEqual((await short('sub'))[0], [])
+})
+
+test('texts in a repository with SHA-256', async t => {
+  const dir = path.join(tempDir(t), 'repo'), { env } = fakeHome(t)
+  const git = (...args) => assert.equal(spawnSync('git', args, { env: { PATH: process.env.PATH, HOME: '/var/empty' } }).status, 0)
+  git('init', '-q', '--object-format=sha256', dir)
+  for (const text of ['one', 'two']) fs.writeFileSync(path.join(dir, `${text}.env`), text)
+  git('-C', dir, 'add', '-A')
+  fs.writeFileSync(path.join(dir, 'two.env'), 'three')
+  const { ctx } = await scanIn(dir, env)
+  assert.deepEqual((await ctx.texts('one.env')).texts.map(x => x.text), ['one'])
+  assert.deepEqual((await ctx.texts('two.env')).texts.map(x => x.text), ['three', 'two'])
+})
+
+// ---------------------------------------------------------------- onRemotes
+
+test('onRemotes: which remotes hold a version, as far as this clone knows', async t => {
+  const r = makeRepo(t, { files: { 'old.txt': 'old\n' } }), { env } = fakeHome(t)
+  const old = commitObject(r, 'old.txt')
+  r.write('old.txt', 'new\n'); r.commit('second')
+  const pushedOid = commitObject(r, 'old.txt'), pushedCommit = r.git('rev-parse', 'HEAD')
+  r.write('old.txt', 'local\n'); r.commit('third')
+  const local = commitObject(r, 'old.txt')
+  const none = await scanIn(r.dir, env)
+  assert.deepEqual(await none.ctx.onRemotes(old), { on: [], unsure: false })
+
+  pushed(r, 'https://github.com/Me/App.git', { commit: pushedCommit })
+  pushed(r, beside(r, 'backup'), { name: 'backup' }) // on this Mac: it does not count
+  const one = (await scanIn(r.dir, env)).ctx
+  // Also a version that is no longer in the newest pushed commit.
+  assert.deepEqual(await Promise.all([old, pushedOid, local].map(one.onRemotes)), [{ on: ['me/app'], unsure: false }, { on: ['me/app'], unsure: false }, { on: [], unsure: false }])
+
+  pushed(r, 'https://git.example.com/me/app', { name: 'other', branch: 'deep/er' })
+  const { on, unsure } = await (await scanIn(r.dir, env)).ctx.onRemotes(old)
+  assert.equal(unsure, false)
+  assert.equal(on.length, 2)
+  assert.ok(on.includes('me/app') && /^[0-9a-f]{16}$/.test(on.find(x => x !== 'me/app')))
+  assert.equal((await (await scanIn(r.dir, env)).ctx.onRemotes(local)).on.length, 1)
+  await assert.rejects(one.onRemotes('HEAD'), TypeError)
+})
+
+test('onRemotes is unsure when a remote was never fetched, cannot be believed, or the clone is not whole', async t => {
+  const { env } = fakeHome(t)
+  const made = () => { const r = makeRepo(t, { files: { 'a.txt': 'a\n' } }); r.write('a.txt', 'b\n'); r.commit('second'); return r }
+  const ask = async (r, oid = commitObject(r, 'a.txt')) => (await scanIn(r.dir, env)).ctx.onRemotes(oid)
+
+  const never = made()
+  never.git('remote', 'add', 'origin', 'https://github.com/me/app')
+  assert.deepEqual(await ask(never), { on: [], unsure: true })
+
+  const elsewhere = made()
+  pushed(elsewhere, 'https://github.com/me/app')
+  elsewhere.git('remote', 'set-url', '--push', 'origin', 'https://github.com/me/other')
+  assert.deepEqual(await ask(elsewhere), { on: [], unsure: true })
+
+  const shallow = made(), first = shallow.git('rev-parse', 'HEAD:a.txt')
+  pushed(shallow, 'https://github.com/me/app')
+  shallow.write('a.txt', 'c\n'); shallow.commit('third')
+  fs.writeFileSync(path.join(shallow.dir, '.git/shallow'), `${shallow.git('rev-parse', 'HEAD~1')}\n`)
+  assert.deepEqual(await ask(shallow, first), { on: ['me/app'], unsure: false })
+  assert.deepEqual(await ask(shallow), { on: [], unsure: true })
+})
+
+// ---------------------------------------------------------------- time and processes
+
+test('at most four git processes at once, and a waiting call gives up with its check', async t => {
+  const r = makeRepo(t), dir = tempDir(t)
+  const env = gitInFront(t, `case "$*" in *symbolic-ref*) mkdir '${dir}'/run-$$; ls '${dir}' | grep -c run- >> '${dir}/log'; sleep 0.2; rmdir '${dir}'/run-$$;; esac`)
+  const scan = await scanIn(r.dir, env)
+  const twelve = ctx => Promise.all(Array.from({ length: 6 }, () => ctx.repo.git(['symbolic-ref', 'HEAD'])))
+  await runChecks(scan.ctx, [fakeCheck('one', async ctx => { await twelve(ctx); return NOTHING }), fakeCheck('two', async ctx => { await twelve(ctx); return NOTHING })])
+  const counts = fs.readFileSync(path.join(dir, 'log'), 'utf8').trim().split('\n').map(Number)
+  assert.equal(counts.length, 12)
+  assert.ok(Math.max(...counts) <= 4, `${counts}`)
+  assert.ok(Math.max(...counts) >= 2, `${counts}`)
+})
+
+test('git and tools end when the time of their check is over, also when they ask for more', async t => {
+  const r = makeRepo(t), dir = tempDir(t)
+  const waits = `echo $$ >> '${dir}/pids'; exec sleep 60`
+  const env = gitInFront(t, `case "$*" in *symbolic-ref*) ${waits};; esac`)
+  script(path.join(dir, 'bin/gh'), waits)
+  const scan = await scanIn(r.dir, { ...env, PATH: `${dir}/bin:${env.PATH}` })
+  const begun = Date.now(), codes = []
+  const note = async p => { try { const x = await p; codes.push(x.timedOut ? 'TIMEOUT' : x) } catch (e) { codes.push(e.code) } }
+  const { error } = await inCheck(scan, async ctx => {
+    await Promise.all([note(ctx.repo.git(['symbolic-ref', 'HEAD'], { timeoutMs: 50000 })), note(ctx.repo.gitIn(r.dir, ['symbolic-ref', 'HEAD'])), note(ctx.tool('gh', [], { timeoutMs: 50000 }))])
+    await wait(5) // a timer can fire a moment early
+    assert.equal(ctx.left(), 0)
+    for (const late of [() => ctx.repo.git(['remote']), () => ctx.files(), () => ctx.texts('a'), () => ctx.tool('gh', []), () => ctx.onRemotes('a'.repeat(40))]) await assert.rejects(late, { code: 'TIMEOUT' })
+  }, { timeoutMs: 1000 })
+  assert.equal(error, undefined, error?.stack)
+  assert.deepEqual(codes, ['TIMEOUT', 'TIMEOUT', 'TIMEOUT'])
+  assert.ok(Date.now() - begun < 4000)
+  for (const pid of fs.readFileSync(path.join(dir, 'pids'), 'utf8').trim().split('\n')) assert.equal(alive(Number(pid)), false)
+})
+
+test('a check that waits for the work of others is told in time that its own time is over', async t => {
+  const r = makeRepo(t, { files: { 'a.txt': 'a' } })
+  pushed(r, 'https://github.com/me/app')
+  const env = gitInFront(t, `case "$*" in *ls-files*|*rev-list*) sleep 3;; esac`), scan = await scanIn(r.dir, env), begun = Date.now()
+  const { facts, notChecked } = await runChecks(scan.ctx, [fakeCheck('waits', async ctx => {
+    const codes = await Promise.all([ctx.files(), ctx.onRemotes('a'.repeat(40)), ctx.texts('a.txt')].map(p => p.then(() => 'done', e => e.code)))
+    return { done: [], targets: null, facts: { codes } }
+  }, { timeoutMs: 800 })])
+  assert.deepEqual([facts.codes, notChecked], [['TIMEOUT', 'TIMEOUT', 'TIMEOUT'], []])
+  assert.ok(Date.now() - begun < 2000)
+})
+
+test('a program that a check left behind ends with the scan', async t => {
+  const r = makeRepo(t), dir = tempDir(t), { env } = fakeHome(t)
+  script(path.join(dir, 'gh'), `echo $$ > '${dir}/pid'; exec sleep 60`)
+  const scan = await scanIn(r.dir, { ...env, PATH: `${dir}:${env.PATH}` })
+  const { notChecked } = await runChecks(scan.ctx, [fakeCheck('leaver', async ctx => {
+    ctx.tool('gh', [])
+    ctx.repo.git(['remote'], { timeoutMs: 1 }) // fails, and nobody looks: no crash
+    while (!fs.existsSync(path.join(dir, 'pid'))) await wait(10)
+    throw new Error('early')
+  })])
+  assert.equal(notChecked[0].reason, 'error')
+  await wait(50)
+  assert.equal(alive(Number(fs.readFileSync(path.join(dir, 'pid'), 'utf8'))), false)
+})
+
+test('fetch: only for a check that says so, and it ends with the check', async t => {
+  const r = makeRepo(t), { env } = fakeHome(t), real = globalThis.fetch
+  t.after(() => { globalThis.fetch = real })
+  const signals = []
+  globalThis.fetch = (url, { signal, method }) => new Promise((resolve, reject) => {
+    signals.push([url, method, signal])
+    signal.addEventListener('abort', () => reject(signal.reason))
+  })
+  const scan = await scanIn(r.dir, env), ask = ctx => ctx.fetch('https://example.com/', { method: 'POST' })
+  assert.ok((await inCheck(scan, ask)).error instanceof TypeError)
+  assert.equal(signals.length, 0)
+  const begun = Date.now()
+  assert.equal((await inCheck(scan, ask, { needsNetwork: true, timeoutMs: 400 })).error.code, 'TIMEOUT')
+  assert.ok(Date.now() - begun < 2000)
+  assert.deepEqual(signals[0].slice(0, 2), ['https://example.com/', 'POST'])
+  // One that the check does not wait for.
+  await runChecks(scan.ctx, [fakeCheck('leaver', async ctx => { ctx.fetch('https://example.com/2'); await wait(20); return NOTHING }, { needsNetwork: true })])
+  assert.equal(signals[1][2].aborted, true)
+  await runChecks(scan.ctx, [fakeCheck('leaver', async ctx => { ctx.fetch('https://example.com/3'); return NOTHING }, { needsNetwork: true })])
+  await wait(20)
+  assert.equal(signals.length, 2)
+})

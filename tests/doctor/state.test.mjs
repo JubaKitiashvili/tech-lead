@@ -293,6 +293,14 @@ test('a slow scan that started earlier neither replaces nor prunes a newer resul
   assert.deepEqual(open(12).list({ checks: ['leaks'] }), [])
 })
 
+test('two scans on a clock that stands still: what only the first one saved was not looked at by the second', t => {
+  const { open } = setUp(t)
+  open(10).saveTarget('leaks', FILES, [secret()])
+  const s = open(10)
+  s.saveTarget('packages', FILES, [])
+  assert.deepEqual(s.list({ tried: ['leaks', 'packages'], done: [FILES] }).map(f => f.stale), [true])
+})
+
 test('a result is saved only under its own check, target and worktree', t => {
   const s = setUp(t).open()
   assert.throws(() => s.saveTarget('packages', FILES, [secret()]), TypeError)

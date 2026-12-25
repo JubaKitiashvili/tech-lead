@@ -25,6 +25,8 @@
 //   missing: no such program outside the roots. It rejects when a program cannot be started,
 //   when input or onStdout throws (the group is killed first), and with code TOO_MUCH_OUTPUT
 //   when more than 64 MB would have to be kept. Nothing a child prints is logged.
+// stopTools(): kills every program that `tool` has started and that still runs, with its group. For
+//   the end of a scan, so that nothing outlives it, whatever a check left behind.
 // withTempFolder(fn) -> Promise: calls fn(folder) with a new empty folder (0700) and removes it
 //   afterwards, also when fn throws.
 import { isUtf8 } from 'node:buffer'
@@ -42,6 +44,7 @@ const KEPT_LOCALE = /^LC_[A-Z]+$/
 const MAX_KEPT_OUTPUT = 64 * 1024 * 1024
 const MAX_TIMER_MS = 2 ** 31 - 1 // a longer timer would fire at once
 const REAP_MS = 1000
+const running = new Set() // the children of `tool`
 
 export function childEnv(env, roots) {
   const out = {}
@@ -125,6 +128,7 @@ export async function tool(cmd, args, { input, onStdout, buffer = false, env, cw
   const child = spawn(file, args, {
     cwd, env: vars, detached: true, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
   })
+  running.add(child)
   const run = { over: false }
   const ended = new Promise((resolve, reject) => {
     child.once('error', reject)
@@ -155,9 +159,14 @@ export async function tool(cmd, args, { input, onStdout, buffer = false, env, cw
   } finally {
     clearTimeout(timer)
     run.over = true
+    running.delete(child)
     work.catch(() => {})
     if (!finished) killGroup(child)
   }
+}
+
+export function stopTools() {
+  for (const child of running) killGroup(child)
 }
 
 function killGroup(child) {

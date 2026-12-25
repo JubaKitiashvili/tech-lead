@@ -293,20 +293,17 @@ export function openState(repo, { env = process.env, now = Date.now(), wt, order
     if (checked.wt !== null && checked.wt !== here) throw new TypeError('state: the target is of another worktree')
     return checked
   }
-  const outrun = new Set() // names of files that a scan which started later had written
+  const written = new Set() // names of the results that this store has saved
 
   function saveTarget(check, given, findings) {
     const target = targetFor(check, given), name = `${check}.${targetKey(target)}.json`
     if (findings.some(f => f.check !== check || targetKey(f.target) !== targetKey(target))) throw new TypeError('state: a finding of another check or target')
     const file = path.join(sub(homeOf(target.scope), 'checks', true), name)
     const old = readRecord(file, isResult)
-    if (isNewer(old, 'started')) {
-      outrun.add(name)
-      return false
-    }
+    if (isNewer(old, 'started')) return false
     const ids = new Set(findings.map(f => f.id)), gone = new Set((old?.findings ?? []).map(f => f.id).filter(id => !ids.has(id)))
     replace(file, { started, target, findings, fixed: (old?.fixed ?? 0) + gone.size })
-    outrun.delete(name)
+    written.add(name)
     return true
   }
 
@@ -385,8 +382,9 @@ export function openState(repo, { env = process.env, now = Date.now(), wt, order
     return [own, machine].flatMap(home => filesIn(home, 'checks', RESULT).flatMap(({ file, parts: [name, check, target] }) => {
       const result = readRecord(file, isResult)
       if (!result || (result.target.wt !== null && result.target.wt !== here)) return []
-      // Another check may have finished a target of the same name; then this file is older than the scan.
-      const isStale = tried.includes(check) && !(finished.has(target) && Date.parse(result.started) >= time && !outrun.has(name))
+      // Another check may have finished a target of the same name. The time does not tell: a fixed clock
+      // gives two scans the same one.
+      const isStale = tried.includes(check) && !(finished.has(target) && written.has(name))
       return result.findings.map(f => ({ ...f, stale: isStale }))
     }))
   }

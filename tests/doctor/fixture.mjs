@@ -16,6 +16,9 @@
 //   protection, to show that a trap works.
 // gitInFront(t, body) -> env: an environment whose git is a script in front of the real one. body
 //   runs first and sees "$@".
+// pushed(repo, url, {name = 'origin', commit = 'HEAD', branch = 'main'}?): what a fetch from a remote at
+//   this address would have left: the remote, and a tracking ref on the commit. Nothing is fetched.
+// commitObject(repo, path) -> oid: the version of a file that HEAD has.
 // treeHash(dir) -> string: changes when the content, mtime, inode or mode of a file below dir
 //   changes, .git included, or when one appears or goes. .git/sharedindex.* counts without its
 //   mtime: git itself refreshes that date on a read.
@@ -97,6 +100,13 @@ export function fakeHome(t) {
   fs.mkdirSync(state)
   return { home, state, env: { PATH: process.env.PATH, HOME: home, TECH_LEAD_STATE: state } }
 }
+
+export function pushed(repo, url, { name = 'origin', commit = 'HEAD', branch = 'main' } = {}) {
+  repo.git('remote', 'add', name, url)
+  repo.git('update-ref', `refs/remotes/${name}/${branch}`, commit)
+}
+
+export const commitObject = (repo, file) => repo.git('rev-parse', `HEAD:${file}`)
 
 export function treeHash(dir) {
   const hash = crypto.createHash('sha256')
