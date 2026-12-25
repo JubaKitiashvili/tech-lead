@@ -404,10 +404,10 @@ test('time grows with the length, also for hostile text', () => {
   const near = ['a', 'A', '0', '-', '_', '=', '.', '/', '\\', '"', "'", '%', '$', ' ', '\n', '\u200b', '\u001b[', 'a_', 'a.', 'a-', 'aB', 'A1', 'a1', '%41', '\\"', '"+"', '${', '$(', '{{',
     'eyJ', 'eyJaaaaaaaa.', 'a://', 'a://b:', 'a://b:c@', 'https://u:p', '://', 'curl ', 'curl -u ', 'curl -u a:b ', ' -u a:b', 'bearer ', 'token=', 'token="', "token=\\'", 'token= ', 'token=a&', 'token: ',
     'token=1a2b3c4d ', '--token ', 'password', 'sshpass -p ', 'aws_secret_access_key', 'aws_secret_access_key=', 'secret_', 'sk' + '-', 'sk' + '-ant-', 'gh' + 'p_', 'SG' + '.a', 'dp' + '.st.', 'xo' + 'xb-', '1:', '12345678:AA',
-    'token==', 'A="', 'A="\\"\n', 'TOKEN=\\\n', 'TOKEN="a\n', 'TOKEN=a\n', "TOKEN='\\'\n", 'gh' + 's_1_eyJ', 'gh' + 's_1_eyJaaaaaaaaaaaa.', 'xo' + 'xd-%2B', 'curl -x a -H "', 'curl -u a: b ', 'curl \\\n', '$A ', '#a:', 'curl "', "curl '\n", 'curl a"b"', 'curl $(', 'curl $(a(', 'curl ${', 'curl a\\ b', 'curl -u"a:b"', 'curl `', 'curl "\\"\n', '"\'`', 'TOKEN=a"b,', 'TOKEN=a",\'; ', '"TOKEN=a"b', '\\\\"', 'TOKEN="\\\\"', '--token a" ', 'a(', 'token: string ',
+    'token==', 'A="', 'A="\\"\n', 'TOKEN=\\\n', 'TOKEN="a\n', 'TOKEN=a\n', "TOKEN='\\'\n", 'gh' + 's_1_eyJ', 'gh' + 's_1_eyJaaaaaaaaaaaa.', 'xo' + 'xd-%2B', 'curl -x a -H "', 'curl -u a: b ', 'curl \\\n', '$A ', '#a:', 'curl "', "curl '\n", 'curl a"b"', 'curl $(', 'curl $(a(', 'curl ${', 'curl a\\ b', 'curl -u"a:b"', 'curl `', 'curl "\\"\n', '"\'`', 'TOKEN=a"b,', 'TOKEN=a",\'; ', '"TOKEN=a"b', '\\\\"', 'TOKEN="\\\\"', '--token a" ', 'a(', 'curl $(curl ', 'curl;', 'curl a && ', ')', '$(', '<(', '>', '&', "'a' ", '"a"b', '\\\\', '`a` ', '-u a:b ', '"$(', 'curl "$(', 'curl "$(curl -u a:b', 'curl "$(\n', 'curl <(', 'curl "a\nb" ', 'curl "a\n', "curl 'a\n", '"curl ', '"curl a" ', "'curl \\'a", '"curl \\\\n', 'curl \\"a ', ' \\"a\\"', 'curl a:*)', 'curl > ', '"${$(', '${', '"$(a) ', '`"$(', "export A='\\", "TOKEN='\\' ", 'token: string ',
     MARK('BEGIN', 'PGP ').replace('KEY', 'KEY BLOCK') + '\nlQ', MARK('BEGIN'), MARK('BEGIN') + '\n', MARK('BEGIN') + '\\n' + made(64), MARK('END'), '-----BEGIN A ', '<secret 1 chars ']
   const runs = { scanString: scan, maskText, cleanText, judgeValue: text => judgeValue(text, { name: 'TOKEN' }), pemKind, secretName, norm, envLines }
-  const forms = [(piece, n) => fill(piece, n), (piece, n) => 'token="' + fill(piece, n), (piece, n) => 'admin' + fill(piece, n) + 'z!']
+  const forms = [(piece, n) => fill(piece, n), (piece, n) => 'token="' + fill(piece, n), (piece, n) => 'admin' + fill(piece, n) + 'z!', (piece, n) => 'curl -u a:b ' + fill(piece, n) + 'x']
   const time = (run, text) => { const start = performance.now(); run(text); return performance.now() - start }
   for (const piece of near) for (const form of forms) for (const [what, run] of Object.entries(runs)) {
     const ms = time(run, form(piece, size))
@@ -621,4 +621,72 @@ test('a value that ends in backslashes ends at its quote', () => {
   for (const v of [PASS + '\\', PASS + '\\\\']) for (const same of [json(v), json(json(v))]) assert.equal(secretHash(key, same), secretHash(key, v))
   assert.equal(scan(`"token: \\"${PASS}"`)[0].value, PASS, 'ended by the string around')
   assert.equal(scan(`{\\\\"token\\\\": \\\\"${PASS}\\\\"}`)[0].value, PASS, 'escaped twice in a script')
+})
+
+// ---- fix round 3
+
+const EXPORTS = { cleanText, envLines, facts: v => facts({ kind: 'x', name: v, value: v }), joinedKeys: v => joinedKeys([v, v, MARK('END')]), judgeValue: v => judgeValue(v, { name: 'TOKEN' }), jwtKind, maskText, norm, pemKind,
+  scanString, secretHash: v => secretHash(Buffer.alloc(32), v), secretName, valueKind }
+test('no text makes an export throw, and a broken key hides nothing beside it', () => {
+  const token = FAKES['github-token'], key = (label, body) => `${MARK('BEGIN', label)}\n${body}\n${MARK('END', label)}`
+  for (let n = 40; n < 400; n += 9) {
+    const text = key('OPENSSH ', Buffer.from('openssh-key-v1\0').toString('base64') + '='.repeat(n))
+    assert.equal(pemKind(text), 'not-a-key', `${n} signs`)
+    assert.equal(live(scan(`${text}\nTOKEN=${token}`))[0]?.value, token)
+  }
+  const bodies = [RSA, pem('ec', { namedCurve: 'P-256' }), openssh('none'), openssh('aes256-ctr'), pgp(0), pgp(254, { algo: 18 }), SERVICE_JWT, FAKES['slack-webhook'], `curl -u "me:${PASS}" $(x "y`]
+  for (const text of bodies) for (let cut = 0; cut < 40; cut++) for (const pad of ['', '='.repeat(cut * 7), 'A'.repeat(90), '\\', '\ud800', '%', '"', '$(']) {
+    const from = Math.floor(text.length * cut / 40), end = text.match(/\n-----END.*$/)?.[0] ?? ''
+    for (const s of [text.slice(0, from) + pad + end, text.slice(from) + pad]) for (const [name, run] of Object.entries(EXPORTS)) assert.doesNotThrow(() => run(s), `${name} ${cut}`)
+  }
+})
+
+test('curl: commands in commands, bodies of several lines, quotes that are escaped', () => {
+  const shell = [
+    `curl -H "X: $(curl -u me:${PASS} https://a.dev)" https://b.dev`, `curl -d \`curl -u me:${PASS} https://a.dev\` https://b.dev`, `curl -d "$(curl -s -u me:${PASS} https://a.dev)" http://localhost`,
+    `curl -H "X: $(curl -u "me:${PASS}" https://a.dev)" http://localhost`, `curl $(curl $(curl -u me:${PASS} https://a.dev)) http://localhost`, `curl -d 'run curl -u me:${PASS} https://a.dev' http://localhost`,
+    `curl -d 'C:\\dir\\' -u me:${PASS} https://a.dev`, `curl -d '\\' -u me:${PASS} https://a.dev`, `curl -d 'a\\\\' -u me:${PASS} https://a.dev`, `curl -d 'a\\\\\\' -u me:${PASS} https://a.dev`,
+    `curl -A me\\"x -u me:${PASS} https://a.dev -H "a: b"`, `curl -A me\\'x -u me:${PASS} https://a.dev -H 'a: b'`, `curl -A a\\\\"b c" -u me:${PASS} https://a.dev`,
+    `curl -d "$(echo 'a) b')" -u me:${PASS} https://a.dev`, `curl -d $(x (y) z) -u me:${PASS} https://a.dev`, `curl -A me\\'x http://localhost; curl -u me:${PASS} https://a.dev`,
+    `curl -d '{\n  "a": 1\n}' -u me:${PASS} https://a.dev`, `curl -d "{\n  \\"a\\": 1\n}" \\\n  -u me:${PASS} https://a.dev`,
+  ]
+  for (const text of [...shell, ...shell.map(s => `Bash(${s}:*)`), ...shell.map(s => JSON.stringify({ cmd: s, b: 'http://localhost' })), ...shell.map(s => JSON.stringify(JSON.stringify([s]))),
+    `say "hi and curl "x -u me:${PASS} https://a.dev\nfoo "bar"`, `curl 'x -u me:${PASS} https://a.dev\ncurl 'y' https://b.dev`, JSON.stringify(`x\ncurl -u me:${PASS} https://a.dev`), `bash -c "\n  curl -H \\"A: b\\" -u \\"me:${PASS}\\" https://a.dev\n"`,
+    `curl -d "curl -u \\"me:${PASS}\\" https://a.dev" http://localhost`, `curl -A it\\'s http://localhost; curl -u me:${PASS} https://a.dev`, `curl -d "a \\\n b" -u me:${PASS} https://a.dev`,
+    `curl 'x -u me:${PASS} https://a.dev\ncurl ' y'`, `curl doesn't take -u me:${PASS} because it's old`, JSON.stringify([`curl -u me:${PASS}:*`]), JSON.stringify({ c: `curl https://a.dev -u me:${PASS}\nls` })]) {
+    const shown = text.replaceAll(PASS, '…')
+    assert.deepEqual(live(scan(text)).map(h => [h.kind, h.certainty, h.value]), [['basic-auth', 'look', PASS]], shown)
+    assert.equal(sharesPiece(maskText(text), PASS, 4), false, shown)
+  }
+  const local = [`curl http://localhost -A me\\"x -u me:${PASS} -H "a: b"`, `curl -d '{\n  "a": 1\n}' -u me:${PASS} http://localhost`, `curl http://localhost -u me:${PASS} --silent`, `curl -u me:${PASS} http://localhost`,
+    `curl -u me:${PASS} http://localhost > out.txt`, `curl -u me:${PASS} -d "$(echo 'a" b')" http://localhost`, `curl -H "X: \\\n $(curl https://a.dev)" -u me:${PASS} http://localhost`]
+  for (const [text, value] of [[`curl -u "me:${PASS}\\"x" https://a.dev`, PASS + '"x'], [`curl -A me\\'x https://a.dev; curl -u 'me:${PASS}\\\\9' https://a.dev`, PASS + '\\\\9']]) assert.deepEqual(live(scan(text)).map(h => h.value), [value])
+  for (const text of [...local, ...local.map(s => `Bash(${s}:*)`), ...local.map(s => `x=$(${s})`), ...local.map(s => JSON.stringify([`Bash(${s}:*)`, 'https://a.dev']))]) assert.deepEqual(live(scan(text)), [], text.replaceAll(PASS, '…'))
+  const deep = 'curl $('.repeat(40) + `curl -u me:${PASS} https://a.dev` + ')'.repeat(40)
+  assert.doesNotThrow(() => scan(deep))
+})
+
+test('a backslash before a single quote ends the string in a shell, and not in code', () => {
+  const v = PASS + '\\'
+  for (const text of [`Bash(export API_TOKEN='${v}')`, `run API_TOKEN='${v}' x 'y'`, `Bash(export api_token='${v}' && x 'y')`, `deploy --api-token '${v}' --as 'y'`, `sshpass -p '${v}' ssh 'y'`]) {
+    assert.deepEqual(live(scan(text)).map(h => h.value), [v], text.replace(PASS, '…'))
+    assert.equal(sharesPiece(maskText(text), PASS, 4), false)
+  }
+  assert.deepEqual(live(scan(`run API_TOKEN="${PASS}\\"x9" y`)).map(h => h.value), [`${PASS}\\"x9`])
+  for (const text of [`API_TOKEN = '${PASS}\\'x9'`, `apiToken = '${PASS}\\'x9'`, `{password: '${PASS}\\'x9', b: 'y'}`, `connect(password='${PASS}\\'x9')`]) assert.deepEqual(live(scan(text)).map(h => h.value), [`${PASS}\\'x9`])
+})
+
+test('facts show a name only when it reads as one', () => {
+  const name = text => live(scan(text)).map(hit => facts(hit).name).join()
+  let joined = 0
+  for (const make of [x => made(24, ALNUM, x), x => made(32, HEX, x), x => made(40, URLSAFE, x)]) for (let i = 0; i < 300; i++) {
+    const v = make('n' + i), url = `mysql://app:${PASS}@db.host.dev/x`
+    for (const text of [`curl -u ${v}:${PASS} https://a.dev`, `AUTH=${v}:${FAKES['stripe-live']}`, `mysql -p${v} "${url}"`, JSON.stringify({ [v]: url }), `${v}: ${url}`, `sshpass -p${v} ssh://u:${PASS}@h.dev`, `${v}=${FAKES['github-token']}`]) assert.equal(sharesPiece(name(text), v, 8), false, `${i} ${text.slice(0, 6)}`)
+    if (sharesPiece(name(JSON.stringify({ [v + '_token']: PASS })), v, 8)) joined++
+  }
+  assert.equal(name(JSON.stringify({ ['48213abc9174def5_token']: PASS })), '')
+  assert.ok(joined < 27, `${joined} of 900 names that end in _token`)
+  for (const text of [`sshpass -phunter2x ssh://u:${PASS}@h.dev`, `mysql -phunter2x "mysql://u:${PASS}@h.dev/d"`]) assert.ok(!name(text).includes('hunter'))
+  for (const [text, want] of [[`oauth2ClientSecret: "${PASS}"`, 'oauth2ClientSecret'], [`apiV2AccessToken = "${PASS}"`, 'apiV2AccessToken'], [`K8S_SA_TOKEN_PROD1=${PASS}`, 'K8S_SA_TOKEN_PROD1'],
+    [`DATABASE_URL=postgres://u:${PASS}@h.dev/d`, 'DATABASE_URL'], [`"x-api-key": "${PASS}${PASS}"`, 'x-api-key'], [`deploy --api-token ${PASS}`, 'api-token']]) assert.equal(name(text), want)
 })

@@ -49,12 +49,13 @@ const bodyOf = text => text.replace(/(?<!\\)\\+[nrt]/g, '\n').replace(/^[ \t]*[#
 
 function bodyKind(label, block, text) {
   if (label.includes('ENCRYPTED') || text.includes(LOCKED)) return 'encrypted'
-  const body = bodyOf(text), lead = body.match(/^[A-Za-z0-9+/=]*/)[0]
+  const body = bodyOf(text), lead = body.match(/^[A-Za-z0-9+/]*={0,2}/)[0]
   if (lead.length < 64 || lead.length < body.length * 0.95 || /([A-Za-z0-9+/])\1{23}/.test(lead)) return 'not-a-key'
   if (block) return /^[lx]/.test(lead) ? pgpKind(Buffer.from(lead.slice(0, 16384), 'base64')) : 'not-a-key'
   const bytes = Buffer.from(lead.slice(0, 88), 'base64'), magic = 'openssh-key-v1\0'
   if (bytes.toString('latin1', 0, magic.length) === magic) {
     const start = magic.length + 4
+    if (bytes.length < start) return 'not-a-key'
     return bytes.toString('latin1', start, start + bytes.readUInt32BE(magic.length)) === 'none' ? 'real' : 'encrypted'
   }
   return isDer(bytes) ? 'real' : 'not-a-key'

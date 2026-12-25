@@ -21,7 +21,8 @@
 // secretName(name) -> boolean: a variable, key or option of this name holds a secret
 // norm(v) -> string; secretHash(key, v) -> 16 hex: the same for every spelling of one value: quotes
 //   around it, escapes of any depth, for a private key also any white space. Only to compare.
-// facts(hit) -> {kind, name, length}: all that is ever shown of a value
+// facts(hit) -> {kind, name, length}: all that is ever shown of a value; name is empty unless it reads
+//   as a name
 // maskText(text) -> string: known secrets, and what looks like one, as `<secret 40 chars lower+digits>`
 // cleanText(s, max = 200) -> string: one masked line without control or invisible characters
 //
@@ -112,7 +113,8 @@ const FLAG = /(?<![\w-])--?([a-z][\w-]{0,99})[ \t]{1,8}(?![-\s])/gi
 const SCHEME = new RegExp(`${QUOTE}(?:bearer|basic|token|bot|digest)[ \\t]{1,8}`, 'iy')
 const BEARER = /\bbearer[ \t]{1,8}([\w.~+/=-]{20,})/gi
 const SSHPASS = /\bsshpass[ \t]{1,8}-p[ \t]{0,8}/g
-const NAME_BEFORE = new RegExp(`(?:(?<![\\w.$-])([\\w.$-]{1,100})${QUOTE}\\]?[ \\t]{0,8}(?:=>|:=|={1,3}|:)|(?<![\\w-])--?([\\w-]{1,100})[ \\t])[ \\t]{0,8}${QUOTE}(?:(?:bearer|basic|token|bot)[ \\t]{1,4})?$`, 'i')
+// Not `-p`: what follows it in one word is a password.
+const NAME_BEFORE = new RegExp(`(?:(?<![\\w.$-])([\\w.$-]{1,100})${QUOTE}\\]?[ \\t]{0,8}(?:=>|:=|={1,3}|:)|(?<![\\w-])-(?!p)-?([\\w-]{1,100})[ \\t])[ \\t]{0,8}${QUOTE}(?:(?:bearer|basic|token|bot)[ \\t]{1,4})?$`, 'i')
 const HEADER = /^(?:(?:proxy-)?authorization|(?:x|private|api)-[\w-]*(?:key|token|secret|auth)[\w-]*)$/i
 // Where the place says "password", so that a plain word is one too.
 const PLACES = new Set(['password-in-url', 'basic-auth', 'sshpass', 'curl-auth-user'])
@@ -130,11 +132,12 @@ const entropy = v => {
 
 // Of k backslashes before a quote, how many belong to the quote that ends a string whose first quote
 // has `level` of them; -1 when it stands inside: \" in "...", \\\" in \"...\". In "...\\" none do.
-function closing(k, level) {
+// In '...' of a shell nothing is escaped, so the first quote ends it.
+function closing(k, level, isShell = false) {
   if (k === level) return level
   let own = 0
   while (own < level && k % 2) { own = own * 2 + 1; k = k >> 1 }
-  return k % 2 ? -1 : own
+  return k % 2 && !isShell ? -1 : own
 }
 
 // Of what is escaped once, twice or not at all, one form: a quote or slash without a backslash,
@@ -261,14 +264,14 @@ const nameBefore = (text, at) => {
 const OPEN = /\\{0,4}(["'`])/y
 const PLAIN = /(?:\$\{\{[^{}\n]{0,200}\}\}|\$\{[^{}\s]{0,200}\}|\$\([^()\n]{0,200}\)|[^\s"'`\\&;|,)(<>{}])*/y
 const matchAt = (re, text, pos) => { re.lastIndex = pos; return re.exec(text) }
-function valueAt(text, pos) {
+function valueAt(text, pos, isShell) {
   const m = matchAt(OPEN, text, pos)
   if (m) {
     const start = pos + m[0].length, level = m[0].length - 1
     for (let i = text.indexOf(m[1], start); i !== -1; i = text.indexOf(m[1], i + 1)) {
       let end = i
       while (end > start && text[end - 1] === '\\') end--
-      const own = closing(i - end, level)
+      const own = closing(i - end, level, isShell && m[1] === "'")
       if (own < 0) continue
       end = i - own
       if (text.slice(start, end).includes('\n')) break
@@ -388,61 +391,106 @@ function* urlPasswords(text, options) {
 }
 
 // Which quotes are open at a place of its line. For places in rising order, so that a text is read once.
+// skipTo: go on there, because what lies before is a whole command.
 function openQuotes(text) {
   const re = /\\{0,8}["'`]|\n/g
   let open = [], next = re.exec(text)
-  return pos => {
+  const quotesAt = pos => {
     for (; next && next.index < pos; next = re.exec(text)) {
       const [quote] = next
       if (quote === '\n') open = []
       else if (open.includes(quote)) open.length = open.indexOf(quote)
-      else if (quote !== "'" || !APOSTROPHE.test(text.slice(Math.max(0, next.index - 2), next.index + 4))) open.push(quote)
+      else if (quote !== "'" || !isApostrophe(text, next.index)) open.push(quote)
     }
     return open
   }
+  return Object.assign(quotesAt, { skipTo: pos => { if (next && next.index < pos) { re.lastIndex = pos; next = re.exec(text) } } })
 }
-const APOSTROPHE = /^[a-z]{2}'(?:s|t|m|d|re|ve|ll)\b/i
+const isApostrophe = (text, pos) => /^[a-z]{2}'(?:s|t|m|d|re|ve|ll)\b/i.test(text.slice(Math.max(0, pos - 2), pos + 4))
 
-// The words of a command as a shell reads them: `a"b"'c'\ d` is one. A word has its text and the
-// pieces it is made of. open: the quotes around the command, of which one ends it. isWhole: false
-// when a piece could not be read; then the rest of it is taken as it is, up to the next white space.
-function readWords(text, pos, open) {
-  const words = []
-  let word = null, isWhole = true
-  const add = (start, end, isPlain, value = text.slice(start, end)) => {
-    if (!word) words.push(word = { start, end, text: '', pieces: [] })
-    word.pieces.push({ at: word.text.length, start, end, isPlain })
-    word.text += value
-    word.end = pos = end
+const MAX_NESTED = 20 // so that a text full of open ones is not read to its end for each
+
+// Where the quote, $(...), <(...) or ${...} that starts at pos is closed in a shell; -1 when it is not.
+function closeOf(text, pos, limit) {
+  const stack = [], re = /\\[^]|[$<>]\(|\$\{|[()}"'`]/g
+  re.lastIndex = pos
+  for (let m; (m = re.exec(text)) && m.index < limit && stack.length < MAX_NESTED;) {
+    const [sign] = m, top = stack.at(-1)
+    if (sign === top) stack.pop()
+    else if (sign === "'" && (!top || top === ')')) {
+      const end = text.indexOf("'", re.lastIndex)
+      if (end === -1 || end >= limit) return -1
+      re.lastIndex = end + 1
+    } else if (sign === '"' || sign === '`') stack.push(sign)
+    else if (sign === '${') stack.push('}')
+    else if (/^[$<>]\($/.test(sign) || (sign === '(' && top === ')')) stack.push(')')
+    if (stack.length === 0) return re.lastIndex
   }
-  while (pos < text.length) {
-    const quote = matchAt(/\\{0,8}["'`]/y, text, pos)?.[0], c = text[pos], gap = quote ? null : matchAt(/(?:[^\S\n]|\\\r?\n)+/y, text, pos)
+  return -1
+}
+
+// What ends a command: an operator, a line end, or the end of what a rule or $(...) has around it.
+const END = /\n|&&|[|;]|&(?=\s|$)|(?::\*)?\){1,20}(?=[\s,;:.\]}"'`]|$)|:\*(?=\s|$)/y
+
+// The words of the command that starts at pos, as a shell reads them: `a"b"'c'\ d` is one. A word has
+// its text and the pieces it is made of; inside: what may hold commands of its own. isWhole: false when
+// a piece could not be read; then it is taken as it is, up to the next white space.
+function readWords(text, pos, limitAt) {
+  const words = [], inside = []
+  let word = null, isWhole = true
+  const add = (start, end, value = text.slice(start, end)) => {
+    if (!word) words.push(word = { start, end, text: '', pieces: [] })
+    word.pieces.push({ at: word.text.length, start, end })
+    word.text += value
+    word.end = end
+  }
+  while (pos < text.length && !matchAt(END, text, pos)) {
+    const gap = matchAt(/(?:[^\S\n]|\\\r?\n)+/y, text, pos)
     if (gap) {
       if (!/^\\\r?\n$/.test(gap[0])) word = null // a line cut in a word goes on in it
       pos += gap[0].length
-    } else if (c === '\n' || matchAt(/&&|\||[;&](?=\s|$)/y, text, pos)) break
-    else if (quote) {
-      if (open.includes(quote) && /^(?:[\s,;:.+)\]}"'`\\]|$)/.test(text.slice(pos + quote.length, pos + quote.length + 1))) break
-      const value = valueAt(text, pos)
-      if (value.quoted) {
-        // What a command gives is unknown, so it must not read as a host.
-        const inside = text.slice(value.start, value.end)
-        add(value.start, value.end, false, quote === '`' ? `$(${inside})` : inside)
-        pos = value.next
-      } else {
+      continue
+    }
+    const open = matchAt(/["'`]|[$<>]\(|\$\{/y, text, pos)?.[0]
+    if (open && !(open === "'" && isApostrophe(text, pos))) {
+      const end = closeOf(text, pos, limitAt(pos)), whole = text.slice(pos, end)
+      // A quote that is closed on another line is one only when the word ends there.
+      if (end === -1 || (/^["']/.test(open) && whole.includes('\n') && !/^(?:[\s;&|)]|$)/.test(text.slice(end, end + 1)))) {
         isWhole = false
-        const start = pos + quote.length
-        add(start, start + matchAt(/\S*/y, text, start)[0].length, true)
+        const start = pos + (open.length === 1 ? 1 : 0)
+        pos = start + matchAt(/\S*/y, text, start)[0].length
+        add(start, pos)
+        continue
       }
-    } else if (matchAt(/\\[ \t]/y, text, pos)) add(pos + 1, pos + 2, false)
+      inside.push([pos + open.length, end - 1])
+      if (open === '"') {
+        let at = pos + 1
+        for (const m of whole.slice(1, -1).matchAll(/\\(?:(["\\$`])|\r?\n)/g)) {
+          const start = pos + 1 + m.index
+          add(at, start)
+          at = start + m[0].length
+          if (m[1]) add(at - 1, at)
+        }
+        add(at, end - 1)
+      } else if (open === "'") add(pos + 1, end - 1)
+      else add(pos, end, open === '`' ? `$(${whole.slice(1, -1)})` : whole)
+      pos = end
+      continue
+    }
+    const redirect = matchAt(/(?:(?<!\S)[\d&])?[<>]+(?:&\d?)?/y, text, pos)
+    if (redirect) {
+      words.push({ text: redirect[0], isRedirect: true })
+      word = null
+      pos += redirect[0].length
+      continue
+    }
+    if (text[pos] === '\\' && pos + 1 < text.length) pos++, add(pos, ++pos)
     else {
-      const given = matchAt(/\$\((?:[^()\n]|\([^()\n]{0,200}\)){0,500}\)|\$\{[^{}\n]{0,200}\}/y, text, pos)
-      if (given) { add(pos, pos + given[0].length, true); continue }
-      if (text.startsWith('$(', pos)) isWhole = false
-      add(pos, pos + 1 + matchAt(/(?:[^\s"'`\\$&|;]|&(?!&|\s|$)|;(?!\s|$))*/y, text, pos + 1)[0].length, true)
+      const run = matchAt(/[^\s"'`\\$&|;<>:)]+|[^]/y, text, pos)[0]
+      add(pos, pos += run.length)
     }
   }
-  return { words, isWhole, end: pos }
+  return { words, inside, isWhole, end: pos }
 }
 
 const CURL_BARE = '#012346aBfgGiIjJklLMnNOpqRsSvZ', CURL_VALUED = 'AbcCdDeEFhHmoPQrtTUwxXyYz'
@@ -458,12 +506,10 @@ function readCurl({ words, isWhole }) {
   let isClear = isWhole, wants = ''
   const take = (what, word, from) => { if (what === 'login') logins.push({ word, from }); else if (what === 'target') targets.push(word.text.slice(from)) }
   for (const word of words) {
-    const { text } = word
+    const { text, isRedirect } = word
+    if (isRedirect) { if (/[<>]$/.test(text)) wants ||= 'other'; continue }
     if (wants) { take(wants, word, 0); wants = ''; continue }
-    if (!text.startsWith('-') || text === '-') {
-      if (word.pieces[0].isPlain && /^(?:\d|&)?[<>]/.test(text)) { if (/[<>]$/.test(text)) wants = 'other' } else targets.push(text)
-      continue
-    }
+    if (!text.startsWith('-') || text === '-') { targets.push(text); continue }
     let what = '', from = text.length // where a value in the same word starts
     if (text.startsWith('--')) {
       const [name] = text.slice(2).split('=', 1)
@@ -487,37 +533,75 @@ function readCurl({ words, isWhole }) {
   return { logins, isLocal: isClear && targets.length > 0 && targets.every(target => isLocalHost(hostOf(target))) }
 }
 
-// The part of a word from there on that a shell or a rule takes for a value, and where it is in the text.
-function loginIn(text, { text: word, pieces }, from) {
-  let end = word.length
-  for (const piece of pieces) {
-    const length = piece.end - piece.start, skip = Math.max(0, from - piece.at)
-    if (!piece.isPlain || skip >= length) continue
-    const plain = matchAt(PLAIN, text, piece.start + skip)[0].length
-    if (skip + plain < length) { end = piece.at + skip + plain; break }
+// Where the string around pos ends: at its own quote with nothing of a word behind it.
+function stringEnd(text, pos, quote, limit) {
+  const sign = quote.at(-1)
+  for (let i = text.indexOf(sign, pos); i !== -1 && i < limit; i = text.indexOf(sign, i + 1)) {
+    let start = i
+    while (text[start - 1] === '\\') start--
+    const own = closing(i - start, quote.length - 1)
+    if (own >= 0 && /^(?:[\s,;:.+)\]}"'`\\]|$)/.test(text.slice(i + 1, i + 2))) return i - own
   }
-  const login = word.slice(from, end).replace(/:\*$/, '')
-  const placeOf = i => { const piece = pieces.findLast(p => p.at <= i); return Math.min(piece.end, piece.start + i - piece.at) }
-  return { login, rangeOf: (a, z) => [placeOf(from + a), placeOf(from + z - 1) + 1] }
+  return endOfLine(text, pos)
+}
+// A line that ends in a backslash goes on in the next one.
+function endOfLine(text, pos) {
+  let end = text.indexOf('\n', pos)
+  while (end > 0 && text[end - 1] === '\\') end = text.indexOf('\n', end + 1)
+  return end === -1 ? text.length : end
 }
 
-// `curl -u user:password`, one command at a time.
-function* curlPasswords(text, options) {
-  const quotesAt = openQuotes(text)
-  let read = 0
-  for (const m of text.matchAll(/\bcurl\b/g)) {
-    if (m.index < read) continue
-    const command = readWords(text, m.index + 4, quotesAt(m.index)), { logins, isLocal } = readCurl(command)
+const ESCAPED = /\\(?:u00([2-7][0-9A-Fa-f])|()([nrt"'`/\\$]))/g
+const HIDDEN = /^[^"]*[\s=]\\"[^\s"][^"]*\\"(?:[^"]|(?<=\\)")*$/
+const MAX_DEPTH = 8
+
+// `curl -u user:password`: every command, also in strings, in $(...) and in the arguments of another
+// one. What stands in a string is read without its escapes, so that only the rules of a shell are left.
+// rangeOf: where a character of this text is in the whole one. Each depth reads a text once.
+function* curlPasswords(text, options, rangeOf = i => [i, i + 1], depth = 0) {
+  if (depth > MAX_DEPTH || !text.includes('curl')) return
+  const quotesAt = openQuotes(text), within = (from, to, levels) => {
+    let part = text.slice(from, to), range = i => rangeOf(from + i)
+    for (; levels > 0; levels--) {
+      const plain = uncut(part, ESCAPED), outer = range
+      if (plain) [part, range] = [plain.text, i => [outer(plain.from[i])[0], outer(plain.to[i] - 1)[1]]]
+    }
+    return curlPasswords(part, options, range, depth + 1)
+  }
+  // No quote reaches past its line into another command.
+  // In a line of a longer string its quotes are out of sight; then `-H \"a: b\"` tells of them.
+  let lineEnd = -1, limit = -1, isPart = false, read = 0
+  const limitAt = pos => {
+    if (pos >= lineEnd) {
+      lineEnd = endOfLine(text, pos)
+      isPart = HIDDEN.test(text.slice(pos, lineEnd))
+    }
+    if (limit < lineEnd) limit = text.indexOf('curl', lineEnd)
+    return limit = limit === -1 ? text.length : limit
+  }
+  for (const { index } of text.matchAll(/(?:\b|(?<=\\[nrt]))curl\b/g)) {
+    if (index < read) continue
+    const open = quotesAt(index), limit = limitAt(index)
+    if (open.length || isPart) {
+      const quote = open.at(-1) ?? '\\"', level = Math.max(...[quote, ...open].map(q => q.length - 1))
+      const end = open.length ? stringEnd(text, index, quote, limit) : lineEnd, isCode = open.some(q => q.endsWith('"')) || (open.length > 0 && text.slice(index, end).includes("\\'"))
+      read = Math.max(end, index + 4)
+      yield* within(index, read, Math.log2(level + 1) + (isCode ? 1 : 0))
+      continue
+    }
+    const command = readWords(text, index + 4, limitAt), { logins, isLocal } = readCurl(command)
     read = command.end
+    if (command.isWhole) quotesAt.skipTo(read)
     for (const { word, from } of logins) {
-      const { login, rangeOf } = loginIn(text, word, from), colon = login.indexOf(':')
-      if (colon === -1) continue
+      const login = word.text.slice(from), colon = login.indexOf(':')
       // `-u <key>:` has the secret as the user.
       const [a, z] = colon === login.length - 1 ? [0, colon] : [colon + 1, login.length], value = login.slice(a, z)
-      if (value === '') continue
-      const [start, end] = rangeOf(a, z), [certainty, why] = isLocal ? ['skip', 'local'] : judgePlain(value, a > 0, options)
-      yield { start, end, maskEnd: a > 0 ? word.end : end, kind: 'basic-auth', certainty, why, value, name: '' }
+      if (colon === -1 || value === '') continue
+      const placeOf = i => { const piece = word.pieces.findLast(p => p.at <= i); return Math.min(piece.end - 1, piece.start + i - piece.at) }
+      const [certainty, why] = isLocal ? ['skip', 'local'] : judgePlain(value, a > 0, options)
+      yield { start: rangeOf(placeOf(from + a))[0], end: rangeOf(placeOf(from + z - 1))[1], maskEnd: rangeOf(word.end - 1)[1], kind: 'basic-auth', certainty, why, value, name: '' }
     }
+    for (const [from, to] of command.inside) yield* within(from, to, 0)
   }
 }
 
@@ -544,9 +628,9 @@ function* find(text, options) {
     }
     return wordEnd = pos
   }
-  const named = (pos, name, isPlace, kind, maskOnly = false) => {
+  const named = (pos, name, isPlace, kind, isShell, maskOnly = false) => {
     pos = matchAt(SCHEME, text, pos) ? SCHEME.lastIndex : pos
-    const { start, end, quoted } = valueAt(text, pos)
+    const { start, end, quoted } = valueAt(text, pos, isShell)
     const maskEnd = text.startsWith('<secret ', end) ? end : Math.max(end, wordFrom(end, quoted)), value = text.slice(start, end)
     if (value !== '') {
       // `$X}^2k9...`: what the shell takes is a reference, but the word goes on as no name does.
@@ -575,7 +659,9 @@ function* find(text, options) {
     if (nested > 3) continue
     // `password:reset` is a script or a namespace.
     const isTight = !isHeader && m[0].endsWith(':') && !/[\s"'`\\]/.test(text[pos] ?? ' ')
-    const hit = envLine(m, kind) ?? named(pos, m[1], false, kind, isTight)
+    // `X='...'` of a shell; code and a call have spaces or another kind of name.
+    const isShell = m[0].endsWith(m[1] + '=') && (!/[a-z]/.test(m[1]) || /\b(?:export|declare|local|readonly)[ \t]+$/.test(text.slice(Math.max(0, m.index - 20), m.index)))
+    const hit = envLine(m, kind) ?? named(pos, m[1], false, kind, isShell, isTight)
     valueEnd = Math.max(valueEnd, hit.end)
     yield hit
   }
@@ -584,9 +670,9 @@ function* find(text, options) {
   }
   yield* curlPasswords(text, options)
   quotesAt = openQuotes(text) // from the start again
-  for (const m of text.matchAll(SSHPASS)) yield named(m.index + m[0].length, '', true, 'sshpass')
+  for (const m of text.matchAll(SSHPASS)) yield named(m.index + m[0].length, '', true, 'sshpass', true)
   quotesAt = openQuotes(text)
-  for (const m of text.matchAll(FLAG)) if (secretName(m[1])) yield named(m.index + m[0].length, m[1], false, 'named-secret')
+  for (const m of text.matchAll(FLAG)) if (secretName(m[1])) yield named(m.index + m[0].length, m[1], false, 'named-secret', true)
 }
 
 export function scanString(text, options = {}) {
@@ -615,10 +701,19 @@ export function judgeValue(value, { name = '', rule = '', ...options } = {}) {
 
 // ---- showing
 
-// A name could repeat its value (`pw_hunter2x: hunter2x`) or hold another secret; then it is not shown.
+// What stands before a value is not always a name (`{"<key>": ...}`, `-u <key>:<token>`), so only what
+// reads as one is shown. A long name that only says "secret" (oauth2ClientSecret) may have two digits
+// and two parts of one or two characters; random text mostly has more.
+const PARTS = /[^A-Za-z0-9]+|(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=\d)(?=[A-Za-z])|(?<=[A-Za-z])(?=\d)/
+function isName(name) {
+  if (isReadable(name) || !secretName(name)) return isReadable(name)
+  return name.replace(/[^A-Za-z0-9]/g, '').length < 16 || (name.replace(/\D/g, '').length <= 2 && name.split(PARTS).filter(part => part && part.length < 3).length <= 2)
+}
+
+// Nor a name that holds a known secret or repeats its value (`pw_hunter2x: hunter2x`).
 export function facts({ kind, name = '', value }) {
   const line = oneLine(String(name)), shown = cut(line, 80), none = { kind, name: '', length: value.length }
-  if ([name, line, uncut(String(name), CUT_IN_NAME)?.text ?? ''].some(seen => !knownFormats(String(seen)).next().done)) return none
+  if (!isName(line) || [name, line, uncut(String(name), CUT_IN_NAME)?.text ?? ''].some(seen => !knownFormats(String(seen)).next().done)) return none
   for (let i = 0; i + 8 <= shown.length; i++) if (value.includes(shown.slice(i, i + 8))) return none
   return { kind, name: shown, length: value.length }
 }
@@ -664,7 +759,7 @@ function uncut(text, re) {
     add(text.slice(last, m.index), last, true)
     last = m.index + m[0].length
     const hex = m[1] ?? m[2]
-    add(hex ? String.fromCharCode(parseInt(hex, 16)) : m[3] ?? '', m.index, false)
+    add(hex ? String.fromCharCode(parseInt(hex, 16)) : { n: '\n', r: '\r', t: '\t' }[m[3]] ?? m[3] ?? '', m.index, false)
   }
   if (last === 0) return null
   add(text.slice(last), last, true)
