@@ -1,13 +1,16 @@
 // tests/doctor/fixture.mjs
 // Real repositories in temporary folders for the doctor's tests.
 //
-// makeRepo(t, {files?, commit = true, remote?}) -> {dir, git(...args), write(path, text),
+// makeRepo(t, {files?, commit = true, remote?, copyOf?}) -> {dir, git(...args), write(path, text),
 //   commit(msg, {date?})}: a repository on branch main. files ({path: text}) are written and,
 //   unless commit is false, committed. remote is the URL of `origin`; nothing is fetched. git
 //   returns stdout, trimmed, and throws when git fails. date sets both dates of the commit.
+//   copyOf: a repository made earlier; this one is a copy of it and of all that lies beside it.
 // fakeHome(t) -> {home, state, env}: an empty home and state folder, and an environment that
 //   names them and nothing else of the owner's except PATH.
-// tempDir(t) -> path: an empty folder, removed after the test, links in its path resolved.
+// tempDir(t) -> path: an empty folder, removed after the test, links in its path resolved. Without t it is
+//   removed when the process ends. What a stopped test could not remove goes then too, and only a
+//   SIGKILL leaves something behind.
 // script(file, body) -> file: writes an executable shell script and the folders above it.
 // STATUS: arguments of a git status that lists every file.
 // beside(repo, name) -> path: in the folder that holds the repository, removed with it.
@@ -51,14 +54,22 @@ export function gitInFront(t, body) {
   return { ...env, PATH: `${bin}:${env.PATH}` }
 }
 
+const folders = new Set()
+function remove(dir) {
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }) } catch {
+    spawnSync('chmod', ['-R', 'u+rwX', dir]) // a test took the rights of a folder away
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
+  }
+  folders.delete(dir)
+}
+const removeAll = () => { for (const dir of folders) try { remove(dir) } catch { /* the next one */ } }
+process.once('exit', removeAll)
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => { removeAll(); process.kill(process.pid, signal) })
+
 export function tempDir(t) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tl-doctor-test-')))
-  t.after(() => {
-    try { fs.rmSync(dir, { recursive: true, force: true }) } catch {
-      spawnSync('chmod', ['-R', 'u+rwX', dir]) // a test took the rights of a folder away
-      fs.rmSync(dir, { recursive: true, force: true })
-    }
-  })
+  folders.add(dir)
+  t?.after(() => remove(dir))
   return dir
 }
 
@@ -68,9 +79,10 @@ export function script(file, body) {
   return file
 }
 
-export function makeRepo(t, { files = {}, commit = true, remote } = {}) {
+export function makeRepo(t, { files = {}, commit = true, remote, copyOf } = {}) {
   const dir = path.join(tempDir(t), 'repo')
-  fs.mkdirSync(dir)
+  if (copyOf) fs.cpSync(path.dirname(copyOf.dir), path.dirname(dir), { recursive: true, preserveTimestamps: true, verbatimSymlinks: true })
+  else fs.mkdirSync(dir)
   const run = (args, env = {}) => {
     const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', env: { ...process.env, ...GIT_ENV, ...env } })
     if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr || r.error}`)
@@ -90,7 +102,8 @@ export function makeRepo(t, { files = {}, commit = true, remote } = {}) {
       return run(['rev-parse', 'HEAD'])
     },
   }
-  run(['init', '-q', '-b', 'main'])
+  if (copyOf) return repo
+  run(['init', '-q', '-b', 'main', '--template=']) // without the examples for hooks
   for (const [rel, text] of Object.entries(files)) repo.write(rel, text)
   if (commit) repo.commit('first')
   if (remote) run(['remote', 'add', 'origin', remote])
