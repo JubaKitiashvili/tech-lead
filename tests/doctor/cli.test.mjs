@@ -13,7 +13,7 @@ import { cli } from '../../scripts/doctor.mjs'
 import { CHECKS, registry } from '../../scripts/lib/doctor/checks/index.mjs'
 import { finding } from '../../scripts/lib/doctor/finding.mjs'
 import { runChecks } from '../../scripts/lib/doctor/run.mjs'
-import { stackFrom } from '../../scripts/lib/doctor/stack.mjs'
+import { stackFrom, stackOf } from '../../scripts/lib/doctor/stack.mjs'
 import { sha256Hex } from '../../scripts/lib/canonical.mjs'
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -658,4 +658,15 @@ test('a title that takes too long is left out, and nothing of it runs on', async
   assert.deepEqual([out.repo.stack, out.items.length, out.checks_run, out.needs_you], [[], 1, 1, []])
   await wait(50)
   for (const pid of pids()) assert.equal(alive(Number(pid)), false)
+})
+
+test('a title that cannot be read is no title; a mistake in making it is told', async t => {
+  const files = error => ({ files: async () => { throw error } }), coded = code => Object.assign(new Error('x'), { code })
+  for (const code of ['TIMEOUT', 'SIGNAL', 'TOO_MUCH_OUTPUT', 'EACCES', 128]) assert.deepEqual(await stackOf(files(coded(code))), [], code)
+  for (const error of [new TypeError('hunter2'), new Error('hunter2'), Object.assign(new TypeError('hunter2'), { code: 'ERR_INVALID_ARG_TYPE' })]) await assert.rejects(stackOf(files(error)), error)
+  const { scan } = setUp(t)
+  const out = await scan([finds('a', target => [plain('a', target)])], [], { titleOf: async () => { throw new TypeError('hunter2') } })
+  assert.deepEqual([out.repo.stack, out.items.length, out.needs_you.map(x => [x.check, x.reason])], [[], 1, [['doctor', 'error']]])
+  assert.match(out.needs_you[0].text, /\(TypeError\)/)
+  assert.doesNotMatch(JSON.stringify(out), /hunter2/)
 })

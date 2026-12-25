@@ -5,7 +5,8 @@
 //
 // runChecks(ctx, checks, {groups, alongside}?) -> Promise<{findings, collapsed, notChecked, offers,
 //   checksRun, facts}>. alongside: a promise of other work with this ctx. After the
-//   checks it gets one more second; if that is not enough, ctx ends, and the work with it. ctx: from openScan (context.mjs). checks: like CHECKS (checks/index.mjs). Throws only what
+//   checks it gets one more second; if that is not enough, ctx ends, and the work with it.
+//   Its errors are the caller's. ctx: from openScan (context.mjs). checks: like CHECKS (checks/index.mjs). Throws only what
 //   the state throws, and a TypeError for a check that registry refuses.
 //   findings    ranked, from `list` of the state, of these groups (default: those of `checks`): also
 //               what checks outside this scan found earlier. stale: its check was to run now and did not look at

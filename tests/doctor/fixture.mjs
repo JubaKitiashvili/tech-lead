@@ -18,9 +18,9 @@
 //   runs first and sees "$@".
 // pushed(repo, url, {name = 'origin', commit = 'HEAD', branch = 'main'}?): what a fetch from a remote at
 //   this address would have left: the remote, and a tracking ref on the commit. Nothing is fetched.
-// deletedBranch(repo, url) -> oid: a pull request that was merged as one commit and whose branch is gone
+// deletedBranch(repo, url, {amended}?) -> oid: a pull request that was merged as one commit and whose branch is gone
 //   on the remote, after `fetch --prune`; the local branch `feature` is still there. The oid is that of a
-//   file that only its first commit had. The remote is a real one beside the repository; at the end
+//   file that only its first commit had; amended: the second one replaced it by a force-push. The remote is a real one beside the repository; at the end
 //   its address is url.
 // commitObject(repo, path) -> oid: the version of a file that HEAD has.
 // treeHash(dir) -> string: changes when the content, mtime, inode or mode of a file below dir
@@ -110,7 +110,7 @@ export function pushed(repo, url, { name = 'origin', commit = 'HEAD', branch = '
   repo.git('update-ref', `refs/remotes/${name}/${branch}`, commit)
 }
 
-export function deletedBranch(repo, url) {
+export function deletedBranch(repo, url, { amended = false } = {}) {
   const remote = beside(repo, 'remote.git')
   repo.git('init', '-q', '--bare', '-b', 'main', remote)
   repo.git('remote', 'add', 'origin', remote)
@@ -118,8 +118,10 @@ export function deletedBranch(repo, url) {
   repo.git('checkout', '-q', '-b', 'feature')
   repo.write('feature.txt', 'with a key\n'); repo.commit('one')
   const oid = commitObject(repo, 'feature.txt')
-  repo.write('feature.txt', 'without\n'); repo.commit('two')
-  repo.git('push', '-q', '-u', 'origin', 'feature')
+  if (amended) repo.git('push', '-q', '-u', 'origin', 'feature')
+  repo.write('feature.txt', 'without\n')
+  if (amended) { repo.git('add', '-A'); repo.git('commit', '-q', '--amend', '-m', 'one again') } else repo.commit('two')
+  repo.git('push', '-q', '--force', '-u', 'origin', 'feature')
   repo.git('checkout', '-q', 'main')
   repo.git('merge', '-q', '--squash', 'feature'); repo.commit('feature (#1)')
   repo.git('push', '-q', 'origin', 'main')

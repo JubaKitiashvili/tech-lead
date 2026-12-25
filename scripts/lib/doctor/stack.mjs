@@ -3,7 +3,8 @@
 // numbers, never a word of the project.
 //
 // stackOf(ctx) -> Promise<[string]>: 'Expo 58', from the tracked manifests near the top of the
-//   checkout. Empty when they cannot be listed: a title is no reason to stop.
+//   checkout. Empty when they cannot be listed, or not in time: a title is no reason to stop. A
+//   mistake in the code is thrown.
 // stackFrom([[path, text]]) -> [string], in the order of the list. Of two versions the one in the
 //   first file counts. The minor number is shown where it is what changes: 0.84, Python 3.12.
 import path from 'node:path'
@@ -30,7 +31,11 @@ const depthOf = file => file.split('/').length
 
 export async function stackOf(ctx) {
   let tracked
-  try { ({ tracked } = await ctx.files()) } catch { return [] }
+  try { ({ tracked } = await ctx.files()) } catch (e) {
+    // git, the system and the time give a code; those of Node for a wrong argument start with ERR_.
+    if (e?.code === undefined || String(e.code).startsWith('ERR_')) throw e
+    return []
+  }
   const files = tracked.map(f => f.path).filter(file => kindOf(file) && depthOf(file) <= MAX_DEPTH && !ASIDE.test(file))
   const near = files.sort((a, b) => depthOf(a) - depthOf(b) || (a < b ? -1 : 1)).slice(0, MAX_FILES)
   return stackFrom(near.map(file => [file, readInside(ctx.repo.top, file)]).filter(([, r]) => r.ok).map(([file, r]) => [file, r.text]))

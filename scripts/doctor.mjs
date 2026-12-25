@@ -90,14 +90,15 @@ function clock({ TECH_LEAD_NOW: now }) {
 }
 
 const COMMANDS = {
-  async scan({ opts, groups }, env, now, { checks, limitMs = opts.quick ? QUICK_MS : FULL_MS, strays }) {
+  async scan({ opts, groups }, env, now, { checks, limitMs = opts.quick ? QUICK_MS : FULL_MS, strays, titleOf }) {
     const { repo, store, ctx } = await openScan(opts.dir ?? '.', { env, now, limitMs, order: checks.map(check => check.id), offline: Boolean(opts.offline) })
     if (opts['allow-npm-names']) store.allow('npm-names')
     // Beside the checks, with which it shares the time. runChecks ends it when it takes too long.
-    let stack = []
-    const title = stackOf(ctx).then(names => { stack = names })
+    let stack = [], mistake
+    const title = titleOf(ctx).then(names => { stack = names }, e => { mistake = e })
     const found = await runChecks(ctx, checks.filter(check => groups.includes(check.group) && (!opts.quick || check.when === 'quick')), { groups, alongside: title })
     for (const code of new Set(strays)) found.notChecked.push({ check: 'doctor', reason: 'error', kind: 'needs-you', text: `a check left an error behind (${code}), so something may be missing; scan again` })
+    if (mistake) found.notChecked.push({ check: 'doctor', reason: 'error', kind: 'needs-you', text: `the title could not be made (${codeOf(mistake)}); the checks do not depend on it` })
     return report(found, { repo, store, stack, all: opts.all })
   },
 
@@ -169,12 +170,12 @@ function answerOf(e) {
   return { code: 2, out: { state: 'error', error: isSystem ? 'io' : 'internal', detail: codeOf(e) } }
 }
 
-// Runs one command line: {code, out}, never throws. checks, limitMs and strays (codes of errors that
-// nobody waited for) are for this file and the tests; no argument reaches them.
-export async function cli(argv, env = process.env, { checks = CHECKS, limitMs, strays = [] } = {}) {
+// Runs one command line: {code, out}, never throws. checks, limitMs, strays (codes of errors that
+// nobody waited for) and titleOf are for this file and the tests; no argument reaches them.
+export async function cli(argv, env = process.env, { checks = CHECKS, limitMs, strays = [], titleOf = stackOf } = {}) {
   try {
     const parsed = parseArgs(argv)
-    return { code: 0, out: await COMMANDS[parsed.command](parsed, env, clock(env), { checks, limitMs, strays }) }
+    return { code: 0, out: await COMMANDS[parsed.command](parsed, env, clock(env), { checks, limitMs, strays, titleOf }) }
   } catch (e) {
     return answerOf(e)
   }

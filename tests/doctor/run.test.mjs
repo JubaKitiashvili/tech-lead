@@ -264,6 +264,49 @@ test('onRemotes: what only a branch reaches whose upstream is gone was pushed on
   assert.deepEqual(await Promise.all([key, merged, open, plain, local].map(ctx.onRemotes)), [{ on: [], unsure: true }, { on: ['me/app'], unsure: false }, here, here, here])
 })
 
+test('onRemotes: a key that an amended push took out of a branch, which was then merged and deleted', async t => {
+  const { env } = fakeHome(t), r = makeRepo(t, { files: { 'a.txt': 'a\n' } }), key = deletedBranch(r, 'https://github.com/me/app', { amended: true })
+  // Which commits of such a branch were pushed, nothing says.
+  r.git('checkout', '-q', 'feature'); r.write('a.txt', 'later\n'); r.commit('never pushed')
+  const later = commitObject(r, 'a.txt')
+  r.git('checkout', '-q', 'main'); r.write('a.txt', 'local\n'); r.commit('local')
+  const ask = async oid => (await scanIn(r.dir, env)).ctx.onRemotes(oid)
+  assert.deepEqual([await ask(key), await ask(later), await ask(commitObject(r, 'feature.txt')), await ask(commitObject(r, 'a.txt'))], [{ on: [], unsure: true }, { on: [], unsure: true }, { on: ['me/app'], unsure: false }, { on: [], unsure: false }])
+})
+
+test('onRemotes asks git as often for forty deleted branches as for one, whatever their names are', async t => {
+  const r = makeRepo(t), log = path.join(tempDir(t), 'log'), env = gitInFront(t, `echo x >> '${log}'`)
+  pushed(r, 'https://github.com/me/app')
+  const count = async names => {
+    for (const name of names) {
+      r.git('branch', '-q', name)
+      fs.appendFileSync(path.join(r.dir, '.git/config'), `[branch "${name}"]\n\tremote = origin\n\tmerge = refs/heads/${name}\n`)
+    }
+    fs.writeFileSync(log, '')
+    await (await scanIn(r.dir, env)).ctx.onRemotes('a'.repeat(40))
+    return fs.readFileSync(log, 'utf8').length
+  }
+  await count([]) // the version of git is asked once
+  assert.equal(await count(['one']), await count(Array.from({ length: 39 }, (_, i) => `Größe.${i}/a'b`)))
+})
+
+test('onRemotes: a branch from a pull request, or from an address without a name, counts as one whose upstream is gone', async t => {
+  const { env } = fakeHome(t), r = makeRepo(t, { files: { 'a.txt': 'a\n' } })
+  const branch = (name, remote, merge) => {
+    r.git('checkout', '-q', '--no-track', '-b', name, 'main'); r.write('a.txt', `${name}\n`); r.commit(name)
+    r.git('config', `branch.${name}.remote`, remote); r.git('config', `branch.${name}.merge`, merge)
+    return commitObject(r, 'a.txt')
+  }
+  const url = branch('url', 'https://github.com/else/fork', 'refs/heads/x'), here = branch('here', '.', 'refs/heads/none'), folder = branch('folder', beside(r, 'other'), 'refs/heads/x')
+  const ask = async (...oids) => { const { ctx } = await scanIn(r.dir, env); return (await Promise.all(oids.map(ctx.onRemotes))).map(x => x.unsure) }
+  assert.deepEqual(await ask(url, here, folder), [true, false, false]) // also without any remote
+  pushed(r, 'https://github.com/me/app', { commit: 'main' })
+  const pull = branch('pull', 'origin', 'refs/pull/7/head')
+  assert.deepEqual(await ask(pull, url, here, folder), [true, true, false, false])
+  fs.rmSync(path.join(r.dir, '.git/logs'), { recursive: true }) // no reflog at all
+  assert.deepEqual(await ask(pull, url, here, folder), [true, true, false, false])
+})
+
 test('onRemotes in a partial clone: what it knows of is there, of the rest it is not sure', async t => {
   const { env } = fakeHome(t), up = makeRepo(t, { files: { 'a.txt': 'a\n' } }), dir = beside(up, 'partial'), missing = commitObject(up, 'a.txt')
   up.write('a.txt', 'b\n'); up.commit('second')
