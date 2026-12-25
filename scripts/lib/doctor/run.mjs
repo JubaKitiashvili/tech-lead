@@ -3,12 +3,14 @@
 // A check that throws, returns something else than a CheckResult or does not end is NOT CHECKED:
 // nothing of it is saved, so what it found earlier stays open.
 //
-// runChecks(ctx, checks, {groups}?) -> Promise<{findings, collapsed, notChecked, offers, checksRun,
-//   facts}>. ctx: from openScan (context.mjs). checks: like CHECKS (checks/index.mjs). Throws only what
+// runChecks(ctx, checks, {groups, alongside}?) -> Promise<{findings, collapsed, notChecked, offers,
+//   checksRun, facts}>. alongside: a promise of other work with ctx; it is waited for before every
+//   program that still runs is ended. ctx: from openScan (context.mjs). checks: like CHECKS (checks/index.mjs). Throws only what
 //   the state throws, and a TypeError for a check that registry refuses.
 //   findings    ranked, from `list` of the state, of these groups (default: those of `checks`): also
 //               what checks outside this scan found earlier. stale: its check was to run now and did not look at
-//               it again. partial: true, without rev: found now and not saved
+//               it again. lastSeen: an ISO instant, when it was not looked at now, for whatever reason.
+//               partial: true, without rev: found now and not saved
 //   collapsed   [{text, count}]
 //   notChecked  [{check, reason, kind: 'needs-you'|'not-available', text, fix?}]. Of the runner:
 //               reason 'timeout', 'error', 'offline' and 'file-names'
@@ -20,11 +22,13 @@
 //               was there before and is not in `findings` is closed
 //   partial?    [{target, findings}]: found before the time ran out. Shown, not saved, closes nothing
 //   targets     [target]: ALL that exist now, those of `done` among them; the results of others are
-//               removed. null when they could not all be listed
+//               removed. []: nothing exists any more. null: they could not all be listed, or the check
+//               could not look at all; so [] together with a 'needs-you' is an error
 //   collapsed?  [{text, count}]   things to mention in one line
 //   notChecked? [{reason, kind, text, fix?}]. reason: a fixed word. 'needs-you' is shown every time,
 //               'not-available' once per check, reason and text (another number in it is no new text)
-//   offers?     [{skill, args, mode: 'start'|'ask'|'print', text, command?}]
+//   offers?     [{skill, args?, mode: 'start'|'ask'|'print', text, command?}], all text. A command that
+//               cleaning would change is left out
 //   facts?      goes into ctx.facts, objects one level deep are joined
 // }
 // Texts are fixed sentences with cleaned names; they go through cleanText once more here.
@@ -38,12 +42,13 @@ const MAX_TEXT = 500
 const KINDS = ['needs-you', 'not-available']
 const MODES = ['start', 'ask', 'print']
 const OFFLINE = Symbol('offline')
+const ID = { security: /^sec-[0-9a-f]{8}$/, work: /^work-[0-9a-f]{8}$/ }
 const RESULT_FIELDS = ['done', 'partial', 'targets', 'collapsed', 'notChecked', 'offers', 'facts']
 
-export async function runChecks(ctx, given, { groups } = {}) {
+export async function runChecks(ctx, given, { groups, alongside } = {}) {
   const scan = insideOf(ctx), { store, facts } = scan, checks = registry(given)
   let runs
-  try { runs = await Promise.all(checks.map(check => runOne(scan, check))) } finally { stopTools() }
+  try { [runs] = await Promise.all([Promise.all(checks.map(check => runOne(scan, check))), alongside]) } finally { stopTools() }
 
   // Before anything gets a class: who can see the repository may have been learned in this scan.
   for (const [slug, value] of Object.entries(facts.visibility ?? {})) if (value === 'public' || value === 'private') store.visibility(slug, value)
@@ -68,12 +73,13 @@ export async function runChecks(ctx, given, { groups } = {}) {
     findings: all.filter(f => f.cls !== 'collapsed'),
     collapsed: [...results.flatMap(run => run.result.collapsed ?? []).map(({ text, count }) => ({ text: line(text), count })), ...oneLineEach(all.filter(f => f.cls === 'collapsed'))],
     notChecked: notChecked.map(({ check, reason, kind, text, fix }) => ({ check, reason, kind, text: line(text), ...(fix && { fix: line(fix) }) })),
-    offers: results.flatMap(run => run.result.offers ?? []).map(offer => ({ ...offer, text: line(offer.text) })),
+    offers: results.flatMap(run => run.result.offers ?? []).map(offerOf),
     checksRun: results.length, facts,
   }
 }
 
 const line = text => cleanText(text, MAX_TEXT)
+const offerOf = ({ skill, args = '', mode, text, command }) => ({ skill: line(skill), args: line(args), mode, text: line(text), ...(command && line(command) === command && { command }) })
 
 // ---------------------------------------------------------------- one check
 
@@ -123,7 +129,7 @@ function checkedResult({ id, group }, result) {
   const need = (ok, what) => { if (!ok) throw new TypeError(`result of ${id}: ${what}`) }
   const isListOf = (list, test) => list === undefined || (Array.isArray(list) && list.every(test))
   const isText = x => typeof x === 'string' && x !== ''
-  const isLooked = ({ target, findings } = {}) => Boolean(target) && Array.isArray(findings) && findings.every(f => f?.check === id && f.group === group && typeof f.text === 'string' && Array.isArray(f.evidence) && f.target && FIXES.includes(f.fix))
+  const isLooked = ({ target, findings } = {}) => Boolean(target) && Array.isArray(findings) && findings.every(f => f?.check === id && f.group === group && ID[group].test(f.id) && typeof f.text === 'string' && Array.isArray(f.evidence) && f.target && FIXES.includes(f.fix))
   need(result && typeof result === 'object' && Object.keys(result).every(key => RESULT_FIELDS.includes(key)), 'an unknown field')
   const { done, partial, targets, collapsed, notChecked, offers } = result
   need(done !== undefined && isListOf(done, isLooked) && isListOf(partial, isLooked), 'done and partial are lists of {target, findings} with findings of this check')
@@ -132,7 +138,8 @@ function checkedResult({ id, group }, result) {
   need(targets === null || done.every(({ target }) => targets.some(other => sameTarget(other, target))), 'done has a target that targets does not name')
   need(isListOf(collapsed, x => isText(x?.text) && Number.isSafeInteger(x.count)), 'collapsed')
   need(isListOf(notChecked, x => /^[a-z][a-z0-9-]*$/.test(x?.reason) && KINDS.includes(x.kind) && isText(x.text)), 'notChecked')
-  need(isListOf(offers, x => isText(x?.skill) && MODES.includes(x.mode) && isText(x.text)), 'offers')
+  need(targets?.length !== 0 || !notChecked?.some(x => x.kind === 'needs-you'), 'targets is null when the check could not look; [] says that nothing exists any more')
+  need(isListOf(offers, x => isText(x?.skill) && MODES.includes(x.mode) && isText(x.text) && [x.args, x.command].every(s => s === undefined || typeof s === 'string')), 'offers')
   return result
 }
 
@@ -141,6 +148,9 @@ function checkedResult({ id, group }, result) {
 function save(store, { check, applies, result }, { done, unsaved }) {
   if (!applies) { store.prune(check.id, []); return }
   if (!result) return
+  // All of it before the first is saved: a result counts whole or not at all.
+  for (const { target, findings } of [...result.done, ...(result.partial ?? [])]) store.checkTarget(check.id, target, findings)
+  for (const target of result.targets ?? []) store.checkTarget(check.id, target)
   for (const { target, findings } of result.done) {
     // false: a scan that started later has saved its own. What this one saw is shown all the same.
     if (store.saveTarget(check.id, target, findings)) done.push(target)
@@ -160,7 +170,7 @@ function onlyNew(unsaved, saved) {
     if (!same) {
       const { rev, ...rest } = f
       out.push({ ...rest, partial: true })
-    } else if (same.evidence.length === f.evidence.length && sameTarget(same.target, f.target)) same.stale = false
+    } else if (same.evidence.length === f.evidence.length && sameTarget(same.target, f.target)) Object.assign(same, { stale: false, lastSeen: undefined })
   }
   return out
 }

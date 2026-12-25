@@ -14,8 +14,10 @@
 //
 // ctx = {
 //   repo         from openRepo. git and gitIn wait until fewer than four git processes run, and
-//                end with the check. A check has at most one chain of them (one git that reads
-//                what another one prints): several could wait for each other until the time is over
+//                end with the check. A chain (one git that reads what another one prints) has at
+//                most four calls, all started in the same tick: then no two chains wait for each
+//                other. Inside `onStdout` or `input` of one, git, gitIn, files, texts and onRemotes
+//                are a TypeError
 //   env          the owner's environment. Never for a child: that is childEnv(ctx.env, ctx.repo.roots)
 //   home, configDir   the home folder, and the one of Claude Code
 //   now          milliseconds; the only clock for ages, and for scanString, judgeValue and jwtKind
@@ -25,7 +27,8 @@
 //   hash(value)  16 hex, keyed: the only form in which a value, a path or an advisory is saved
 //   tool(cmd, args, options?)   exec.mjs. roots, env and timeoutMs have the right defaults here;
 //                env replaces the whole environment. Never git
-//   fetch(url, options?)        for a check with needsNetwork; a TypeError for others
+//   fetch(url, options?)        for a check with needsNetwork; a TypeError for others. Reading the
+//                answer ends with the check too
 //   files()      Promise<{tracked: [{path, oid, mode}], untracked: [path]}>, read once and frozen.
 //                Of a file in conflict our version. No ignored files. Folders that are another
 //                repository are left out of untracked. Names that are not valid text are left out
@@ -35,8 +38,10 @@
 //                1 MB each. refused: the `why` of readInside for what was not read, the staged
 //                version included. Only 'missing' is no gap
 //   onRemotes(oid)    Promise<{on: [remote], unsure}>, for `values`: the remotes outside this Mac
-//                that hold this version (any object id), as owner/repo or a hash, as far as this
-//                clone knows. unsure: one of them may hold it and cannot be asked
+//                that hold this version (any object id), as owner/repo or a hash, or held it before
+//                a force-push, as far as this clone knows. unsure: one of them may hold it and
+//                cannot be asked, or only a tag reaches it
+//   resolveSshHost    for parseRemote: the answers of ssh that this scan uses everywhere
 //   allowed(what)     the owner's yes: 'npm-names'
 //   facts        shared by all checks. What one learns for the others or for the report:
 //                visibility {'owner/repo': 'public'|'private'}, deepScan, quickReady. Written as soon as
@@ -44,6 +49,7 @@
 // }
 // Between two calls a check should not compute for long: a timer cannot stop it there. Each call
 // gives the timers their turn.
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { isUtf8 } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import os from 'node:os'
@@ -66,6 +72,7 @@ const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 
 const timeout = () => Object.assign(new Error('the time of this check is over'), { code: 'TIMEOUT' })
 const scans = new WeakMap()
+const inGit = new AsyncLocalStorage() // true in what a running git calls: it holds one of the places
 
 export function insideOf(ctx) {
   const scan = scans.get(ctx)
@@ -90,7 +97,7 @@ export async function openScan(dir, { env = process.env, now = Date.now(), limit
     scan.illegible = index.illegible
     return index
   })
-  scan.held = once(() => Promise.all(scan.repo.remotes.filter(r => r.offsite).map(r => objectsAt(scan, ctx.repo, r))))
+  scan.held = once(() => heldOutside(scan, ctx.repo))
   scans.set(ctx, scan)
   return { repo: project.repo, store: project.store, ctx }
 }
@@ -116,7 +123,7 @@ function slots(size) {
 // {ctx, cutAt, end()}: ctx for one check that starts at `from`. cutAt: when nobody waits for it any
 // more. end(): it is done, and what it left behind can start nothing.
 export function contextFor(scan, { from = Date.now(), timeoutMs, needsNetwork }) {
-  const { repo, env, store, facts, now } = scan
+  const { repo, env, store, facts, now, resolveSshHost } = scan
   const cutAt = Math.min(from + timeoutMs, scan.endAt), stopAt = cutAt - Math.ceil(Math.min(REST_MS, (cutAt - from) / 10))
   const life = new AbortController()
   const left = () => (life.signal.aborted ? 0 : Math.max(0, stopAt - Date.now()))
@@ -134,18 +141,25 @@ export function contextFor(scan, { from = Date.now(), timeoutMs, needsNetwork })
     const late = new Promise((_, reject) => { timer = setTimeout(() => reject(timeout()), left()) })
     try { return await Promise.race([fn(...args), late]) } finally { clearTimeout(timer) }
   })
+  // A git that waits for a place, while the one that calls it keeps its own until this one is done,
+  // would hang as soon as all places are taken so.
+  const needsGit = fn => bounded((...args) => {
+    if (inGit.getStore()) throw new TypeError('ctx: a call that needs git, inside onStdout or input of another one')
+    return fn(...args)
+  })
   const git = (call, opts = {}) => scan.inSlot(() => {
     inTime() // it may have waited
-    return call({ ...opts, timeoutMs: Math.min(opts.timeoutMs ?? GIT_MS, left()) })
+    return inGit.run(true, () => call({ ...opts, timeoutMs: Math.min(opts.timeoutMs ?? GIT_MS, left()) }))
   })
+  let clock
   const home = env.HOME || os.homedir()
   const own = {
     ...repo,
-    git: bounded((args, opts) => git(o => repo.git(args, o), opts)),
-    gitIn: bounded((cwd, args, opts) => git(o => repo.gitIn(cwd, args, o), opts)),
+    git: needsGit((args, opts) => git(o => repo.git(args, o), opts)),
+    gitIn: needsGit((cwd, args, opts) => git(o => repo.gitIn(cwd, args, o), opts)),
   }
   const ctx = Object.freeze({
-    repo: Object.freeze(own), env, home, configDir: env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), now, left, facts,
+    repo: Object.freeze(own), env, home, configDir: env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), now, left, facts, resolveSshHost,
     hash: value => secretHash(store.key, value),
     allowed: what => store.allowed(what),
     tool: timed((cmd, args, opts = {}) => {
@@ -156,24 +170,27 @@ export function contextFor(scan, { from = Date.now(), timeoutMs, needsNetwork })
     }),
     fetch: bounded(async (url, options = {}) => {
       if (!needsNetwork) throw new TypeError('ctx.fetch: the check says needsNetwork: false')
-      const signals = [life.signal, AbortSignal.timeout(left()), ...(options.signal ? [options.signal] : [])]
-      try { return await globalThis.fetch(url, { ...options, signal: AbortSignal.any(signals) }) } catch (e) {
+      // The reason of the signal is also the error of a body that is still being read.
+      clock ??= setTimeout(() => life.abort(timeout()), left()).unref()
+      const signal = options.signal ? AbortSignal.any([life.signal, options.signal]) : life.signal
+      try { return await globalThis.fetch(url, { ...options, signal }) } catch (e) {
         inTime()
         throw e
       }
     }),
-    files: bounded(async () => {
+    files: needsGit(async () => {
       const { tracked, untracked } = await scan.index()
       return { tracked, untracked }
     }),
-    texts: bounded(async file => readTexts(own, await scan.index(), file)),
-    onRemotes: bounded(async oid => {
+    texts: needsGit(async file => readTexts(own, await scan.index(), file)),
+    onRemotes: needsGit(async oid => {
       if (!OID.test(oid)) throw new TypeError('ctx.onRemotes: not a full object id')
-      const held = await scan.held()
-      return { on: [...new Set(held.filter(r => r.has(oid)).map(r => r.name))].sort(), unsure: held.some(r => !r.isWhole && !r.has(oid)) }
+      const { remotes, tagged } = await scan.held()
+      const on = [...new Set(remotes.filter(r => r.has(oid)).map(r => r.name))].sort()
+      return { on, unsure: remotes.some(r => !r.isWhole && !r.has(oid)) || (on.length === 0 && tagged(oid)) }
     }),
   })
-  return { ctx, cutAt, end: () => life.abort() }
+  return { ctx, cutAt, end: () => { clearTimeout(clock); life.abort(timeout()) } }
 }
 
 // ---------------------------------------------------------------- files
@@ -233,16 +250,36 @@ async function stagedText(repo, oid) {
 
 // ---------------------------------------------------------------- what a remote holds
 
-// {name, has(oid), isWhole}: what the tracking refs of a remote reach. isWhole: what is not in it is
-// not there, as far as this clone knows.
-async function objectsAt({ repo, store, resolveSshHost }, { git }, { url, refs }) {
+// {remotes: [{name, has(oid), isWhole}], tagged(oid)}: what each remote outside this Mac holds, and
+// what a tag reaches that none of them is known to hold.
+async function heldOutside(scan, { git }) {
+  const offsite = scan.repo.remotes.filter(r => r.offsite)
+  if (!offsite.length) return { remotes: [], tagged: () => false }
+  const known = offsite.filter(r => r.refs).map(r => `--glob=${r.refs}*`)
+  // A clone gets tags from its remote, and keeps no record of the ones that it pushed.
+  const [tags, ...remotes] = await Promise.all([objectsFrom(git, ['--tags', '--not', ...known]), ...offsite.map(r => objectsAt(scan, git, r))])
+  return { remotes, tagged: tags.has }
+}
+
+// isWhole: what is not in it is not there, as far as this clone knows.
+async function objectsAt({ repo, store, resolveSshHost }, git, { url, refs }) {
   const { kind, owner, repo: slug, host, path: place } = parseRemote(url, resolveSshHost)
   const name = kind === 'github' ? `${owner}/${slug}`.toLowerCase() : secretHash(store.key, `remote ${host ? `${host} ${place}` : url}`)
   if (!refs) return { name, has: () => false, isWhole: false }
+  // What a force-push replaced was there, and somebody may have it. git leaves out what it cannot
+  // read in a reflog, and says nothing when there is none.
+  const earlier = await git(['rev-list', '--walk-reflogs', `--glob=${refs}*`], { timeoutMs: Infinity })
+  const { has, size, isCut } = await objectsFrom(git, [`--glob=${refs}*`, '--stdin'], `${[...new Set(earlier.split('\n'))].join('\n')}\n`)
+  // No ref at all: this clone has no record of what is there.
+  return { name, has, isWhole: size > 0 && !isCut && !repo.shallow }
+}
+
+// {has(oid), size, isCut}: every object that these revisions reach.
+async function objectsFrom(git, revisions, input) {
   const seen = idSet()
-  let rest = '', isCut = repo.shallow
-  await git(['rev-list', '--objects', '--no-object-names', '--missing=print', `--glob=${refs}*`], {
-    timeoutMs: Infinity,
+  let rest = '', isCut = false
+  await git(['rev-list', '--objects', '--no-object-names', '--missing=print', ...revisions], {
+    timeoutMs: Infinity, input,
     onStdout: piece => {
       const lines = (rest + piece.toString('latin1')).split('\n')
       rest = lines.pop()
@@ -253,8 +290,7 @@ async function objectsAt({ repo, store, resolveSshHost }, { git }, { url, refs }
       }
     },
   })
-  // No ref at all: this clone has no record of what is there.
-  return { name, has: seen.done(), isWhole: seen.size() > 0 && !isCut }
+  return { has: seen.done(), size: seen.size(), isCut }
 }
 
 // Ten million object ids do not fit into a Set. The first eight bytes of each tell them apart.

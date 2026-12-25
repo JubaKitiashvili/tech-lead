@@ -17,6 +17,8 @@
 //   text      fixed words and cleaned names; `list` fills {count} and {worst}
 //   count     what {count} says; for parts it is their number, whatever is given
 //   fix       one of FIXES: a finding without a next step is none
+//   fixFacts  for nextFor (next.mjs). A `command` that cleaning would change is left out: it would name
+//             something else. `rules` and `steps` that are too long are a TypeError
 //   seen      the facts a reviewer needs; required when the class can become urgent. Its keys, and
 //             those of fixFacts, are plain words. With values each value has a `kind`: its own in
 //             values[i].seen when the kinds differ, else the one here. 'private-key' decides the class
@@ -101,7 +103,7 @@ export function finding({
     // Two paths can look the same once they are cleaned; repeats are found with these.
     pathId: hash16(raw), folderId: hash16(path.posix.dirname(path.posix.normalize(raw.replace(/^\/+/, '')))),
     line, target: where, scope: where.scope ?? 'repo', family, evidence: unique(proof), count: bits?.length ?? count, text: cleanText(text, MAX_TEXT), fix,
-    fixFacts: cleaned(fixFacts), seen: cleaned(seen), values: kept, saved: saved || undefined, test: test || undefined, cls, clsPublic, parts: bits,
+    fixFacts: factsForFix(fixFacts), seen: cleaned(seen), values: kept, saved: saved || undefined, test: test || undefined, cls, clsPublic, parts: bits,
   })
 }
 
@@ -151,6 +153,18 @@ function cleaned(x) {
   if (x && typeof x === 'object') return withoutUndefined(Object.fromEntries(Object.entries(x).map(([k, v]) => [k, cleaned(v)])))
   need(x === undefined || x === null || typeof x === 'boolean' || Number.isFinite(x), 'facts are text and numbers')
   return x
+}
+
+// What the owner acts on is whole or not there.
+function factsForFix(facts) {
+  if (!facts) return undefined
+  const { command, ...rest } = facts, out = cleaned(rest)
+  for (const key of ['rules', 'steps']) {
+    if (typeof rest[key] !== 'string') continue
+    out[key] = cleanText(rest[key], Infinity)
+    need(out[key].length <= MAX_TEXT, `${key} is too long`)
+  }
+  return typeof command === 'string' && cleanText(command, MAX_TEXT) === command ? { ...out, command } : out
 }
 
 // ---------------------------------------------------------------- how severe

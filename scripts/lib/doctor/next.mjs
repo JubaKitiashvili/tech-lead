@@ -9,7 +9,8 @@
 //     steps     the exact step in the check's own fixed words, where the sentence here is too
 //               general: 'update web-kit to 2.0.0, a new major version'. It never changes who acts
 //     command   one command line for the owner. Put names in single quotes. It is left out when a
-//               shell could run anything but what it says
+//               shell could run anything but what it says, and finding() leaves it out when cleaning
+//               would change it
 //   quickReady  /tech-lead:quick can work here: a clean tree, `gh`, an origin on github.com
 //   kind        'owner': only the owner can do it. 'edit': an edit in this session, after a yes.
 //               'quick', 'tech-lead', 'skill': the skill named in `skill`. 'print': only shown

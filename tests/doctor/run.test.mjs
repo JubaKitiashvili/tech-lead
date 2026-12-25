@@ -3,10 +3,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import http from 'node:http'
 import path from 'node:path'
+import { PassThrough } from 'node:stream'
 import { spawnSync } from 'node:child_process'
 import { beside, commitObject, fakeHome, gitInFront, makeRepo, pushed, script, tempDir } from './fixture.mjs'
 import { fakeCheck, NOTHING, scanIn } from './scan-fixture.mjs'
+import { parseRemote } from '../../scripts/lib/doctor/remote.mjs'
 import { runChecks } from '../../scripts/lib/doctor/run.mjs'
 import { secretHash } from '../../scripts/lib/doctor/secrets.mjs'
 
@@ -26,7 +29,7 @@ test('ctx has the agreed fields and nothing else', async t => {
   const { env, home } = fakeHome(t), r = makeRepo(t)
   const scan = await scanIn(r.dir, { ...env, SECRET_OF_THE_OWNER: 'x' }, { now: Date.parse('2026-12-24T10:00:00Z') })
   const { value: ctx } = await inCheck(scan, ctx => ctx)
-  const FIELDS = ['allowed', 'configDir', 'env', 'facts', 'fetch', 'files', 'hash', 'home', 'left', 'now', 'onRemotes', 'repo', 'texts', 'tool']
+  const FIELDS = ['allowed', 'configDir', 'env', 'facts', 'fetch', 'files', 'hash', 'home', 'left', 'now', 'onRemotes', 'repo', 'resolveSshHost', 'texts', 'tool']
   assert.deepEqual([Object.keys(ctx).sort(), Object.keys(scan.ctx).sort()], [FIELDS, FIELDS])
   assert.deepEqual([ctx.home, ctx.configDir, ctx.now], [home, path.join(home, '.claude'), Date.parse('2026-12-24T10:00:00Z')])
   assert.equal(ctx.hash('a value'), secretHash(scan.store.key, 'a value'))
@@ -34,6 +37,12 @@ test('ctx has the agreed fields and nothing else', async t => {
   scan.store.allow('npm-names')
   assert.equal(ctx.allowed('npm-names'), true)
   assert.equal(ctx.repo.top, r.dir)
+  // The answer of the scan itself: ssh is asked once.
+  script(path.join(home, 'bin/ssh'), `echo x >> '${home}/asked'; echo "hostname github.com"; echo "port 22"`)
+  r.git('remote', 'add', 'origin', 'git@work:me/app.git')
+  const aliased = await scanIn(r.dir, { ...env, PATH: `${home}/bin:${env.PATH}` })
+  const { value: found } = await inCheck(aliased, ctx => parseRemote('git@work:me/app.git', ctx.resolveSshHost))
+  assert.deepEqual([found.kind, found.owner, fs.readFileSync(path.join(home, 'asked'), 'utf8')], ['github', 'me', 'x\n'])
   const other = await scanIn(r.dir, { ...env, CLAUDE_CONFIG_DIR: '/else/where' })
   assert.equal(other.ctx.configDir, '/else/where')
 })
@@ -191,7 +200,97 @@ test('onRemotes is unsure when a remote was never fetched, cannot be believed, o
   assert.deepEqual(await ask(shallow), { on: [], unsure: true })
 })
 
+// A key that was pushed inside a branch of two commits, and then replaced by a force-push.
+function forcePushed(t, config = []) {
+  const r = makeRepo(t, { files: { 'a.txt': 'first\n' } })
+  for (const [key, value] of config) r.git('config', key, value)
+  pushed(r, 'https://github.com/me/app')
+  const first = r.git('rev-parse', 'HEAD')
+  r.write('a.txt', 'key\n'); r.commit('with the key')
+  const key = commitObject(r, 'a.txt'), commit = r.git('rev-parse', 'HEAD')
+  r.write('a.txt', 'more\n'); r.commit('more')
+  const push = () => r.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+  push()
+  r.git('reset', '-q', '--hard', first)
+  r.write('a.txt', 'clean\n'); r.commit('without'); push()
+  return { r, key, commit, clean: commitObject(r, 'a.txt') }
+}
+
+test('onRemotes: a version that was pushed and then replaced by a force-push was there', async t => {
+  const { env } = fakeHome(t), { r, key, commit, clean } = forcePushed(t)
+  r.write('a.txt', 'local\n'); r.commit('never pushed')
+  const local = commitObject(r, 'a.txt')
+  r.write('a.txt', 'amended\n'); r.git('add', '-A'); r.git('commit', '-q', '--amend', '-m', 'also never pushed')
+  const { ctx } = await scanIn(r.dir, env)
+  const there = { on: ['me/app'], unsure: false }, here = { on: [], unsure: false }
+  assert.deepEqual(await Promise.all([key, commit, clean, local, commitObject(r, 'a.txt')].map(ctx.onRemotes)), [there, there, there, here, here])
+  r.git('tag', 'old', commit) // that it was there is known, whatever else may be
+  assert.deepEqual(await (await scanIn(r.dir, env)).ctx.onRemotes(key), there)
+})
+
+test('onRemotes without a reflog, or with one that cannot be read, says what the refs say', async t => {
+  const { env } = fakeHome(t), off = forcePushed(t, [['core.logAllRefUpdates', 'false']])
+  assert.equal(fs.existsSync(path.join(off.r.dir, '.git/logs/refs/remotes')), false)
+  const ask = async ({ r, key, clean }) => { const { ctx } = await scanIn(r.dir, env); return [(await ctx.onRemotes(key)).on, (await ctx.onRemotes(clean)).on] }
+  assert.deepEqual(await ask(off), [[], ['me/app']])
+  const locked = forcePushed(t), log = path.join(locked.r.dir, '.git/logs/refs/remotes/origin/main')
+  fs.writeFileSync(log, `no line of a reflog\n${'f'.repeat(40)}`)
+  assert.deepEqual((await ask(locked))[1], ['me/app'])
+  fs.chmodSync(log, 0)
+  assert.deepEqual((await ask(locked))[1], ['me/app'])
+})
+
+test('onRemotes: what only a tag reaches may have been pushed with it', async t => {
+  const { env } = fakeHome(t), r = makeRepo(t, { files: { 'a.txt': 'first\n' } }), first = commitObject(r, 'a.txt')
+  r.git('checkout', '-q', '-b', 'side'); r.write('a.txt', 'side\n'); r.commit('side'); r.git('tag', '-a', 'v1', '-m', 'v1')
+  const side = commitObject(r, 'a.txt')
+  r.git('checkout', '-q', 'main'); r.git('branch', '-q', '-D', 'side'); r.write('a.txt', 'local\n'); r.commit('local')
+  const local = commitObject(r, 'a.txt'), ask = async oid => (await scanIn(r.dir, env)).ctx.onRemotes(oid)
+  assert.deepEqual(await ask(side), { on: [], unsure: false }) // there is no remote that could have it
+  pushed(r, 'https://github.com/me/app', { commit: 'HEAD~1' })
+  assert.deepEqual([await ask(side), await ask(first), await ask(local)], [{ on: [], unsure: true }, { on: ['me/app'], unsure: false }, { on: [], unsure: false }])
+})
+
+test('onRemotes in a partial clone: what it knows of is there, of the rest it is not sure', async t => {
+  const { env } = fakeHome(t), up = makeRepo(t, { files: { 'a.txt': 'a\n' } }), dir = beside(up, 'partial'), missing = commitObject(up, 'a.txt')
+  up.write('a.txt', 'b\n'); up.commit('second')
+  up.git('tag', 'v1', 'HEAD~1')
+  up.git('config', 'uploadpack.allowFilter', 'true')
+  up.git('clone', '-q', '--filter=blob:none', `file://${up.dir}`, dir)
+  up.git('-C', dir, 'remote', 'set-url', 'origin', 'https://github.com/me/app')
+  const { ctx, repo } = await scanIn(dir, env)
+  assert.equal(repo.partial, true)
+  assert.deepEqual(await Promise.all([missing, commitObject(up, 'a.txt'), 'a'.repeat(40)].map(ctx.onRemotes)), [{ on: ['me/app'], unsure: false }, { on: ['me/app'], unsure: false }, { on: [], unsure: true }])
+})
+
 // ---------------------------------------------------------------- time and processes
+
+test('chains of git calls that start together do not wait for each other, and one inside another fails at once', async t => {
+  const r = makeRepo(t, { files: { 'a.txt': 'a\n' } }), { env } = fakeHome(t), scan = await scanIn(r.dir, env), begun = Date.now()
+  const chain = async ctx => {
+    const pipe = new PassThrough()
+    const [, types] = await Promise.all([
+      ctx.repo.git(['rev-list', '--objects', '--no-object-names', '--all'], { onStdout: piece => { pipe.write(piece) } }).then(() => pipe.end()),
+      ctx.repo.git(['cat-file', '--batch-check=%(objecttype)'], { input: pipe }),
+    ])
+    ctx.facts.types = [...(ctx.facts.types ?? []), types]
+    return NOTHING
+  }
+  const { facts, notChecked } = await runChecks(scan.ctx, ['a', 'b', 'c', 'd', 'e', 'f'].map(id => fakeCheck(id, chain)))
+  assert.deepEqual([facts.types, notChecked], [Array(6).fill('commit\ntree\nblob'), []])
+
+  for (const call of [ctx => ctx.repo.git(['remote']), ctx => ctx.repo.gitIn(r.dir, ['remote']), ctx => ctx.files(), ctx => ctx.texts('a.txt'), ctx => ctx.onRemotes('a'.repeat(40))]) {
+    const codes = []
+    const { error } = await inCheck(scan, async ctx => {
+      await ctx.repo.git(['rev-parse', 'HEAD'], { onStdout: () => { codes.push(call(ctx).then(() => 'ran', e => e.constructor.name)) } })
+      await ctx.repo.git(['cat-file', '--batch-check'], { input: (async function* () { await call(ctx); yield '' })() })
+    })
+    assert.deepEqual([await Promise.all(codes), error?.constructor.name], [['TypeError'], 'TypeError'], String(call))
+    assert.match(error.message, /inside/)
+    assert.equal((await inCheck(scan, call)).error, undefined, 'outside it works')
+  }
+  assert.ok(Date.now() - begun < 8000)
+})
 
 test('at most four git processes at once, and a waiting call gives up with its check', async t => {
   const r = makeRepo(t), dir = tempDir(t)
@@ -273,4 +372,21 @@ test('fetch: only for a check that says so, and it ends with the check', async t
   await runChecks(scan.ctx, [fakeCheck('leaver', async ctx => { ctx.fetch('https://example.com/3'); return NOTHING }, { needsNetwork: true })])
   await wait(20)
   assert.equal(signals.length, 2)
+})
+
+test('fetch: the time that ends while the answer is read is TIMEOUT too', async t => {
+  const r = makeRepo(t), { env } = fakeHome(t)
+  const server = http.createServer((_, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.write('{"a":') })
+  t.after(() => { server.closeAllConnections(); server.close() })
+  await new Promise(resolve => { server.listen(0, '127.0.0.1', resolve) })
+  const url = `http://127.0.0.1:${server.address().port}/`, scan = await scanIn(r.dir, env)
+  const reads = [res => res.json(), res => res.text(), async res => { for await (const _ of res.body); }]
+  for (const read of reads) for (const options of [{}, { signal: AbortSignal.timeout(15000) }]) {
+    // In time for the check to return what it has: the runner has nothing to say.
+    const { error, notChecked } = await inCheck(scan, async ctx => read(await ctx.fetch(url, options)), { needsNetwork: true, timeoutMs: 500 })
+    assert.deepEqual([error?.code, notChecked], ['TIMEOUT', []], `${read} ${error}`)
+  }
+  // A limit of the check's own keeps its own name.
+  const { error } = await inCheck(scan, async ctx => (await ctx.fetch(url, { signal: AbortSignal.timeout(100) })).json(), { needsNetwork: true })
+  assert.equal(error.name, 'TimeoutError')
 })

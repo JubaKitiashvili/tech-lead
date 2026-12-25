@@ -13,7 +13,8 @@
 //   needsDatabase    false
 //   timeoutMs        its own limit; the scan's limit holds too
 //   applies(ctx)     -> boolean, from ctx.repo, ctx.env and the like. false means that nothing it
-//                    could look at exists: its saved results are removed, those of the machine too
+//                    could look at exists: its saved results are removed, those of the machine too.
+//                    So only when that is certain; when in doubt true
 //   run(ctx)         -> Promise<CheckResult>; both are in ../run.mjs and ../context.mjs
 // }
 export const CHECKS = registry([])

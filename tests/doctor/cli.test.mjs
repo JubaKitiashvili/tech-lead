@@ -7,7 +7,7 @@ import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 import { beside, fakeHome, gitInFront, makeRepo, pushed, script, tempDir, treeHash } from './fixture.mjs'
-import { doctor, DOCTOR, fakeCheck, NOTHING, scanIn } from './scan-fixture.mjs'
+import { doctor, DOCTOR, fakeCheck, NOT_LOOKED, NOTHING, scanIn } from './scan-fixture.mjs'
 import { FAKE_FETCH, fakeFetch } from './fake-fetch.mjs'
 import { cli } from '../../scripts/doctor.mjs'
 import { CHECKS, registry } from '../../scripts/lib/doctor/checks/index.mjs'
@@ -266,10 +266,17 @@ test('a result of another form is an error of that check, and nothing of it is s
     { done: [{ target, findings: [{ ...f, group: 'work' }] }], targets: [target] }, { done: [{ target, findings: [{ ...f, text: undefined }] }], targets: [target] }, { done: [{ target, findings: [{ ...f, fix: 'other' }] }], targets: [target] },
     { done: [{ target: { wt: 'ffffffff', name: 'x' }, findings: [] }], targets: null }, { done: [{ target: { wt: null, name: 'a b' }, findings: [] }], targets: null }, { done: [{ target: { wt: null, name: 'y' }, findings: [f] }], targets: null },
     { ...NOTHING, notChecked: [{ reason: 'x', kind: 'other', text: 'x' }] }, { ...NOTHING, collapsed: [{ text: 'x' }] }, { ...NOTHING, offers: [{ skill: 'x', mode: 'now', text: 'x' }] },
+    { ...NOTHING, offers: [{ skill: 'x', mode: 'ask', text: 'x', args: ['x'] }] }, { ...NOTHING, offers: [{ skill: 'x', mode: 'ask', text: 'x', command: 1 }] },
+    // Could not look, and yet "nothing exists any more".
+    { ...NOTHING, notChecked: [{ reason: 'login', kind: 'needs-you', text: 'log in' }] },
+    // The first target is good, and must not be saved either.
+    ...[...['x', `work-${f.id.slice(4)}`, undefined].map(id => ({ ...f, id, target: { wt: null, name: 'y' } })), { ...f, target: { wt: null, name: 'z' } }, { ...f, target: { wt: 'ffffffff', name: 'y' } }].map(wrong => ({ done: [{ target: HISTORY, findings: [{ ...f, target: HISTORY }] }, { target: { wt: null, name: 'y' }, findings: [wrong] }], targets: null })),
+    { done: [{ target: HISTORY, findings: [] }], targets: [HISTORY, { wt: null, name: 'a b' }] }, { done: [{ target: HISTORY, findings: [] }], partial: [{ target: { wt: 'ffffffff', name: 'y' }, findings: [] }], targets: null },
   ]) {
     const out = await scan([good, fakeCheck('bad', async () => result)])
     assert.deepEqual(out.needs_you.map(x => [x.check, x.reason]), [['bad', 'error']], JSON.stringify(result))
     assert.deepEqual([out.items.map(x => x.check).sort(), out.checks_run, out.stale.length], [['bad', 'good'], 1, 1])
+    assert.equal(stateText(state).includes('"name":"history"'), false, JSON.stringify(result))
   }
   assert.ok(stateText(state).includes('"check":"bad"'))
 })
@@ -306,7 +313,7 @@ test('an item has the agreed fields and its next step', async t => {
 
 test('not-available is printed on the first scan only, needs-you on both', async t => {
   const { scan } = setUp(t)
-  const says = text => [fakeCheck('a', async () => ({ ...NOTHING, notChecked: [{ reason: 'lockfile', kind: 'not-available', text }, { reason: 'login', kind: 'needs-you', text: 'log in', fix: 'gh auth login' }] }))]
+  const says = text => [fakeCheck('a', async () => ({ ...NOT_LOOKED, notChecked: [{ reason: 'lockfile', kind: 'not-available', text }, { reason: 'login', kind: 'needs-you', text: 'log in', fix: 'gh auth login' }] }))]
   const first = await scan(says('yarn.lock is not read')), second = await scan(says('yarn.lock is not read'))
   assert.deepEqual([first.not_available, second.not_available], [[{ check: 'a', reason: 'lockfile', text: 'yarn.lock is not read' }], []])
   assert.deepEqual(first.needs_you, [{ check: 'a', reason: 'login', text: 'log in', fix: 'gh auth login' }])
@@ -316,11 +323,11 @@ test('not-available is printed on the first scan only, needs-you on both', async
 })
 
 test('collapsed findings are one line per check and rule, offers and the deep scan are passed on', async t => {
-  const { scan } = setUp(t), offer = { skill: 'claude-security:claude-security', args: '', mode: 'ask', text: 'a deep scan' }
+  const { scan } = setUp(t), offer = { skill: 'claude-security:claude-security', args: '', mode: 'ask', text: 'a deep scan', command: 'claude plugin list' }
   const inTest = n => target => Array.from({ length: n }, (_, i) => secret('a', target, [value(1, { certainty: 'look' }), value(2, { certainty: 'look' })], { path: `tests/${i}.txt`, test: true }))
-  const out = await scan([finds('a', inTest(3)), fakeCheck('b', async () => ({ ...NOTHING, collapsed: [{ text: 'two\nlines', count: 2 }], offers: [offer], facts: { deepScan: 'never' } }))])
+  const out = await scan([finds('a', inTest(3)), fakeCheck('b', async () => ({ ...NOTHING, collapsed: [{ text: 'two\nlines', count: 2 }], offers: [{ ...offer, text: 'a deep\nscan', other: 'x' }, { ...offer, skill: 'a\nb', args: 'c\nd', command: "rm 'a\nb'" }], facts: { deepScan: 'never' } }))])
   assert.deepEqual(out.collapsed, [{ text: 'two lines', count: 2 }, { text: '2 keys in a file; the same in 2 more places', count: 6 }])
-  assert.deepEqual([out.items, out.offers, out.deep_scan], [[], [offer], 'never'])
+  assert.deepEqual([out.items, out.offers, out.deep_scan], [[], [offer, { skill: 'a b', args: 'c d', mode: 'ask', text: 'a deep scan' }], 'never'])
   assert.equal((await scan([finds('a', inTest(1))])).collapsed[0].text, '2 keys in a file')
 })
 
@@ -359,6 +366,26 @@ test('a check that fails closes nothing: its items stay, named as not looked at 
   assert.deepEqual((await scan([network({ applies: () => false })], ['--offline'])).needs_you, [])
   const clean = await scan([finds('a', () => [])])
   assert.deepEqual([clean.items, clean.stale], [[], []])
+})
+
+test('a check that could not look closes nothing: "log in" leaves the alert there, as stale', async t => {
+  const { scan } = setUp(t), target = { wt: null, name: 'dependabot' }
+  const github = result => [fakeCheck('github', async () => result)]
+  const { id, rev } = one((await scan(github({ done: [{ target, findings: [plain('github', target)] }], targets: [target] }))).items)
+  const out = await scan(github({ ...NOT_LOOKED, notChecked: [{ reason: 'login', kind: 'needs-you', text: 'log in' }] }))
+  assert.deepEqual([one(out.items).id, out.stale, out.needs_you.map(x => x.reason)], [id, [{ id, rev }], ['login']])
+})
+
+test('an item that was not looked at now says when it was', async t => {
+  const { scan } = setUp(t), later = { env: { TECH_LEAD_NOW: '2026-12-26T01:00:00.000Z' } }
+  const quick = finds('quick', target => [plain('quick', target)]), full = finds('full', target => [plain('full', target)], { when: 'full' })
+  const seen = out => [Object.fromEntries(out.items.map(f => [f.check, f.lastSeen])), out.stale.length]
+  assert.deepEqual(seen(await scan([quick, full])), [{ quick: undefined, full: undefined }, 0])
+  assert.deepEqual(seen(await scan([quick, full], ['--quick'], later)), [{ quick: undefined, full: '2026-12-24' }, 0])
+  assert.deepEqual(seen(await scan([throws('quick', new Error('x')), full], [], later)), [{ quick: '2026-12-26', full: undefined }, 1])
+  // Seen in part, but all of it.
+  const some = fakeCheck('quick', async ctx => ({ ...NOT_LOOKED, partial: [{ target: here(ctx), findings: [plain('quick', here(ctx))] }] }))
+  assert.deepEqual(seen(await scan([some, full], [], later)), [{ quick: undefined, full: undefined }, 0])
 })
 
 test('the target that is gone, and a check that no longer applies, close their items', async t => {
@@ -514,6 +541,21 @@ test('judge sees the class that scan showed, also behind an ssh alias and with t
   assert.equal(refused.reason, 'unknown-id', JSON.stringify(refused))
 })
 
+test('a key that a force-push took away again is urgent in a public repository, and never "no copy found"', async t => {
+  const { scan, r } = setUp(t, { files: { 'a.txt': 'clean' } })
+  pushed(r, 'https://github.com/me/app')
+  const first = r.git('rev-parse', 'HEAD')
+  r.write('a.txt', 'a key'); r.commit('key')
+  const oid = r.git('rev-parse', 'HEAD:a.txt')
+  const leaks = fakeCheck('leaks', async ctx => ({ done: [{ target: HISTORY, findings: [secret('leaks', HISTORY, [value(1, await ctx.onRemotes(oid))])] }], targets: [HISTORY], facts: { visibility: { 'me/app': 'public' } } }))
+  const before = one((await scan([leaks])).items)
+  assert.deepEqual([before.cls, /no copy found/.test(before.text)], ['convenient', true])
+  r.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+  r.git('update-ref', 'refs/remotes/origin/main', first)
+  const after = one((await scan([leaks])).items)
+  assert.deepEqual([after.cls, after.text], ['urgent', '1 keys in a file'])
+})
+
 // ---------------------------------------------------------------- the process
 
 test('fake-fetch: recorded answers, every other address fails, requests are written down', async t => {
@@ -582,4 +624,17 @@ test('stack: names of our own list with their major versions, and nothing else o
   const { env, r } = setUp(t, { files: { 'package.json': json({ next: '16.0.0' }), 'apps/web/package.json': json({ astro: '^6.0.0' }), 'node_modules/x/package.json': json({ vue: '3.0.0' }), 'tests/fixtures/x/package.json': json({ vue: '3.0.0' }) } })
   fs.symlinkSync('/etc/hosts', path.join(r.dir, 'go.mod'))
   assert.deepEqual(doctor(env, ['scan', '--dir', r.dir]).json.repo.stack, ['Next.js 16', 'Astro 6'])
+})
+
+test('the title takes no time from the checks, and is there when they end first', async t => {
+  const { scan } = setUp(t, { files: { 'package.json': '{"dependencies":{"next":"16.0.0"}}' } }), dir = tempDir(t)
+  // git is asked for the files first, and answers only after the check has run.
+  const slow = gitInFront(t, `case "$*" in *ls-files*) touch '${dir}/asked'; until [ -e '${dir}/ran' ]; do sleep 0.02; done; sleep 0.2;; esac`)
+  const check = fakeCheck('a', async () => {
+    while (!fs.existsSync(path.join(dir, 'asked'))) await wait(10)
+    fs.writeFileSync(path.join(dir, 'ran'), '')
+    return NOTHING
+  })
+  const out = await scan([check], [], { env: { PATH: slow.PATH }, limitMs: 8000 })
+  assert.deepEqual([out.repo.stack, out.checks_run, out.needs_you], [['Next.js 16'], 1, []])
 })

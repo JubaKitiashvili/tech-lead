@@ -9,6 +9,8 @@
 //   resolveSshHost: from sshHosts, so that `origin` may be an ssh alias.
 // Store:
 //   key                      Buffer for secretHash
+//   checkTarget(check, target, findings?) -> the target as it is saved; a TypeError when saveTarget or
+//                            prune would not take it
 //   saveTarget(check, target, findings) -> boolean: false when a scan that started later was there;
 //                            `list` of this store then calls the findings of this target stale
 //   prune(check, targets)    removes this check's results for targets that are gone. targets: ALL
@@ -22,7 +24,8 @@
 //   list({checks?, tried?, done?}) -> Finding[]: the saved findings of this worktree, the repository
 //                            and the machine, assessed and ranked, without the dismissed ones. tried:
 //                            check ids of this scan, done: the targets they finished; the other
-//                            findings of these checks are `stale`
+//                            findings of these checks are `stale`. lastSeen: when the finding was last
+//                            looked at (an ISO instant), absent when this store has saved it
 //   judge([{id, rev, as, reason}]) -> [{id, status, cls}]: all of them, or nothing is written
 // status: 'open', or the `as` of the newest judgement that covers the finding.
 //
@@ -286,18 +289,17 @@ export function openState(repo, { env = process.env, now = Date.now(), wt, order
     return dir ? namesIn(dir).map(file => re.exec(file)).filter(Boolean).map(m => ({ file: path.join(dir, m[0]), parts: m })) : []
   }
   const isNewer = (record, field) => record !== null && Date.parse(record[field]) > time
-  // The target as it is saved.
-  const targetFor = (check, target) => {
+  function checkTarget(check, given, findings = []) {
     if (!WORD.test(check)) throw new TypeError('state: check')
-    const checked = checkedTarget(target)
-    if (checked.wt !== null && checked.wt !== here) throw new TypeError('state: the target is of another worktree')
-    return checked
+    const target = checkedTarget(given)
+    if (target.wt !== null && target.wt !== here) throw new TypeError('state: the target is of another worktree')
+    if (findings.some(f => f.check !== check || targetKey(f.target) !== targetKey(target))) throw new TypeError('state: a finding of another check or target')
+    return target
   }
   const written = new Set() // names of the results that this store has saved
 
   function saveTarget(check, given, findings) {
-    const target = targetFor(check, given), name = `${check}.${targetKey(target)}.json`
-    if (findings.some(f => f.check !== check || targetKey(f.target) !== targetKey(target))) throw new TypeError('state: a finding of another check or target')
+    const target = checkTarget(check, given, findings), name = `${check}.${targetKey(target)}.json`
     const file = path.join(sub(homeOf(target.scope), 'checks', true), name)
     const old = readRecord(file, isResult)
     if (isNewer(old, 'started')) return false
@@ -309,7 +311,7 @@ export function openState(repo, { env = process.env, now = Date.now(), wt, order
 
   function prune(check, targets) {
     if (!Array.isArray(targets)) throw new TypeError('state: targets is a list')
-    const keep = new Set(targets.map(target => targetKey(targetFor(check, target)))), alive = new Set(repo.worktrees.map(w => w.id))
+    const keep = new Set(targets.map(target => targetKey(checkTarget(check, target)))), alive = new Set(repo.worktrees.map(w => w.id))
     for (const home of [own, machine]) {
       for (const { file, parts } of filesIn(home, 'checks', RESULT)) {
         if (parts[1] !== check || keep.has(parts[2])) continue
@@ -384,8 +386,8 @@ export function openState(repo, { env = process.env, now = Date.now(), wt, order
       if (!result || (result.target.wt !== null && result.target.wt !== here)) return []
       // Another check may have finished a target of the same name. The time does not tell: a fixed clock
       // gives two scans the same one.
-      const isStale = tried.includes(check) && !(finished.has(target) && written.has(name))
-      return result.findings.map(f => ({ ...f, stale: isStale }))
+      const isSeen = finished.has(target) && written.has(name)
+      return result.findings.map(f => ({ ...f, stale: tried.includes(check) && !isSeen, ...(!isSeen && { lastSeen: result.started }) }))
     }))
   }
 
@@ -423,7 +425,7 @@ export function openState(repo, { env = process.env, now = Date.now(), wt, order
 
   const word = what => { if (!WORD.test(what)) throw new TypeError('state: allow takes a fixed word'); return what }
   return {
-    key, saveTarget, prune, visibility, list, judge,
+    key, checkTarget, saveTarget, prune, visibility, list, judge,
     assess: findings => weigh(findings).map(x => x.after),
     firstTime: what => mark(path.join(sub(own, 'shown', true), hash16(what))),
     allow: what => { mark(path.join(sub(own, 'allowed', true), word(what))) },

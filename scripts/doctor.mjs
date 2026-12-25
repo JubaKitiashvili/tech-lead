@@ -16,10 +16,12 @@
 //           not_available:[{check, reason, text}], stale:[{id, rev}], offers:[{skill, args, mode, text,
 //           command?}], deep_scan}
 //        items: every urgent one, and others up to ten in all; ranked. {id, rev, cls, status, check,
-//           rule, path, line?, count, text, next:{kind, text, skill?, command?}, seen?, partial?}.
+//           rule, path, line?, count, text, next:{kind, text, skill?, command?}, seen?, partial?, lastSeen?}.
 //           partial: found, but the check did not come to its end; it has no rev and cannot be judged
 //        more: how many items of each class are open and not in items
-//        stale: the open items, in items or in more, that this scan did not look at again
+//        lastSeen: the day (yyyy-mm-dd, UTC) of the last look, for every item that this scan did not look
+//           at: its check does not run with --quick, or could not look. Nobody knows if it still holds
+//        stale: of these the ones, in items or in more, whose check was to run now and could not look
 //        not_available: each only the first time in this repository
 //        --quick: only the checks that read files and git, 9 s instead of 55 s
 //        --offline: without the checks that need the network, which are then in needs_you
@@ -90,10 +92,10 @@ const COMMANDS = {
   async scan({ opts, groups }, env, now, { checks, limitMs = opts.quick ? QUICK_MS : FULL_MS, strays }) {
     const { repo, store, ctx } = await openScan(opts.dir ?? '.', { env, now, limitMs, order: checks.map(check => check.id), offline: Boolean(opts.offline) })
     if (opts['allow-npm-names']) store.allow('npm-names')
-    const stack = await stackOf(ctx)
-    const found = await runChecks(ctx, checks.filter(check => groups.includes(check.group) && (!opts.quick || check.when === 'quick')), { groups })
+    const title = stackOf(ctx) // beside the checks: they share the time
+    const found = await runChecks(ctx, checks.filter(check => groups.includes(check.group) && (!opts.quick || check.when === 'quick')), { groups, alongside: title })
     for (const code of new Set(strays)) found.notChecked.push({ check: 'doctor', reason: 'error', kind: 'needs-you', text: `a check left an error behind (${code}), so something may be missing; scan again` })
-    return report(found, { repo, store, stack, all: opts.all })
+    return report(found, { repo, store, stack: await title, all: opts.all })
   },
 
   async judge({ opts }, env, now, { checks, limitMs = QUICK_MS }) {
@@ -127,9 +129,9 @@ function report({ findings, collapsed, notChecked, offers, checksRun, facts }, {
   }
 }
 
-function item({ id, rev, cls, status, check, rule, path: file, line, count, text, fix, fixFacts, seen, partial }, facts) {
+function item({ id, rev, cls, status, check, rule, path: file, line, count, text, fix, fixFacts, seen, partial, lastSeen }, facts) {
   const next = nextFor(fix, { ...fixFacts, path: file }, { quickReady: Boolean(facts.quickReady) })
-  const all = { id, rev, cls, status, check, rule, path: file, line, count, text, next, seen, partial }
+  const all = { id, rev, cls, status, check, rule, path: file, line, count, text, next, seen, partial, lastSeen: lastSeen?.slice(0, 10) }
   return Object.fromEntries(Object.entries(all).filter(([, v]) => v !== undefined))
 }
 

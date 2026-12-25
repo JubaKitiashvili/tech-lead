@@ -2,6 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { fakeHome, makeRepo } from './fixture.mjs'
+import { sha256Hex } from '../../scripts/lib/canonical.mjs'
 import { finding, FIXES } from '../../scripts/lib/doctor/finding.mjs'
 import { openRepo } from '../../scripts/lib/doctor/git-read.mjs'
 import { nextFor } from '../../scripts/lib/doctor/next.mjs'
@@ -64,4 +65,15 @@ test('a command is given only when a shell would run exactly what is written', (
   for (const bad of ['git push origin a;reboot', 'git push origin $(reboot)', 'git push `x`', 'a && b', 'a | b', 'a > b', 'a\nb', "git push 'a' b'", 'git push "a$(b)"', 'ls *', 'ls ~root', 'a # b', '', 3, 'git push <secret 40 chars lower>']) {
     assert.equal(command(bad), undefined, String(bad))
   }
+})
+
+test('finding: a command that cleaning would change is left out, rules and steps are never cut', () => {
+  const made = fixFacts => finding({ check: 'x', group: 'work', rule: 'r', target: { wt: null, name: 'x' }, evidence: ['abcdef0123456789'], count: 1, text: 't', fix: 'keep-work', cls: 'convenient', fixFacts }).fixFacts
+  const good = { command: "git worktree remove '/Users/me/my work'", steps: 'remove it', rules: '3, 7' }
+  assert.deepEqual(made(good), good)
+  // Two spaces, a character nobody sees, a commit id, one that is too long.
+  for (const name of ['a  b', 'a\u200bb', 'a\nb', sha256Hex('x').slice(0, 40), 'long/'.repeat(200)]) assert.deepEqual(made({ ...good, command: `git worktree remove '${name}'` }), { steps: good.steps, rules: good.rules }, name)
+  for (const facts of [{ steps: 'step '.repeat(200) }, { rules: '3, '.repeat(400) }]) assert.throws(() => made(facts), TypeError)
+  const long = `${'step '.repeat(60)}end`
+  assert.equal(made({ steps: long }).steps, long)
 })
