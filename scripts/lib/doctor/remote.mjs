@@ -12,8 +12,11 @@
 //   `ssh -G`, what the owner's ssh settings say about the hosts in urls.
 // samePlace(url, pushUrls, {env, roots, timeoutMs}) -> Promise<boolean>: every push URL surely
 //   leads to the repository at url. When in doubt, false.
+// areElsewhere(urls, {env, roots, timeoutMs}) -> Promise<boolean>: each of them surely leads to another computer:
+//   isOffsite, and neither a command nor this Mac under the name of a host. When in doubt, false.
 // hasPlainRefs(name, settings) -> boolean: refs/remotes/<name>/ is written by the usual fetch
 //   rule of this remote and by nothing else. settings: [[key, value]] of the remote.* settings.
+import os from 'node:os'
 import { childEnv, tool } from './exec.mjs'
 
 const SSH_MS = 3000
@@ -137,6 +140,21 @@ export async function samePlace(url, pushUrls, { env, roots, timeoutMs }) {
   }
   const want = placeOf(url)
   return want !== null && others.every(p => placeOf(p) === want)
+}
+
+const isThisMac = host => {
+  const name = host.replace(/^\[(.*)\]$/, '$1').toLowerCase().replace(/\.$/, ''), own = os.hostname().toLowerCase().replace(/\.local$/, '')
+  return /(?:^|\.)localhost$|^127\.|^0(?:\.|$)|^::1?$|^::ffff:(?:127\.|7f)/.test(name) || name.replace(/\.local$/, '') === own
+    || Object.values(os.networkInterfaces()).flat().some(x => x.address.toLowerCase() === name)
+}
+export async function areElsewhere(urls, { env, roots, timeoutMs }) {
+  const resolve = await sshHosts(urls, { env, roots, timeoutMs })
+  return urls.every(url => {
+    const at = isOffsite(url) ? splitAddress(url) : null, host = at?.host.replace(/^\[(.*)\]$/, '$1')
+    if (!host || isThisMac(host)) return false
+    const { found, unsure } = locate(url, resolve)
+    return found.kind !== 'unparsed' && !unsure && (!isSsh(at.scheme) || FORGES.has(host) || !isThisMac(resolve(host).host ?? resolve(host)))
+  })
 }
 
 // The full name git gives to the target of a fetch rule.

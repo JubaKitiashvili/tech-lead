@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { fakeHome, tempDir } from './fixture.mjs'
-import { branch, cloned, clonedPlain, commitIn, lacks, look, losesNothing, names, next, none, one, save, worktree } from './work-fixture.mjs'
+import { branch, cloned, clonedPlain, commitIn, lacks, look, losesNothing, names, next, none, one, pushMain, save, worktree } from './work-fixture.mjs'
 
 test('worktrees: left over for 14 days, clean and with nothing unpushed', async t => {
   const r = clonedPlain(t).away()
@@ -126,7 +126,7 @@ test('worktrees: those of Orca and of Claude Code are not ours to judge', async 
 })
 
 test('worktrees: a left-over one with everything in it, and a long name, still fits', async t => {
-  const long = name => `${name}-${'with-a-long-name-'.repeat(6)}`, r = cloned(t); save(r, 90, { '.gitignore': '*.own\n' }); r.git('push', '-q', 'origin', 'main'); r.away()
+  const long = name => `${name}-${'with-a-long-name-'.repeat(6)}`, r = cloned(t); save(r, 90, { '.gitignore': '*.own\n' }); pushMain(r); r.away()
   const dir = worktree(r, long('left'), 31, { args: ['--detach'] }), bin = tempDir(t), { env } = fakeHome(t)
   commitIn(r, dir, { 'x.js': 'x\n' }, { 'x.js': null })
   for (const name of ['a', 'b', 'c', 'd']) fs.writeFileSync(path.join(dir, `${long(name)}.own`), 'x')

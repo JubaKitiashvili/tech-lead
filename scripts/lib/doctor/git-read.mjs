@@ -56,7 +56,7 @@ import path from 'node:path'
 import { childEnv, findTool, isInside, tool } from './exec.mjs'
 import { checkedArgs } from './git-commands.mjs'
 import { listInside, readInside } from './read.mjs'
-import { hasPlainRefs, isOffsite, samePlace } from './remote.mjs'
+import { areElsewhere, hasPlainRefs, isOffsite, samePlace } from './remote.mjs'
 
 const CALL_MS = 10000
 const MAX_WORKTREES = 1000
@@ -629,7 +629,8 @@ async function readRemote(ask, session, name, settings) {
     && await samePlace(url, pushUrls, { env, roots, timeoutMs: Math.min(3000, deadline - Date.now()) })
   // git writes these refs after a fetch and after a push. Many forks have a word such as no_push as the
   // push address, which leads nowhere, so that no push to it can work.
-  const isNowhere = to => to === '/dev/null' || (!to.includes('/') && !roots.some(root => [to, `${to}.git`].some(name => fs.existsSync(path.join(root, name)))))
-  const isHeld = isOffsite(url) && hasPlainRefs(name, settings) && pushUrls.every(to => isOffsite(to) || isNowhere(to))
+  const isNowhere = to => to === '/dev/null' || (!to.includes('/') && !isOffsite(to) && !roots.some(root => [to, `${to}.git`].some(name => fs.existsSync(path.join(root, name)))))
+  const isHeld = believed ? isOffsite(url) : isOffsite(url) && hasPlainRefs(name, settings)
+    && await areElsewhere([url, ...pushUrls.filter(to => !isNowhere(to))], { env, roots, timeoutMs: Math.min(3000, deadline - Date.now()) })
   return { name, url, pushUrls, offsite: isOffsite(url), refs: believed ? `refs/remotes/${name}/` : null, holds: isHeld ? `refs/remotes/${name}/` : null }
 }

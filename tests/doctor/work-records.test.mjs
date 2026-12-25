@@ -1,10 +1,11 @@
 // tests/doctor/work-records.test.mjs
-// The check `worktrees`: records of worktrees whose folder is gone.
+// The check `worktrees`: records of worktrees whose folder is gone, and submodules, whose git folder lies in the record.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { branch, cloned, clonedPlain, commitIn, gitAt, lacks, losesNothing, next, none, one, worktree } from './work-fixture.mjs'
+import { beside, fakeHome, script, tempDir } from './fixture.mjs'
+import { cloned, clonedPlain, commitIn, gitAt, lacks, losesNothing, names, next, none, one, pushMain, rest, save, worktree } from './work-fixture.mjs'
 
 test('worktrees: dead records in one line, and what pruning would lose', async t => {
   const r = clonedPlain(t).away()
@@ -35,7 +36,7 @@ test('worktrees: a dead record with a submodule, with an edit put aside, with a 
       const f = await one(t, r, 'worktrees')
       assert.equal(next(f).command, undefined); assert.match(next(f).text, /repair <new path> instead; else first /)
       assert.match(f.text, what === 'submodule' ? /holds the git data of a submodule \('kit'\)/ : /holds commits that may be on no branch/)
-      if (what === 'submodule') assert.match(next(f).text, /in 'worktrees\/gone\/modules\/kit' of the git folder, make a branch there and push it, with git --work-tree=\./)
+      if (what === 'submodule') assert.match(next(f).text, /first look at what is in 'worktrees\/gone\/modules' of the git folder, because/)
     })
   }
 })
@@ -44,12 +45,12 @@ test('worktrees: every kind of record at once, with long names, still fits', asy
   const long = name => `${name}-${'with-a-long-name-'.repeat(6)}`, r = cloned(t).away(), record = name => path.join(r.dir, '.git/worktrees', name)
   for (const what of ['plain', 'split', 'away', 'taken']) worktree(r, long(what), 2)
   commitIn(r, worktree(r, long('loose'), 2, { args: ['--detach'] }), { 'x.js': 'x\n' })
-  fs.mkdirSync(path.join(record(long('split')), 'modules', long('kit')), { recursive: true })
+  fs.mkdirSync(path.join(record(long('split')), 'modules', long('kit')), { recursive: true }); fs.writeFileSync(path.join(record(long('split')), 'modules', long('kit'), 'HEAD'), 'ref: refs/heads/main\n')
   fs.writeFileSync(path.join(record(long('away')), 'gitdir'), `/Volumes/${long('disk')}/away/.git\n`)
   for (const what of ['plain', 'split', 'away', 'taken', 'loose']) fs.rmSync(path.join(path.dirname(r.dir), long(what)), { recursive: true })
   r.git('init', '-q', path.join(path.dirname(r.dir), long('taken')))
   const f = await one(t, r, 'worktrees')
-  assert.equal(next(f).command, undefined); assert.match(next(f).text, /make a branch there and push it/); assert.match(next(f).text, /delete them by hand in worktrees of the git folder$/)
+  assert.equal(next(f).command, undefined); assert.match(next(f).text, /connect the disk .*make a branch .*for each folder with a HEAD below worktrees\/\*\/modules, because git worktree prune removes all of them/)
 })
 
 test('worktrees: a folder that was moved is found again with the step that comes first', async t => {
@@ -84,4 +85,93 @@ test('worktrees: a dead record that is locked is left alone; a folder that anoth
   fs.rmSync(worktree(r, 'gone', 2), { recursive: true })
   const both = await one(t, r, 'worktrees')
   assert.match(both.text, /gone'; 1 worktree record names .*taken'$/); assert.match(next(both).text, /with git worktree prune: .*; prune leaves the records of folders that another repository uses: delete them by hand/)
+})
+
+test('worktrees: the command does not run in a folder from which git finds another repository', async t => {
+  const r = clonedPlain(t).away(), other = beside(r, 'other'), apart = beside(r, 'apart'), left = worktree(r, 'left', 2)
+  r.git('init', '-q', '--separate-git-dir', apart); fs.rmSync(worktree(r, 'gone', 2), { recursive: true })
+  r.git('init', '-q', other); fs.mkdirSync(path.join(other, 'work')); r.git('config', 'core.worktree', path.join(other, 'work'))
+  const f = await one(t, r, 'worktrees', { dir: left })
+  assert.equal(next(f).command, `git -C '${apart}' worktree prune`)
+  r.shell(next(f).command); assert.equal(fs.existsSync(path.join(apart, 'worktrees/gone')), false)
+})
+
+// ---------------------------------------------------------------- submodules
+
+// A repository whose worktree has a submodule of each of these names, with a commit that is only there. 'kit/inner'
+// after 'kit' is a submodule of kit. -> {r, dir, made: [{away, oid}]}, away: the remote of the submodule
+const FILE = ['-c', 'protocol.file.allow=always']
+function withSubmodules(t, all, days = 2) {
+  const r = clonedPlain(t), made = [], awayOf = name => beside(r, `${name.replaceAll('/', '-')}.git`), outer = name => all.find(x => name.startsWith(`${x}/`))
+  // What `submodule add` leaves in a commit, without the clone that it makes here.
+  const link = (dir, name, as) => {
+    fs.appendFileSync(path.join(dir, '.gitmodules'), `[submodule "${as}"]\n\tpath = ${as}\n\turl = ${awayOf(name)}\n`)
+    r.git('-C', dir, 'add', '.gitmodules'); r.git('-C', dir, 'update-index', '--add', '--cacheinfo', `160000,${r.git('-C', awayOf(name), 'rev-parse', 'main')},${as}`)
+  }
+  for (const name of all.toReversed()) {
+    const from = beside(r, 'from'); fs.rmSync(from, { recursive: true, force: true }); r.git('init', '-q', '-b', 'main', from)
+    for (const inner of all.filter(x => outer(x) === name)) link(from, inner, inner.slice(name.length + 1))
+    r.git('-C', from, 'commit', '-q', '--allow-empty', '-m', name); r.git('clone', '-q', '--bare', from, awayOf(name))
+  }
+  for (const name of all.filter(x => !outer(x))) link(r.dir, name, name)
+  gitAt(r, 60, 'commit', '-qm', 'submodules'); pushMain(r); r.away()
+  const dir = worktree(r, 'side', days); r.git('-C', dir, ...FILE, 'submodule', '--quiet', 'update', '--init', '--recursive')
+  for (const name of all) {
+    r.git('-C', path.join(dir, name), 'commit', '-q', '--allow-empty', '-m', 'only here')
+    made.push({ away: awayOf(name), oid: r.git('-C', path.join(dir, name), 'rev-parse', 'HEAD') })
+  }
+  return { r, dir, made }
+}
+// Does what the step says, word for word, up to what takes the worktree away.
+function follow(r, step) {
+  const [, first, second, rest] = step.match(/in the git folder run (git --git-dir=\S+ --work-tree=\. branch .+? HEAD), then (git --git-dir=\S+ --work-tree=\. push origin (?:rescue|<new name>))(.*)/) ?? assert.fail(step)
+  const folders = first.includes('<folder>') ? [...rest.split(', because')[0].matchAll(/'([^']+)'/g)].map(m => m[1]) : [null]
+  folders.forEach((folder, i) => { for (const command of [first, second]) r.shell(`cd '${r.dir}/.git' && ${command.replace('<folder>', `'${folder}'`).replace('<new name>', `rescue-${i}`)}`) })
+}
+const saved = (r, made) => { for (const { away, oid } of made) assert.match(r.git('-C', away, 'for-each-ref', '--format=%(objectname) %(refname)'), new RegExp(`${oid} refs/heads/rescue`)) }
+
+test('worktrees: the step for the submodules of a dead record saves their commits', async t => {
+  for (const all of [['vendor/kit'], ['libs/deep/kit'], ['kit', 'kit/inner'], ['vendor/a', 'vendor/b']]) {
+    await t.test(all.join(' and '), async t => {
+      const { r, dir, made } = withSubmodules(t, all), refs = r.git('for-each-ref')
+      fs.rmSync(dir, { recursive: true })
+      const f = await one(t, r, 'worktrees')
+      assert.equal(next(f).command, undefined); names(f, all[0])
+      follow(r, next(f).text); assert.match(next(f).text, /git worktree prune/); r.shell('git worktree prune')
+      saved(r, made); assert.equal(r.git('for-each-ref'), refs, 'nothing landed in the project itself')
+      await none(t, r, 'worktrees')
+    })
+  }
+})
+
+test('worktrees: more submodules than can be named, and one without a git folder', async t => {
+  const r = clonedPlain(t).away(), modules = path.join(r.dir, '.git/worktrees/side/modules')
+  fs.rmSync(worktree(r, 'side', 2), { recursive: true }); fs.mkdirSync(path.join(modules, 'vendor/kit'), { recursive: true })
+  fs.chmodSync(modules, 0); assert.match((await one(t, r, 'worktrees')).text, /git data of a submodule \('modules'\)/); fs.chmodSync(modules, 0o755)
+  assert.match(next(await one(t, r, 'worktrees')).text, /look at what is in 'worktrees\/side\/modules' of the git folder/)
+  // One that cannot be looked into may hold another.
+  fs.writeFileSync(path.join(modules, 'vendor/kit/HEAD'), 'ref: refs/heads/main\n'); fs.mkdirSync(path.join(modules, 'closed'), { mode: 0 })
+  assert.match(next(await one(t, r, 'worktrees')).text, /for each folder with a HEAD below worktrees\/\*\/modules, because/)
+  fs.rmdirSync(path.join(modules, 'closed')); assert.match(next(await one(t, r, 'worktrees')).text, /--git-dir='worktrees\/side\/modules\/vendor\/kit'/)
+  for (let i = 0; i < 40; i++) { fs.mkdirSync(path.join(modules, `vendor/kit-${i}`)); fs.writeFileSync(path.join(modules, `vendor/kit-${i}/HEAD`), 'ref: refs/heads/main\n') }
+  const { text } = next(await one(t, r, 'worktrees'))
+  assert.match(text, /for each folder with a HEAD below worktrees\/\*\/modules, because git worktree prune/)
+})
+
+test('worktrees: the step for a submodule of one that is left over saves its commit', async t => {
+  const { r, dir, made } = withSubmodules(t, ['vendor/kit'], 31)
+  r.git('-C', dir, 'add', 'vendor/kit'); gitAt(r, 40, '-C', dir, 'commit', '-qm', 'kit'); r.git('-C', r.dir, 'update-ref', 'refs/remotes/origin/side', 'side'); rest(r, dir)
+  const f = await one(t, r, 'worktrees')
+  assert.equal(next(f).command, undefined); assert.match(f.text, /submodule 'vendor\/kit'/)
+  follow(r, next(f).text); saved(r, made)
+})
+
+test('worktrees: a left-over one with everything in it, submodules that cannot be named and no list of what is in use', async t => {
+  const r = cloned(t).away(), dir = worktree(r, 'left', 31, { args: ['--detach'] }); worktree(r, 'other', 40)
+  const modules = path.join(r.dir, '.git/worktrees/left/modules')
+  save(r, 90, { '.gitignore': '.env\n' }); pushMain(r); r.git('-C', dir, 'checkout', '-q', '--detach', 'main'); commitIn(r, dir, { 'x.js': 'x\n' }, { 'x.js': null }); fs.writeFileSync(path.join(dir, '.env'), 'x')
+  for (let i = 0; i < 40; i++) { fs.mkdirSync(path.join(modules, `vendor/kit-${i}`), { recursive: true }); fs.writeFileSync(path.join(modules, `vendor/kit-${i}/HEAD`), 'ref: refs/heads/main\n') }
+  const { env } = fakeHome(t), bin = tempDir(t); script(path.join(bin, 'lsof'), 'exit 1')
+  const f = await one(t, r, 'worktrees', { env: { ...env, PATH: `${bin}:${env.PATH}` } }), { text, command } = next(f)
+  assert.equal(command, undefined); assert.match(text, /^first look whether .*make a branch for .*worktrees\/\*\/modules; copy the ignored files .*with git worktree remove$/)
 })

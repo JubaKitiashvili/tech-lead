@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { beside, fakeHome } from './fixture.mjs'
-import { ago, branch, cloned, gitAt, lacks, look, names, next, none, one, save, touch } from './work-fixture.mjs'
+import { branch, cloned, gitAt, lacks, look, names, next, none, one, save, touch } from './work-fixture.mjs'
 import { cleanText } from '../../scripts/lib/doctor/secrets.mjs'
 
 // ---------------------------------------------------------------- uncommitted
@@ -145,7 +145,7 @@ test('uncommitted: a folder that is a repository of its own is named as not look
   }
 })
 
-test('a large untracked folder is counted in time', { timeout: 60000 }, async t => {
+test('uncommitted: a large folder is counted in time, and one with more files than are looked at is not called clean', { timeout: 60000 }, async t => {
   const r = cloned(t)
   fs.mkdirSync(path.join(r.dir, 'data/deep/er'), { recursive: true })
   for (let i = 0; i < 30000; i++) fs.closeSync(fs.openSync(path.join(r.dir, 'data/deep/er', `f${i}`), 'w'))
@@ -154,14 +154,10 @@ test('a large untracked folder is counted in time', { timeout: 60000 }, async t 
   assert.ok(Date.now() - begun < 5000, `${Date.now() - begun} ms`)
   assert.match(f.text, /^30,000 files .* 29,999 more$/)
   assert.ok(f.evidence.length <= 200)
-})
-
-test('uncommitted: more untracked files than are looked at', { timeout: 60000 }, async t => {
-  const r = cloned(t), { env } = fakeHome(t)
-  await none(t, r, 'uncommitted', { env })
-  fs.mkdirSync(path.join(r.dir, 'data'))
-  for (let i = 0; i < 40001; i++) fs.closeSync(fs.openSync(path.join(r.dir, 'data', `f${i}`), 'w'))
-  const { findings, notChecked } = await look(t, r, 'uncommitted', { env, now: Date.now() })
+  // More than are looked at, and those that were young.
+  fs.rmSync(path.join(r.dir, 'data/deep/er/f1'))
+  for (let i = 30000; i < 40002; i++) fs.closeSync(fs.openSync(path.join(r.dir, 'data/deep/er', `f${i}`), 'w'))
+  const { findings, notChecked } = await look(t, r, 'uncommitted', { now: Date.now() })
   assert.deepEqual([findings, notChecked.map(n => [n.reason, n.kind])], [[], [['too-many', 'needs-you']]])
   assert.match(notChecked[0].text, /40,001 files/)
 })

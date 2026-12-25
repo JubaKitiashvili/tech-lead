@@ -119,7 +119,7 @@ test('commits that only a tag holds', async t => {
   const { findings } = await look(t, r, 'unpushed')
   assert.deepEqual(findings.map(x => [x.rule, x.count]).sort(), [['tags', 2], ['unpushed', 1]])
   // Merged by squash: the work is there.
-  r.away(r.remote); save(r, 10, { 'one.txt': '1\n', 'two.txt': '2\n', 'four.txt': '4\n' }); r.git('push', '-q', 'origin', 'main'); r.away()
+  r.away(r.remote); save(r, 10, { 'one.txt': '1\n', 'two.txt': '2\n', 'four.txt': '4\n' }); pushMain(r); r.away()
   await none(t, r, 'unpushed')
 })
 

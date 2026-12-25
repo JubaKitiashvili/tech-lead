@@ -2,8 +2,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
-import { isOffsite, parseRemote, sshHosts } from '../../scripts/lib/doctor/remote.mjs'
+import { areElsewhere, isOffsite, parseRemote, sshHosts } from '../../scripts/lib/doctor/remote.mjs'
 import { openRepo } from '../../scripts/lib/doctor/git-read.mjs'
 import { fakeHome, makeRepo, script, tempDir } from './fixture.mjs'
 
@@ -61,9 +62,18 @@ test('remotes: what a tracking ref holds is outside this Mac, unless a push can 
   r.git('config', 'remote.origin.pushurl', 'x')
   for (const push of [['no_push'], ['DISABLED'], ['/dev/null'], ['https://github.com/fork/r'], ['no_push', 'git@github.com:fork/r']]) assert.equal(await holds(...push), true, push.join())
   for (const push of [['../backup.git'], ['https://github.com/fork/r', '/backup/r.git'], ['file:///backup']]) assert.equal(await holds(...push), false, push.join())
+  const HERE = ['ssh://git@localhost/r.git', 'git@localhost:r.git', 'ssh://git@LOCALHOST:22/r.git', 'http://127.0.0.1:3000/o/r', 'ssh://[::1]/r', 'git@[::1]:r', 'git://dev.localhost/r', 'http://0.0.0.0/r', `ssh://${os.hostname()}/r`, 'ext::git-receive-pack /backup/r.git', 'ssh://',
+    ...Object.values(os.networkInterfaces()).flat().filter(x => x.family === 'IPv4').map(x => `http://${x.address}/r`)]
+  for (const push of HERE) assert.equal(await holds('https://github.com/fork/r', push), false, push)
   for (const name of ['no_push', 'copy.git']) { r.git('init', '-q', '--bare', `${r.dir}/${name}`); assert.equal(await holds(name.replace('.git', '')), false, 'a folder of this name') }
   r.git('config', '--add', 'remote.origin.fetch', '+refs/pull/*:refs/remotes/origin/pr/*')
   assert.equal(await holds('https://github.com/fork/r'), false)
+})
+
+test('an ssh name that the settings lead back to this Mac is not elsewhere', async t => {
+  const dir = tempDir(t), env = { PATH: `${dir}:${process.env.PATH}` }
+  script(path.join(dir, 'ssh'), '[ "$3" = broken ] && exit 1\necho user git; echo port 22; [ "$3" = backup ] && echo hostname 127.0.0.1 || echo "hostname $3"')
+  for (const [url, want] of [['git@backup:r.git', false], ['ssh://broken/r', false], ['git@example.com:r.git', true], ['https://example.com/r', true], ['git@github.com:o/r', true], ['../r', false]]) assert.equal(await areElsewhere([url], { env, roots: [], timeoutMs: 3000 }), want, url)
 })
 
 test('offsite', () => {

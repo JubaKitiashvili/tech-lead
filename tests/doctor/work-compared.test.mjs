@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { beside, fakeHome, makeRepo } from './fixture.mjs'
-import { DAY, NOW, URL, branch, cloned, gitAt, look, losesNothing, names, next, none, one, save } from './work-fixture.mjs'
+import { DAY, NOW, URL, branch, cloned, gitAt, look, losesNothing, names, next, none, one, pushMain, save } from './work-fixture.mjs'
 import { CHECKS } from '../../scripts/lib/doctor/checks/index.mjs'
 
 test('the commands for branches and for a remote without a record lose nothing', async t => {
@@ -47,13 +47,16 @@ test('what a tracking ref of a remote that cannot be pushed to holds is not only
   await none(t, r, ['unpushed', 'stashes'])
   // When a push goes to a folder on this Mac, such a ref proves nothing.
   r.git('init', '-q', '--bare', beside(r, 'backup.git')); r.git('remote', 'set-url', '--push', 'upstream', beside(r, 'backup.git'))
-  const { findings, notChecked } = await look(t, r, 'unpushed')
-  assert.deepEqual([findings, notChecked.map(n => n.reason)], [[], ['remote-unknown']])
+  for (const push of [beside(r, 'backup.git'), 'ssh://git@localhost/backup/r.git', 'ext::git-receive-pack /backup/r.git']) {
+    r.git('remote', 'set-url', '--push', 'upstream', push)
+    const { findings, notChecked } = await look(t, r, 'unpushed')
+    assert.deepEqual([findings, notChecked.map(n => n.reason)], [[], ['remote-unknown']], push)
+  }
 })
 
 test('a damaged branch does not cost the others their comparison', async t => {
   const r = branch(branch(cloned(t), 'broken', [[30, { 'x.txt': 'x\n' }]]), 'merged', [[40, { 'y.txt': 'y\n' }]])
-  save(r, 20, { 'y.txt': 'y\n' }); r.git('push', '-q', 'origin', 'main'); r.away()
+  save(r, 20, { 'y.txt': 'y\n' }); pushMain(r); r.away()
   const tree = r.git('rev-parse', 'broken^{tree}')
   fs.rmSync(path.join(r.dir, '.git/objects', tree.slice(0, 2), tree.slice(2)), { force: true })
   const { findings, notChecked } = await look(t, r, 'unpushed')

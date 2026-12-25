@@ -64,6 +64,7 @@ test('ordinary merged branches on branches are no unpushed work', async t => {
   const kinds = {
     'one goes on with the work of the other': [{ 'a.js': 'one\n', 'base.txt': lines(60, { 5: 'one' }) }, { 'a.js': 'two\n', 'base.txt': lines(60, { 5: 'two' }) }],
     'a file got another name': [{ 'a.js': long }, { 'a.js': null, 'b.js': long }],
+    'a picture of its own, drawn again': [{ 'a.png': `\0PNG${'1'.repeat(200)}` }, { 'a.png': '\0PNG2' }],
     'what it dropped is on the remote': [{ 'a.js': 'x\n', 'good.js': 'good\n' }, { 'a.js': null }],
   }
   for (const [what, [feature, clean]] of Object.entries(kinds)) {

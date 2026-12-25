@@ -4,13 +4,15 @@
 // That the upper branch's version is on a remote tells nothing: its own merge put it there, whether it was made
 // from the lower one's or taken from main. So each file is followed, commit by commit, from the lower branch
 // to the upper one. Its work ends where
-//   - the file is deleted, and no new file of the same commit has half of its lines
+//   - the file is deleted, and no new file of the same commit has half of its lines, not counting the comment at
+//     the top
 //   - a commit gives it a version that was there without this work: the one from before the lower branch, an earlier
 //     one of its own, or one that a remote or another branch had by then
 //   - a merge takes the side that does not have the work.
 // A version that is new says more only by its content, because one commit can take main's version and edit
-// it: at least as much of what only the lower branch had must be left as is gone, in lines, or half of
-// the words that were new. What cannot be told counts as dropped, so that the lower branch is reported.
+// it: at least as much of what only the lower branch had must be left as is gone, in lines, or, after a change of a few
+// lines, half of the words that were new. Where nobody else had the file, half as many lines must be left. What cannot
+// be told counts as dropped, so that the lower branch is reported.
 //
 // droppedFiles(list, known, read) -> Promise<Map(tip -> [file])>: the files whose work is not in every way there
 //   list   [{tip: {oid, outside}, lacking: [[file, {oid, mode}]], uppers: [oid]}]: a file counts as dropped when
@@ -27,6 +29,7 @@ const MAX_ROUNDS = 40 // of reading what the last round found missing
 const MAX_BASES = 20 // versions of a remote per file, the newest first
 const MAX_NEW = 50 // new files of one commit that a deleted file may have become
 const MAX_TEXT = 4 * 1024 * 1024
+const FEW = 6 // lines of a change that its words can stand for
 const SUBMODULE = '160000'
 const NONE = '000000'
 
@@ -92,8 +95,11 @@ export async function droppedFiles(list, { graph, commits, remote }, read) {
     const holds = (oid, commit, isMerge) => {
       if (work.mode === SUBMODULE) return true // the work is in the submodule
       const others = [...bases], remotes = onRemotes(commit).filter(v => !bases.has(v)).slice(0, MAX_BASES)
-      // Nothing but this work was ever there to be taken.
-      if (!others.length && !remotes.length) return true
+      // Nothing but this work was ever there to be taken, but it can be emptied.
+      if (!others.length && !remotes.length) {
+        const [mine, after] = textsOf([work.oid, oid])
+        return !mine || !after || 2 * bodyOf(after, mine).size >= bodyOf(mine).size
+      }
       if (others.includes(UNREADABLE.oid)) return false
       const [mine, after, ...rest] = textsOf([work.oid, oid, ...others, ...remotes, ...[...made.values()].map(x => x.version)])
       if (rest.some(text => !text) || !mine || !after) return false
@@ -174,21 +180,44 @@ const UNREADABLE = { oid: 'unreadable', mode: NONE }
 
 // ---------------------------------------------------------------- content
 
-// {lines: Map(line -> how often), size, words: Set}. White space does not count, nor does a line without a word.
+// {lines: Map(line -> how often), size, words: Set, body}. White space does not count, nor does a line without a word.
+// body: {lines, size} without the comment at the top, which many files can have in common, such as a licence.
 function contentOf(bytes) {
-  const text = bytes.toString('latin1'), lines = new Map(), words = new Set(text.match(WORD))
+  const text = bytes.toString('latin1'), all = text.split('\n')
+  return { ...linesOf(all), words: new Set(text.match(WORD)), body: linesOf(all.slice(endOfTop(all))) }
+}
+function linesOf(all) {
+  const lines = new Map()
   let size = 0
-  for (const raw of text.split('\n')) {
+  for (const raw of all) {
     if (raw.search(WORD) === -1) continue
     const line = raw.replace(/\s+/g, '')
     lines.set(line, (lines.get(line) ?? 0) + 1); size++
   }
-  return { lines, size, words }
+  return { lines, size }
 }
+// The index of the first line that is no comment.
+function endOfTop(all) {
+  let end = null // of the block that is open
+  for (const [i, raw] of all.entries()) {
+    const line = raw.trim()
+    if (end === null) {
+      if (line === '' || /^(?:\/\/|#|--|;|%)/.test(line)) continue
+      end = line.startsWith('/*') ? '*/' : line.startsWith('<!--') ? '-->' : null
+      if (end === null) return i
+    }
+    if (line.endsWith(end)) end = null
+    else if (line.includes(end)) return i
+  }
+  return all.length
+}
+// A file that is nothing but such a comment is compared as a whole, and so is what became of it.
+const bodyOf = (text, of = text) => (of.body.size ? text.body : text)
 const WORD = /[\w\x80-\xff]+/g
 const times = ({ lines }, line) => lines.get(line) ?? 0
 
-function likeness(a, b) {
+function likeness(one, other) {
+  const a = bodyOf(one), b = bodyOf(other, one)
   let same = 0
   for (const [line, n] of a.lines) same += Math.min(n, times(b, line))
   return same / Math.max(a.size, b.size, 1)
@@ -197,11 +226,11 @@ function likeness(a, b) {
 // Is what only `mine` has, against all others, for the greater part in `after` too? A line that it replaced and that is
 // still away counts as well, because the owner may have written the new one again; not when the file was taken.
 function holdsWork(mine, after, others, isTaken) {
-  let kept = 0, gone = 0
+  let kept = 0, gone = 0, own = 0
   const count = (all, still) => { const n = Math.min(all, Math.max(0, still)); kept += n; gone += all - n }
   for (const [line, n] of mine.lines) {
     const known = Math.max(0, ...others.map(x => times(x, line)))
-    if (n > known) count(n - known, times(after, line) - known)
+    if (n > known) { own += n - known; count(n - known, times(after, line) - known) }
   }
   if (!gone) return true // whatever else is there, all its own lines are
   if (!others.length) return false
@@ -210,6 +239,7 @@ function holdsWork(mine, after, others, isTaken) {
     if (known > times(mine, line)) count(known - times(mine, line), known - times(after, line))
   }
   if (kept >= gone) return true
+  if (own > FEW) return false // one word can be in every line of a long change
   const words = [...mine.words].filter(word => !others.some(x => x.words.has(word)))
   return words.length > 0 && 2 * words.filter(word => after.words.has(word)).length >= words.length
 }

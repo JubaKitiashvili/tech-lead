@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { makeRepo } from './fixture.mjs'
-import { DAY, NOW, ago, branch, cloned, clonedPlain, commitIn, gitAt, lacks, lines, losesNothing, names, next, none, one, rest, save, worktree } from './work-fixture.mjs'
+import { DAY, NOW, ago, branch, cloned, clonedPlain, commitIn, gitAt, lacks, lines, losesNothing, names, next, none, one, rest, pushMain, save, worktree } from './work-fixture.mjs'
 
 test('worktrees: what is in one keeps it off the list', async t => {
   const faults = {
@@ -77,7 +77,7 @@ test('worktrees: work of a branch below a merged one that took the side of main'
   const r = branch(clonedPlain(t), 'feature', [[50, { 'base.txt': 'a rewrite\n'.repeat(30) }]])
   save(r, 48, { 'base.txt': lines(60, { 40: 'main went on' }) }); r.git('checkout', '-q', '-b', 'clean', 'feature')
   assert.throws(() => r.git('merge', 'main')); r.git('checkout', '--theirs', '--', 'base.txt'); save(r, 46, { 'good.js': 'good\n' })
-  r.git('checkout', '-q', 'main'); r.git('merge', '-q', '--squash', 'clean'); r.commit('clean (#1)', { date: ago(45) }); r.git('push', '-q', 'origin', 'main'); r.away()
+  r.git('checkout', '-q', 'main'); r.git('merge', '-q', '--squash', 'clean'); r.commit('clean (#1)', { date: ago(45) }); pushMain(r); r.away()
   const dir = worktree(r, 'left', 31, { args: ['--detach'] }); r.git('-C', dir, 'checkout', '-q', 'feature'); rest(r, dir)
   await none(t, r, 'worktrees')
   names(await one(t, r, 'unpushed'), 'feature', 'base.txt')
@@ -90,7 +90,7 @@ test('worktrees: a command to remove one is offered only when all that is ignore
   const again = ['node_modules/a.js', 'web/node_modules/a.js', 'dist/a.js', '__pycache__/a.pyc', '.venv/bin/python', '.next/a', '.pytest_cache/a', '.eslintcache', 'coverage/a']
   const own = ['.superpowers/sdd/rulings.md', '.vscode/launch.json', '.idea/run.xml', '.claude/settings.local.json', '.env', 'run.log', '.orca/note', '.vercel/project.json', '.claude/logs/a']
   const make = t => {
-    const r = clonedPlain(t); save(r, 90, { '.gitignore': ['node_modules/', '/dist/', '__pycache__/', '.venv/', '/.next/', '.pytest_cache/', '.eslintcache', '/coverage/', ...own.map(file => `/${file}`)].join('\n') }); r.git('push', '-q', 'origin', 'main')
+    const r = clonedPlain(t); save(r, 90, { '.gitignore': ['node_modules/', '/dist/', '__pycache__/', '.venv/', '/.next/', '.pytest_cache/', '.eslintcache', '/coverage/', ...own.map(file => `/${file}`)].join('\n') }); pushMain(r)
     return { r: r.away(), dir: worktree(r, 'free', 31) }
   }
   const put = (dir, ...files) => { for (const file of files) { fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); fs.writeFileSync(path.join(dir, file), 'x') } }
@@ -107,20 +107,17 @@ test('worktrees: a command to remove one is offered only when all that is ignore
 })
 
 test('worktrees: a folder of a build goes only when git ignores the folder itself', async t => {
-  const FOLDERS = ['build', 'dist', 'out', 'target', 'coverage', '.output', '.next', 'venv']
+  const FOLDERS = ['build', 'dist', 'out', 'target', 'coverage', '.output', '.next', 'venv', '.cache', '.my_cache', '.turbo', '.gradle', '.expo']
   const make = (t, ignore, tracked = {}) => {
-    const r = clonedPlain(t); save(r, 90, { '.gitignore': ignore, ...tracked }); r.git('push', '-q', 'origin', 'main')
+    const r = clonedPlain(t); save(r, 90, { '.gitignore': ignore, ...tracked }); pushMain(r)
     return { r: r.away(), dir: worktree(r, 'free', 31) }
   }
   const put = (dir, ...files) => { for (const file of files) { fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); fs.writeFileSync(path.join(dir, file), 'x') } }
   await t.test('a tracked folder with an ignored file in it', async t => {
     const { r, dir } = make(t, '.env\n', Object.fromEntries(FOLDERS.map(name => [`${name}/run.sh`, 'x\n'])))
-    for (const name of FOLDERS) {
-      put(dir, `${name}/.env`)
-      const f = await one(t, r, 'worktrees')
-      assert.equal(next(f).command, undefined, name); names(f, `${name}/.env`)
-      fs.rmSync(path.join(dir, `${name}/.env`))
-    }
+    put(dir, ...FOLDERS.map(name => `${name}/.env`))
+    const f = await one(t, r, 'worktrees')
+    assert.equal(next(f).command, undefined); names(f, '.cache/.env'); assert.match(f.text, new RegExp(`'[^']+', '[^']+', '[^']+' and ${FOLDERS.length - 3} more`), 'each of them counts')
   })
   await t.test('a folder that holds nothing but an ignored file', async t => {
     const { r, dir } = make(t, '.env\n'); put(dir, 'build/.env', 'app/out/.env')
@@ -128,15 +125,15 @@ test('worktrees: a folder of a build goes only when git ignores the folder itsel
     assert.equal(next(f).command, undefined); names(f, 'build/.env', 'app/out/.env')
   })
   await t.test('all of it', async t => {
-    const { r, dir } = make(t, 'build/\n'); put(dir, 'build/a.js', 'build/sub/.env', 'app/build/b.js')
+    const { r, dir } = make(t, 'build/\n.cache/\n'); put(dir, 'build/a.js', 'build/sub/.env', 'app/build/b.js', '.cache/a')
     const f = await one(t, r, 'worktrees')
-    assert.deepEqual(ignoredOf(dir).sort(), ['app/build/b.js', 'build/a.js', 'build/sub/.env'])
+    assert.deepEqual(ignoredOf(dir).sort(), ['.cache/a', 'app/build/b.js', 'build/a.js', 'build/sub/.env'])
     losesNothing(r, f); assert.equal(fs.existsSync(dir), false)
   })
 })
 
 test('worktrees: files that only git ignores there, and a submodule', async t => {
-  const r = clonedPlain(t); save(r, 90, { '.gitignore': '.env\nnode_modules/\ndist/\n*.log\n' }); r.git('push', '-q', 'origin', 'main'); r.away()
+  const r = clonedPlain(t); save(r, 90, { '.gitignore': '.env\nnode_modules/\ndist/\n*.log\n' }); pushMain(r); r.away()
   const dir = worktree(r, 'free', 31)
   for (const file of ['node_modules/a.js', 'dist/a.js']) { fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); fs.writeFileSync(path.join(dir, file), 'x') }
   assert.ok(next(await one(t, r, 'worktrees')).command, 'what tools make again is no reason')
@@ -146,5 +143,5 @@ test('worktrees: files that only git ignores there, and a submodule', async t =>
   fs.rmSync(path.join(dir, '.env')); fs.mkdirSync(path.join(r.dir, '.git/worktrees/free/modules/sub'), { recursive: true })
   const g = await one(t, r, 'worktrees')
   assert.match(g.text, /submodule 'sub'/); assert.equal(next(g).command, undefined)
-  assert.match(next(g).text, /in 'worktrees\/free\/modules\/sub' of the git folder, make a branch there and push it/)
+  assert.match(next(g).text, /^first look at what is in 'worktrees\/free\/modules' of the git folder; then, /)
 })
