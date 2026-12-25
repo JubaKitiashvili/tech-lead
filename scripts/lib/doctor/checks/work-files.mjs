@@ -4,9 +4,11 @@
 //
 // statusOf(ctx, worktree) -> Promise<Status>, made once per scan and worktree:
 //   {isClean        nothing changed, nothing untracked, nothing hidden: as `git worktree remove` sees it
-//    changed        [{path, isStaged}]: tracked and not deleted. isStaged: only its staged version is left
+//    changed        [{path, oid, isStaged, isMoved}]: tracked and not deleted. oid: the staged version. isStaged:
+//                   only that one is left. isMoved: nothing but its name is new, as after `git mv`
 //    filtered       [path]: look changed, but a filter (Git LFS) decides that, and the scan runs none
 //    untracked      [path], at most MAX_LOOKS, and `untrackedCount`: without folders and files of tools
+//    made, madeIn   number of untracked files that tools wrote, and [name] of a few of their folders
 //    nested         [path]: untracked folders that are repositories of their own
 //    hidden         number of files on disk that git was told not to look at}
 //   Paths are latin1, one character per byte.
@@ -14,35 +16,44 @@ import path from 'node:path'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { finding } from '../finding.mjs'
 import { readInside, statInside } from '../read.mjs'
-import { byNul, count, fileNamed, OLD, placeOf, QUICK, quoted, RECENT, shared, since, some, textOf } from './work-common.mjs'
+import { byNul, count, fileNamed, named, OLD, placeOf, QUICK, quoted, RECENT, shared, since, some, textOf } from './work-common.mjs'
 
 const STATUS = ['status', '--porcelain=v2', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=dirty']
-// What tools make for themselves. Not dist, build or tmp: people keep work of their own there.
-const TOOLS = /(?:^|\/)(?:node_modules|\.venv|venv|__pycache__|\.next|\.nuxt|\.expo|\.turbo|\.gradle|\.cache|\.[a-z]+_cache|coverage|\.idea|\.vscode|\.claude|\.codex|\.cursor|\.orca|\.gstack|\.superpowers|\.firecrawl|\.playwright-mcp)\/|(?:^|\/)\.DS_Store$|\.(?:log|pyc)$/
+// What tools write for themselves. Not dist, build or tmp: people keep work of their own there. A link
+// named node_modules is one of them.
+const MADE = /(?:^|\/)(node_modules|\.venv|venv|__pycache__|\.next|\.nuxt|\.expo|\.turbo|\.gradle|\.cache|\.[a-z]+_cache|\.idea|\.vscode|\.orca|\.gstack|\.superpowers|\.firecrawl|\.playwright-mcp)(?:\/|$)|^(coverage)\//
+// Beside the skills, agents, prompts and commands that the owner writes.
+const MADE_BY_AGENTS = /(?:^|\/)(\.(?:claude|codex|agents|cursor|gemini|opencode|windsurf))\/(?:settings\.local\.json$|(?:worktrees|logs?|sessions?|[^/]*caches?)(?:\/|$))/
+const MADE_FILE = /(?:^|\/)(\.DS_Store)$|\.(?:log|pyc)$/
 const MAX_LOOKS = 40000
 const LOOKS_PER_TURN = 500
 const MAX_EVIDENCE = 200
 const NO_FILTER = new Set(['unspecified', 'unset', 'set', ''])
+
+// The folder or name for which a path counts as made by a tool, '' for a log; null for work of one's own.
+export const madeByTool = file => { const m = MADE.exec(file) ?? MADE_BY_AGENTS.exec(file) ?? MADE_FILE.exec(file); return m && (m[1] ?? m[2] ?? '') }
 
 export const statusOf = (ctx, worktree) => shared(ctx, `status ${worktree.id}`, () => readStatus(ctx, worktree))
 
 async function readStatus(ctx, { path: folder }) {
   const { repo } = ctx
   const changed = [], untracked = [], nested = []
-  let entries = 0, untrackedCount = 0
+  const deleted = new Set(), madeIn = new Set()
+  let entries = 0, untrackedCount = 0, made = 0
   const onStatus = byNul(entry => {
     entries++
     const kind = entry[0]
     if (kind === '?') {
       const file = entry.slice(2)
-      if (TOOLS.test(file)) return
+      const tool = madeByTool(file)
+      if (tool !== null) { made++; if (tool) madeIn.add(tool); return }
       if (file.endsWith('/')) { nested.push(file.slice(0, -1)); return }
       if (++untrackedCount <= MAX_LOOKS) untracked.push(file)
     } else if (kind === '1' || kind === 'u') {
       const fields = entry.split(' '), [staged, here] = fields[1]
       const file = fields.slice(kind === 'u' ? 10 : 8).join(' ')
-      if (kind === '1' && (here === 'D' ? staged === '.' : staged === 'D')) return // only a deletion
-      changed.push({ path: file, isStaged: kind === '1' && here === 'D' })
+      if (kind === '1' && (here === 'D' ? staged === '.' : staged === 'D')) { deleted.add(fields[6]); return }
+      changed.push({ path: file, oid: fields[7], isStaged: kind === '1' && here === 'D', isAdded: staged === 'A' && here === '.' })
     }
   })
   const hiddenFiles = []
@@ -68,7 +79,8 @@ async function readStatus(ctx, { path: folder }) {
     if (statInside(folder, textOf(file))) hidden++
   }
   return {
-    isClean: entries === 0 && hidden === 0, changed: changed.filter(c => !underFilter.has(c.path)), filtered: [...underFilter], untracked, untrackedCount, nested, hidden,
+    isClean: entries === 0 && hidden === 0, changed: changed.filter(c => !underFilter.has(c.path)).map(({ isAdded, ...c }) => ({ ...c, isMoved: isAdded && deleted.has(c.oid) })),
+    made, madeIn: [...madeIn], filtered: [...underFilter], untracked, untrackedCount, nested, hidden,
   }
 }
 
@@ -112,32 +124,30 @@ export const uncommitted = {
       if (doubt.undated) notChecked.push({ reason: 'no-date', kind: 'needs-you', text: `${count(doubt.undated, 'uncommitted file')} in ${placeOf(ctx, worktree.path)}: the date could not be read` })
     }
     const own = await ownRepositories(ctx, read)
-    if (own.length) {
-      notChecked.push({
-        reason: 'other-repository', kind: 'not-available',
-        text: `not looked into ${some(own.map(name => fileNamed(name)))}: ${own.length === 1 ? 'a repository of its own, which needs a scan of its own' : 'repositories of their own, which need scans of their own'}`,
-      })
-    }
-    const hidden = read.reduce((sum, look) => sum + look.doubt.hidden, 0)
+    const collapsed = [], add = (n, text) => { if (n) collapsed.push({ text, count: n }) }
+    const sum = what => read.reduce((n, look) => n + look.doubt[what], 0), hidden = sum('hidden'), made = sum('made')
+    add(own.length, `${some(own.map(name => fileNamed(name)))} ${own.length === 1 ? 'is a repository of its own and needs a scan of its own' : 'are repositories of their own and need scans of their own'}; what is in ${own.length === 1 ? 'it' : 'them'} was not looked at`)
+    add(hidden, `${count(hidden, 'file is', 'files are')} hidden from git status (assume-unchanged or skip-worktree); a change in them is not seen`)
+    const madeIn = [...new Set(read.flatMap(look => look.doubt.madeIn))].sort()
+    add(made, `${count(made, 'file')} that git does not know ${made === 1 ? 'was' : 'were'} left out, because tools write such files${madeIn.length ? `: in ${some(madeIn.map(name => named(textOf(name))))}` : ''}`)
     return {
-      done: read.filter(({ doubt, findings }) => findings.length || !(doubt.undated || doubt.tooMany)).map(({ worktree, findings }) => ({ target: targetOf(worktree), findings })),
+      done: read.filter(({ doubt, findings }) => findings.length || !(doubt.undated || doubt.tooMany || doubt.filtered.length)).map(({ worktree, findings }) => ({ target: targetOf(worktree), findings })),
       // A worktree whose folder is gone may be on a disk that is not connected.
-      targets: repo.worktrees.map(targetOf), notChecked,
-      collapsed: hidden ? [{ text: `${count(hidden, 'file is', 'files are')} hidden from git status (assume-unchanged or skip-worktree); a change in them is not seen`, count: hidden }] : [],
+      targets: repo.worktrees.map(targetOf), notChecked, collapsed,
     }
   },
 }
 
-// {findings, doubt: {filtered, undated, hidden, tooMany}, nested}
+// {findings, doubt: {filtered, undated, hidden, tooMany, made, madeIn}, nested}
 async function lookAt(ctx, worktree) {
   const status = await statusOf(ctx, worktree)
   const changed = await datesOf(ctx, worktree, status.changed), fresh = await datesOf(ctx, worktree, status.untracked.map(file => ({ path: file })))
   const filtered = await datesOf(ctx, worktree, status.filtered.map(file => ({ path: file })))
   const f = findingOf(ctx, worktree, { changed, fresh, untrackedCount: status.untrackedCount })
   return {
-    findings: f ? [f] : [], nested: status.nested,
+    findings: [f, putAside(ctx, worktree)].filter(Boolean), nested: status.nested,
     doubt: {
-      filtered: filtered.old.map(x => x.path), undated: changed.undated + fresh.undated, hidden: status.hidden,
+      filtered: filtered.old.map(x => x.path), undated: changed.undated + fresh.undated, hidden: status.hidden, made: status.made, madeIn: status.madeIn,
       tooMany: status.untrackedCount > status.untracked.length && !fresh.old.length ? status.untrackedCount : 0,
     },
   }
@@ -147,9 +157,9 @@ async function lookAt(ctx, worktree) {
 async function datesOf(ctx, { path: folder }, files) {
   const old = []
   let newest = -Infinity, undated = 0
-  for (const [i, { path: file, isStaged }] of files.entries()) {
+  for (const [i, { path: file, oid, isStaged, isMoved }] of files.entries()) {
     if (i % LOOKS_PER_TURN === 0) await turn(ctx)
-    const st = isStaged ? indexOf(ctx, folder) : statInside(folder, textOf(file))
+    const st = isStaged ? objectOf(ctx, oid) ?? indexOf(ctx, folder) : isMoved ? indexOf(ctx, folder) : statInside(folder, textOf(file))
     if (!st) continue
     if (st.mtimeMs === null) { undated++; continue }
     newest = Math.max(newest, st.mtimeMs)
@@ -158,17 +168,37 @@ async function datesOf(ctx, { path: folder }, files) {
   return { old, newest, undated }
 }
 
-// Of a version that only the index holds nobody knows the date. It is not younger than the index.
+// A version that only the index holds was written into a file of its own when it was staged. After git has packed
+// it, and for a new name, the date of the index is the one after which nothing was staged.
+const objectOf = ({ repo }, oid) => statInside(repo.common, `objects/${oid.slice(0, 2)}/${oid.slice(2)}`)
 function indexOf({ repo }, folder) {
-  const record = folder === repo.worktrees.find(w => w.main)?.path ? '' : recordOf(repo, folder)
+  const record = folderOf(repo, folder)
   return (record !== null && statInside(repo.common, `${record}index`)) || { mtimeMs: null }
 }
+const folderOf = (repo, folder) => (folder === repo.worktrees.find(w => w.main)?.path ? '' : recordOf(repo, folder))
 
 // 'worktrees/<name>/' of a linked worktree, below the common git folder; null when it cannot be read.
 export function recordOf(repo, folder) {
   const dotGit = readInside(folder, '.git', { exact: true })
   const name = dotGit.ok && dotGit.text.match(/^gitdir: [\s\S]*\/worktrees\/([^/]+?)\/?\n?$/)?.[1]
   return name ? `worktrees/${name}/` : null
+}
+
+// What `rebase` and `merge` with --autostash put away, for as long as they are not finished. It is in no list of git.
+export const AUTOSTASH = { 'rebase-merge/autostash': 'rebase', 'rebase-apply/autostash': 'rebase', MERGE_AUTOSTASH: 'merge' }
+function putAside(ctx, worktree) {
+  const { repo, now } = ctx, record = folderOf(repo, worktree.path)
+  if (record === null) return null
+  for (const [name, what] of Object.entries(AUTOSTASH)) {
+    const st = statInside(repo.common, record + name)
+    if (typeof st?.mtimeMs !== 'number' || now - st.mtimeMs < OLD) continue
+    return finding({
+      check: 'uncommitted', group: 'work', rule: 'autostash', path: worktree.path, target: targetOf(worktree), evidence: [ctx.hash(`autostash ${st.mtimeMs}`)], count: 1, cls: 'convenient', fix: 'keep-work',
+      text: `${placeOf(ctx, worktree.path)} is in the middle of a ${what}, with an edit put aside ${since(now - st.mtimeMs)}`,
+      fixFacts: { steps: `finish the ${what} there with git ${what} --continue, or give it up with git ${what} --abort; git then puts the edit back` },
+    })
+  }
+  return null
 }
 
 function findingOf(ctx, worktree, { changed, fresh, untrackedCount }) {

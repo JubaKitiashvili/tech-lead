@@ -5,7 +5,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { beside, treeHash } from './fixture.mjs'
-import { ago, branch, cloned, gitAt, lines, names, none, one, save } from './work-fixture.mjs'
+import { ago, branch, cloned, gitAt, lacks, lines, losesNothing, names, none, one, save, worktree } from './work-fixture.mjs'
 
 // The branch `work` of a repository, with commits of 30 and 29 days ago that reached main 20 days ago.
 function merged(t, how, { after = true } = {}) {
@@ -58,15 +58,108 @@ test('main merged into the branch, then all of it squashed: each file is on the 
   await none(t, r.away(), 'unpushed')
 })
 
+test('main merged into the branch, then all of it squashed on a main that moved on', async t => {
+  for (const how of ['clean', 'with a resolution made by hand']) {
+    await t.test(how, async t => {
+      const r = branch(cloned(t), 'work', [[30, { 'base.txt': lines(60, { 5: 'work' }) }]]), isClean = how === 'clean'
+      save(r, 28, { 'base.txt': lines(60, isClean ? { 40: 'main' } : { 5: 'main' }) }); r.git('push', '-q', 'origin', 'main')
+      r.git('checkout', '-q', 'work')
+      if (isClean) gitAt(r, 27, 'merge', '-q', '-m', 'main into work', 'main')
+      else { assert.throws(() => r.git('merge', 'main')); save(r, 27, { 'base.txt': lines(60, { 5: 'both, by hand' }) }) }
+      r.git('checkout', '-q', 'main')
+      save(r, 26, { 'base.txt': lines(60, isClean ? { 40: 'main', 50: 'main again' } : { 5: 'main', 50: 'main again' }) })
+      r.git('merge', '-q', '--squash', 'work'); r.commit('squashed', { date: ago(20) }); r.git('push', '-q', 'origin', 'main')
+      await none(t, r.away(), 'unpushed')
+    })
+  }
+})
+
+// ---------------------------------------------------------------- branches on branches
+
+// `feature`, and `clean` on top of it, which was squash-merged.
+function stack(t, feature, clean, { base } = {}) {
+  const r = cloned(t, base)
+  branch(r, 'feature', [[30, feature]]); r.git('checkout', '-q', '-b', 'clean', 'feature')
+  for (const [file, text] of Object.entries(clean)) if (text === null) r.git('rm', '-q', file); else r.write(file, text)
+  r.commit('clean', { date: ago(29) }); r.git('checkout', '-q', 'main')
+  r.git('merge', '-q', '--squash', 'clean'); r.commit('clean (#1)', { date: ago(20) }); r.git('push', '-q', 'origin', 'main')
+  return r
+}
+
+test('a branch below a merged one is reported when that one dropped a part of it', async t => {
+  await t.test('a file that is gone', async t => {
+    const r = stack(t, { 'experiment.js': 'only here\n', 'good.js': 'good\n' }, { 'experiment.js': null })
+    const f = await one(t, r.away(), 'unpushed')
+    names(f, 'feature'); lacks(f, 'clean'); assert.match(f.text, /^1 branch .* 30 days ago/)
+    losesNothing(r, f, { onRemote: true })
+    await none(t, r.away(), 'unpushed')
+  })
+  await t.test('a change that was taken back', async t => {
+    const r = stack(t, { 'base.txt': lines(60, { 5: 'try' }), 'good.js': 'good\n' }, { 'base.txt': lines(60) })
+    names(await one(t, r.away(), 'unpushed'), 'feature')
+  })
+  await t.test('a detached worktree there', async t => {
+    const r = stack(t, { 'experiment.js': 'only here\n', 'good.js': 'good\n' }, { 'experiment.js': null })
+    r.git('worktree', 'add', '-q', '--detach', beside(r, 'side'), 'feature'); r.git('branch', '-q', '-D', 'feature')
+    assert.match((await one(t, r.away(), 'unpushed')).text, /^1 worktree without a branch holds/)
+  })
+  await t.test('below two merged ones, of which one still has it', async t => {
+    const r = stack(t, { 'try.js': 'first\n', 'good.js': 'good\n' }, { 'try.js': null })
+    r.git('checkout', '-q', 'feature'); r.git('checkout', '-q', '-b', 'later'); save(r, 28, { 'try.js': 'second\n' }); r.git('checkout', '-q', 'main')
+    save(r, 15, { 'try.js': 'second\n' }); r.git('push', '-q', 'origin', 'main')
+    await none(t, r.away(), 'unpushed')
+  })
+})
+
+test('ordinary merged branches on branches are no unpushed work', async t => {
+  const long = lines(60, { 7: 'a file of its own' })
+  const kinds = {
+    'one goes on with the work of the other': [{ 'a.js': 'one\n', 'base.txt': lines(60, { 5: 'one' }) }, { 'a.js': 'two\n', 'base.txt': lines(60, { 5: 'two' }) }],
+    'a file got another name': [{ 'a.js': long }, { 'a.js': null, 'b.js': long }],
+    'what it dropped is on the remote': [{ 'a.js': 'x\n', 'good.js': 'good\n' }, { 'a.js': null }],
+  }
+  for (const [what, [feature, clean]] of Object.entries(kinds)) {
+    await t.test(what, async t => {
+      const r = stack(t, feature, clean)
+      if (what.startsWith('what it dropped')) { save(r, 10, { 'kept/else.js': 'x\n' }); r.git('push', '-q', 'origin', 'main') }
+      await none(t, r.away(), 'unpushed')
+    })
+  }
+  await t.test('the lower one was merged by itself, the upper one by rebase', async t => {
+    const r = cloned(t)
+    branch(r, 'feature', [[30, { 'base.txt': lines(60, { 5: 'try' }) }]]); r.git('checkout', '-q', '-b', 'clean', 'feature'); save(r, 29, { 'base.txt': lines(60), 'good.js': 'good\n' }); r.git('checkout', '-q', 'main')
+    save(r, 25, { 'base.txt': lines(60, { 40: 'main' }) }); gitAt(r, 20, 'cherry-pick', 'clean~1', 'clean'); r.git('push', '-q', 'origin', 'main')
+    await none(t, r.away(), 'unpushed')
+  })
+  await t.test('both were squashed one after the other on a main that moved', async t => {
+    const r = cloned(t)
+    branch(r, 'feature', [[30, { 'base.txt': lines(60, { 5: 'try' }) }]]); r.git('checkout', '-q', '-b', 'clean', 'feature'); save(r, 29, { 'base.txt': lines(60), 'good.js': 'good\n' }); r.git('checkout', '-q', 'main')
+    save(r, 25, { 'base.txt': lines(60, { 40: 'main' }) }); save(r, 24, { 'base.txt': lines(60, { 5: 'try', 40: 'main' }) }); save(r, 20, { 'base.txt': lines(60, { 40: 'main' }), 'good.js': 'good\n' }); r.git('push', '-q', 'origin', 'main')
+    await none(t, r.away(), 'unpushed')
+  })
+})
+
+test('more merged branches than are compared one by one', async t => {
+  // 40 that git can settle all at once, and an older one that needs a comparison of its own.
+  const r = cloned(t)
+  for (let i = 0; i < 40; i++) branch(r, `b${i}`, [[30 + i % 9, { [`f${i}.txt`]: `${i}\n` }]])
+  branch(r, 'work', [[60, { 'base.txt': lines(60, { 5: 'work' }) }]]); branch(r, 'open', [[70, { 'open.txt': 'x\n' }]])
+  save(r, 25, { ...Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`f${i}.txt`, `${i}\n`])), 'base.txt': lines(60, { 40: 'main' }) })
+  r.git('merge', '-q', '--squash', 'work'); r.commit('work (#1)', { date: ago(20) }); r.git('push', '-q', 'origin', 'main')
+  const f = await one(t, r.away(), 'unpushed')
+  names(f, 'open'); assert.match(f.text, /^1 branch holds/)
+})
+
 test('a branch that took its own work back holds none', async t => {
   const r = branch(cloned(t), 'work', [[30, { 'try.txt': 'x\n' }]])
   r.git('checkout', '-q', 'work'); r.git('rm', '-q', 'try.txt'); r.commit('no', { date: ago(29) }); r.git('checkout', '-q', 'main')
   await none(t, r.away(), 'unpushed')
 })
 
-test('still reported: never merged, commits after the merge, a resolution made by hand, two boundaries, half of a rebase', async t => {
+test('still reported: never merged, commits after the merge, a resolution made by hand, half of a rebase', async t => {
   const open = async (t, r, name = 'work') => { r.git('checkout', '-q', 'main'); r.away(); names(await one(t, r, 'unpushed'), name) }
-  await t.test('never merged', t => open(t, branch(cloned(t), 'work', [[30, { 'x.txt': 'x\n' }]])))
+  await t.test('never merged', t => open(t, branch(cloned(t), 'work', [[30, { 'src/app/x.txt': 'x\n' }]])))
+  await t.test('two branches, one on the other', t => open(t, branch(branch(cloned(t), 'below', [[30, { 'x.txt': 'x\n', 'y.txt': 'y\n' }]]), 'work', [[29, { 'x.txt': 'z\n' }]], 'below')))
   for (const how of ['squash on a still base', 'squash on a moved base', 'rebase on a moved base']) {
     await t.test(`commits after a ${how}`, async t => {
       const r = merged(t, how, { after: false })
@@ -83,15 +176,12 @@ test('still reported: never merged, commits after the merge, a resolution made b
     save(r, 30, { 'base.txt': lines(60, { 5: 'both, by hand' }) })
     await open(t, r)
   })
-  await t.test('two boundaries', async t => {
-    // main is merged into the branch, then the branch is squashed on a main that moved on: only a
-    // comparison with one boundary could tell, so it is reported.
-    const r = cloned(t)
-    branch(r, 'work', [[30, { 'base.txt': lines(60, { 5: 'work' }) }]])
-    save(r, 28, { 'base.txt': lines(60, { 40: 'main' }) }); r.git('push', '-q', 'origin', 'main')
-    r.git('checkout', '-q', 'work'); gitAt(r, 27, 'merge', '-q', '-m', 'main into work', 'main'); r.git('checkout', '-q', 'main')
-    save(r, 26, { 'base.txt': lines(60, { 40: 'main', 50: 'main again' }) })
-    r.git('merge', '-q', '--squash', 'work'); r.commit('squashed', { date: ago(20) }); r.git('push', '-q', 'origin', 'main')
+  await t.test('main merged into the branch with a resolution by hand, which was not merged', async t => {
+    // main has the change of the branch, without what the owner made of both.
+    const r = branch(cloned(t), 'work', [[30, { 'base.txt': lines(60, { 5: 'work', 20: 'more work' }) }]])
+    save(r, 28, { 'base.txt': lines(60, { 5: 'main' }) }); r.git('push', '-q', 'origin', 'main')
+    r.git('checkout', '-q', 'work'); assert.throws(() => r.git('merge', 'main')); save(r, 27, { 'base.txt': lines(60, { 5: 'both, by hand', 20: 'more work' }) }); r.git('checkout', '-q', 'main')
+    save(r, 26, { 'base.txt': lines(60, { 5: 'main', 20: 'more work' }) }); save(r, 25, { 'base.txt': lines(60, { 5: 'main', 20: 'more work', 50: 'main again' }) }); r.git('push', '-q', 'origin', 'main')
     await open(t, r)
   })
   await t.test('a resolution by hand between two commits that were rebased', async t => {

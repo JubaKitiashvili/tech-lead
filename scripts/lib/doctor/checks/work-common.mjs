@@ -57,7 +57,7 @@ export function remotesOf({ remotes }) {
 
 export const cannotTell = (remotes, what) => ({
   reason: 'remote-unknown', kind: 'needs-you',
-  text: `cannot tell what is on ${some(remotes.map(r => named(r.name)))}: its settings do not say that fetch and push of all branches lead to one place; ${what}`,
+  text: `cannot tell what is on ${some(remotes.map(r => named(r.name)))}: its settings do not say that fetch and push of all branches lead to one place (look at git remote -v); ${what}`,
 })
 
 export function byNul(take) {

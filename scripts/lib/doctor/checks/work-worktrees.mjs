@@ -1,17 +1,23 @@
 // scripts/lib/doctor/checks/work-worktrees.mjs
 // The check `worktrees`: records of worktrees whose folder is gone, and linked worktrees that look left
-// over. It proposes to remove something, so whatever could be lost with it keeps a worktree off the list.
+// over. It proposes to remove something, so what is changed or not pushed there keeps a worktree off the list, and
+// what else would go with it is said, without a command.
+import path from 'node:path'
 import { isInside } from '../exec.mjs'
 import { finding } from '../finding.mjs'
 import { listInside, readInside, statInside } from '../read.mjs'
-import { count, DAY, days, placeOf, QUICK, quoted, some } from './work-common.mjs'
-import { recordOf, statusOf } from './work-files.mjs'
+import { byNul, count, DAY, days, fileNamed, named, placeOf, QUICK, quoted, remotesOf, some, textOf } from './work-common.mjs'
+import { AUTOSTASH, madeByTool, recordOf, statusOf } from './work-files.mjs'
 import { unpushedWork } from './work-unpushed.mjs'
 
 const IDLE = 14 * DAY
 const LSOF_MS = 2000
 const MAX_NAMED = 5
-const UNDERWAY = /^(?:rebase-merge|rebase-apply|MERGE_HEAD|CHERRY_PICK_HEAD|REVERT_HEAD|BISECT_LOG|sequencer)$/
+const MAX_LIST = 260 // letters: what comes after the list in a sentence must fit too
+const MAX_LOG = 16 * 1024 * 1024
+const UNDERWAY = /^(?:rebase-merge|rebase-apply|MERGE_HEAD|MERGE_AUTOSTASH|CHERRY_PICK_HEAD|REVERT_HEAD|BISECT_LOG|sequencer)$/
+// What a build makes again, when git ignores it.
+const BUILT = /(?:^|\/)(?:dist|build|out|target|coverage|\.output|\.svelte-kit|\.vercel|\.parcel-cache|[^/]*\.tsbuildinfo)\/?$/
 
 const DEAD = { wt: null, name: 'dead' }
 
@@ -23,50 +29,87 @@ export const worktrees = {
     const LEFT = { wt: repo.worktrees.find(w => w.path === repo.top).id, name: 'left-over' }
     const linked = repo.worktrees.filter(w => !w.main && w.path !== repo.top)
     const dead = await deadOnes(ctx, linked.filter(w => w.prunable), main)
-    const left = await leftOver(ctx, linked.filter(w => !w.prunable), main, LEFT)
-    return { targets: [DEAD, LEFT], done: [{ target: DEAD, findings: dead }, { target: LEFT, findings: left }] }
+    const { findings, isUnsure } = await leftOver(ctx, linked.filter(w => !w.prunable), main, LEFT)
+    const left = { target: LEFT, findings }
+    // One whose branch was not compared may be left over all the same: then an earlier line stays.
+    return { targets: [DEAD, LEFT], done: [{ target: DEAD, findings: dead }, ...(isUnsure ? [] : [left])], partial: isUnsure && findings.length ? [left] : [] }
   },
 }
 
-// Would a commit be lost with this worktree? One on a branch stays with the branch, but as long as it is
-// not on a remote the worktree is no leftover.
-async function holdsCommits(ctx, { head, detached }) {
-  if (!head) return false
-  const work = await unpushedWork(ctx)
-  if (work.state === 'known') return work.mayBeLost(head)
-  return detached && await ctx.repo.git(['rev-list', '--max-count=1', head, '--not', '--branches', '--']) !== ''
+// ---------------------------------------------------------------- what would go with a worktree
+
+// Does its record hold commits that no branch and no remote reaches: a detached HEAD, what its own log of
+// HEAD names, an edit that a rebase put aside? What the log of its branch names stays with the
+// branch. True also when that cannot be told.
+async function holdsCommits({ repo }, w, record) {
+  const own = readInside(repo.common, `${record}logs/HEAD`, { max: MAX_LOG }), ofBranch = w.branch ? readInside(repo.common, `logs/refs/heads/${w.branch}`, { max: MAX_LOG }) : { text: '' }
+  if (!own.ok && own.why !== 'missing') return true
+  const aside = Object.keys(AUTOSTASH).map(name => readInside(repo.common, record + name).text ?? '')
+  const ids = text => text?.match(/(?<![^\s])(?:[0-9a-f]{40}|[0-9a-f]{64})(?![^\s])/g) ?? []
+  const idsOfLog = text => ids(text?.replace(/^(\S+ \S+).*$/gm, '$1'))
+  const mine = new Set([...(w.head ? [w.head] : []), ...idsOfLog(own.text), ...ids(aside.join('\n'))]), kept = new Set(idsOfLog(ofBranch.text))
+  const all = [...new Set([...mine, ...kept])].filter(oid => !/^0+$/.test(oid))
+  if (!all.length) return false
+  // What git has thrown away already cannot get lost.
+  const there = new Set((await repo.git(['cat-file', '--batch-check'], { input: `${all.join('\n')}\n` })).split('\n').map(line => line.split(' ')).filter(([, type]) => type === 'commit').map(([oid]) => oid))
+  const input = [...[...mine].filter(oid => there.has(oid)), ...[...kept].filter(oid => there.has(oid)).map(oid => `^${oid}`)].map(line => `${line}\n`).join('')
+  return await repo.git(['rev-list', '--max-count=1', '--stdin', '--not', '--branches', ...remotesOf(repo).args], { input }) !== ''
 }
+
+// The submodules whose git folder lies in the record: a commit made there may exist nowhere else.
+const modulesOf = ({ repo }, record) => listInside(repo.common, `${record}modules`).names ?? []
 
 // ---------------------------------------------------------------- dead records
 
 async function deadOnes(ctx, records, main) {
-  const plain = [], taken = [], holding = []
+  const { repo } = ctx, plain = [], taken = [], away = [], holding = [], split = []
+  // The folder is gone, so only the record itself says which one it belongs to.
+  const recordAt = new Map((listInside(repo.common, 'worktrees').names ?? []).map(name => {
+    const file = readInside(repo.common, `worktrees/${name}/gitdir`, { exact: true })
+    return [file.ok ? path.dirname(path.resolve(repo.common, 'worktrees', name, file.text.replace(/\n$/, ''))) : name, `worktrees/${name}/`]
+  }))
   for (const w of records) {
     if (w.locked) continue // somebody said that it comes back
-    const volume = w.path.match(/^\/Volumes\/([^/]+)\//)?.[1]
-    if (statInside(w.path, '.git')) taken.push(w)
-    else if (volume && !statInside('/Volumes', volume)) holding.push({ w, how: 'connect the disk of' })
-    else if (w.detached && await holdsCommits(ctx, w)) holding.push({ w, how: 'make a branch for the commits of' })
+    const volume = w.path.match(/^\/Volumes\/([^/]+)\//)?.[1], record = recordAt.get(w.path)
+    if (volume && !statInside('/Volumes', volume)) { away.push(w); continue }
+    if (record && modulesOf(ctx, record).length) split.push({ w, modules: modulesOf(ctx, record) })
+    else if (!record || await holdsCommits(ctx, w, record)) holding.push(w)
+    else if (statInside(w.path, '.git')) taken.push(w)
     else plain.push(w)
   }
-  const all = [...plain, ...taken]
+  const all = [...plain, ...holding, ...split.map(x => x.w), ...taken]
   if (!all.length) return []
-  const list = some_ => some(some_.map(w => placeOf(ctx, w.path))), where = quoted(main)
-  const gone = plain.length ? `${count(plain.length, 'worktree record points', 'worktree records point')} to ${plain.length === 1 ? 'a folder that is' : 'folders that are'} gone: ${list(plain)}` : ''
-  const other = taken.length ? `${count(taken.length, 'worktree record names', 'worktree records name')} a folder that another repository uses now: ${list(taken)}` : ''
-  const steps = !plain.length ? 'delete these records in the folder worktrees of the git folder by hand; git worktree prune leaves them'
-    : holding.length ? `first ${holding[0].how} ${list(holding.filter(h => h.how === holding[0].how).map(h => h.w))}, because git worktree prune removes all dead records at once, that one too`
-      : 'after your yes, remove the records with git worktree prune; it deletes no file of yours'
+  const where = quoted(main), gone = [...plain, ...holding, ...split.map(x => x.w)], list = (some_, max) => some(some_.map(w => fileNamed(shortPlace(ctx, w), 40)), { max })
+  const says = [
+    gone.length && `${count(gone.length, 'worktree record points', 'worktree records point')} to ${gone.length === 1 ? 'a folder that is' : 'folders that are'} gone: ${list(gone)}`,
+    holding.length && `${list(holding, 1)} ${holding.length === 1 ? 'holds' : 'hold'} commits that may be on no branch`,
+    split.length && `${list(split.map(x => x.w), 1)} ${split.length === 1 ? 'holds' : 'hold'} the git data of a submodule (${some(split.flatMap(x => x.modules).map(name => named(name, 30)), { max: 1 })}), and a commit made there may exist nowhere else`,
+    taken.length && `${count(taken.length, 'worktree record names', 'worktree records name')} a folder that another repository uses now: ${list(taken)}`,
+  ]
+  const first = some_ => fileNamed(shortPlace(ctx, some_[0]), 30)
+  const before = [
+    away.length && `connect the disk of ${first(away)}`, holding.length && `make a branch for the commits of ${first(holding)}`, split.length && `save the submodule commits of ${first(split.map(x => x.w))}`,
+  ].filter(Boolean)
+  const steps = [
+    gone.length && 'if you moved the folder, run git worktree repair <new path> instead',
+    gone.length && (before.length ? `else first ${before.join(', ')}, because git worktree prune removes all dead records at once`
+      : 'else, after your yes, remove the records with git worktree prune: a record and what was staged there are lost'),
+    taken.length && `${gone.length ? 'prune leaves the records of folders that another repository uses' : 'git worktree prune leaves these records'}: delete them by hand in the folder worktrees of the git folder`,
+  ]
   return [finding({
     check: 'worktrees', group: 'work', rule: 'dead', target: DEAD, evidence: all.map(w => ctx.hash(`worktree ${w.path}`)), count: all.length, cls: 'convenient', fix: 'prune-worktrees',
-    text: [gone, other].filter(Boolean).join('; '), fixFacts: { steps, ...(plain.length && !holding.length && where && { command: `git -C ${where} worktree prune` }) },
+    text: says.filter(Boolean).join('; '), fixFacts: { steps: steps.filter(Boolean).join('; '), ...(plain.length && !before.length && where && { command: `git -C ${where} worktree prune` }) },
   })]
 }
 
+const shortPlace = ({ home }, { path: folder }) => (folder.startsWith(`${home}/`) ? `~${folder.slice(home.length)}` : folder)
+
 // ---------------------------------------------------------------- left over
 
+// {findings, isUnsure}
 async function leftOver(ctx, linked, main, target) {
   const orca = orcaFolders(ctx), found = []
+  let isUnsure = false
   const idle = linked.filter(w => !w.path.includes('/.claude/worktrees/') && !isInside(w.path, orca)).map(w => ({ w, idle: idleFor(ctx, w) })).filter(x => x.idle >= IDLE)
   await Promise.all(idle.map(async x => {
     let status
@@ -74,25 +117,61 @@ async function leftOver(ctx, linked, main, target) {
       if (typeof e?.code !== 'number' && e?.code !== 'UNSAFE_CONFIG') throw e
       return // unreadable, and `uncommitted` says so
     }
-    if (status.isClean && !await holdsCommits(ctx, x.w)) found.push(x)
+    if (!status.isClean) return
+    const { w } = x, work = await unpushedWork(ctx), record = recordOf(ctx.repo, w.path)
+    if (work.state === 'known' && w.head && work.mayBeLost(w.head)) { isUnsure ||= work.isUnsure(w.head); return }
+    const [commits, ignored] = await Promise.all([holdsCommits(ctx, w, record), ignoredIn(ctx, w)])
+    found.push({ ...x, isKnown: work.state === 'known' || !w.head, commits, ignored, modules: modulesOf(ctx, record) })
   }))
-  if (!found.length) return []
+  if (!found.length) return { findings: [], isUnsure }
   const inUse = await foldersInUse(ctx)
   const all = found.sort((a, b) => b.idle - a.idle || (a.w.path < b.w.path ? -1 : 1))
     .map(x => ({ ...x, label: x.w.locked ? 'locked' : inUse?.some(folder => `${folder}/`.startsWith(`${x.w.path}/`)) ? 'in use' : '' }))
   const free = all.filter(x => !x.label)
-  if (!free.length) return []
-  const each = [...free, ...all.filter(x => x.label)].map(x => `${placeOf(ctx, x.w.path)} (${[days(x.idle), x.label].filter(Boolean).join(', ')})`)
-  const [where, path] = [quoted(main), quoted(free[0].w.path)]
-  const remove = `after your yes, remove ${free.length === 1 ? 'it' : 'those without a label'} with git worktree remove; ignored files in ${free.length === 1 ? 'it' : 'them'}, such as .env, go too`
-  return [finding({
-    check: 'worktrees', group: 'work', rule: 'left-over', target, evidence: free.map(x => ctx.hash(`worktree ${x.w.path}`)), count: free.length, cls: 'convenient', fix: 'prune-worktrees',
-    text: `${count(all.length, 'linked worktree looks', 'linked worktrees look')} left over, clean, with nothing unpushed and not touched for 14 days or more${inUse ? '' : ' (not known whether in use)'}: ${some(each, { max: MAX_NAMED })}`,
+  return { findings: free.length ? [leftOverFinding(ctx, { free, all, inUse, main, target })] : [], isUnsure }
+}
+
+function leftOverFinding(ctx, { free, all, inUse, main, target }) {
+  const kept = x => x.commits || x.modules.length > 0 || x.ignored.length > 0
+  const said = x => [
+    days(x.idle), x.commits && 'commits on no branch', x.modules.length && `submodule ${named(x.modules[0], 20)}`,
+    x.ignored.length && `ignored: ${some(x.ignored.map(file => fileNamed(textOf(file), 20)), { max: 1 })}`,
+  ].filter(Boolean).join(', ')
+  // The step is about those that are named here, and no other.
+  const shown = [], each = []
+  for (const x of [...free.filter(y => !kept(y)), ...free.filter(kept)].slice(0, MAX_NAMED)) {
+    const words = `${placeOf(ctx, x.w.path)} (${said(x)})`
+    if (each.length && each.join(', ').length + words.length > MAX_LIST) break
+    shown.push(x); each.push(words)
+  }
+  const away = shown.filter(x => !x.isKnown && !x.commits), clear = shown.filter(x => !kept(x)), labels = ['in use', 'locked'].map(label => [label, all.filter(x => x.label === label).length]).filter(([, n]) => n)
+  const text = [
+    `${count(free.length, 'linked worktree looks', 'linked worktrees look')} left over, clean${free.every(x => x.isKnown && !x.commits) ? ', with nothing unpushed' : ''} and not touched for 14 days or more${inUse ? '' : ' (not known whether in use)'}: ${some(each, { max: MAX_NAMED, of: free.length })}`,
+    away.length === 1 && `${shown.length === 1 ? 'its commits' : `the commits of ${placeOf(ctx, away[0].w.path)}`} stay on ${away[0].w.branch ? `the branch ${named(away[0].w.branch, 40)}` : 'a branch'}, which is not known to be on a remote`,
+    away.length > 1 && 'their commits stay on their branches, which are not known to be on a remote',
+    labels.length > 0 && `${labels.map(([label, n], i) => `${n}${i ? '' : ' more'} ${n === 1 ? 'is' : 'are'} ${label}`).join(' and ')}: leave ${all.length - free.length === 1 ? 'that one' : 'those'}`,
+  ].filter(Boolean).join('; ')
+  const first = [
+    !inUse && 'look whether a program still works there', shown.some(x => x.commits) && 'make a branch for the commits that are on none (git log -g in that folder names them)',
+    shown.some(x => x.modules.length) && 'push what was committed in the submodules', shown.some(x => x.ignored.length) && 'copy the ignored files that you still need, because they go too',
+  ].filter(Boolean)
+  const [where, folder] = [quoted(main), quoted(shown[0].w.path)], what = shown.length === 1 ? 'it' : 'the ones named here'
+  return finding({
+    check: 'worktrees', group: 'work', rule: 'left-over', target, evidence: shown.map(x => ctx.hash(`worktree ${x.w.path}`)), count: free.length, cls: 'convenient', fix: 'prune-worktrees', text,
     fixFacts: {
-      steps: inUse ? remove : `look first whether a program still works there; ${remove}`,
-      ...(inUse && free.length === 1 && where && path && { command: `git -C ${where} worktree remove ${path}` }),
+      steps: `${first.length ? `first ${first.join('; ')}; then, ` : ''}after your yes, remove ${what} with git worktree remove`,
+      ...(inUse && shown.length === 1 && clear.length === 1 && where && folder && { command: `git -C ${where} worktree remove ${folder}` }),
     },
-  })]
+  })
+}
+
+// What git ignores there and no tool makes again: it exists nowhere else, and goes with the folder.
+async function ignoredIn({ repo }, w) {
+  const files = []
+  await repo.gitIn(w.path, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], {
+    onStdout: byNul(file => { if (madeByTool(file) === null && !BUILT.test(file)) files.push(file) }),
+  })
+  return files
 }
 
 // Since when HEAD and its log are untouched; 0 when that cannot be read or something is underway.

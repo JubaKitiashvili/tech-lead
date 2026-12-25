@@ -13,10 +13,14 @@
 //   worktree whose HEAD and log were last written then
 // look(t, r, ids, {env?, dir?}) -> what the named checks say: {findings, notChecked, collapsed}; one(...): the
 //   one finding, with nothing left open; none(...): neither
+// losesNothing(r, f, {onRemote?}?): runs the command that f offers. Every commit, folder and file version that
+//   anything in the git folder led to before (a branch, a tag, a stash, a HEAD or a log) must still be led to.
+//   onRemote: the address outside this Mac is replaced by the real remote for it
 // next(f) -> its next step; names(f, ...names) and lacks(f, ...texts): what its text has and has not
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { spawnSync } from 'node:child_process'
 import { beside, fakeHome, makeRepo } from './fixture.mjs'
 import { scanIn } from './scan-fixture.mjs'
 import { CHECKS } from '../../scripts/lib/doctor/checks/index.mjs'
@@ -64,7 +68,7 @@ function made(t, files) {
 }
 export function clonedPlain(t) {
   for (;;) {
-    const r = cloned(t), command = `git -C '${r.dir}' worktree remove '${beside(r, 'free')}'`
+    const r = cloned(t), command = `git -C '${r.dir}' worktree remove '${beside(r, 'left')}'`
     if (cleanText(command, 500) === command) return r
   }
 }
@@ -99,4 +103,29 @@ export function worktree(r, name, days, { dir = beside(r, name), args = ['-b', n
   const record = r.git('-C', dir, 'rev-parse', '--absolute-git-dir')
   for (const file of ['HEAD', 'logs/HEAD']) fs.utimesSync(path.join(record, file), new Date(NOW - days * DAY), new Date(NOW - days * DAY))
   return dir
+}
+
+export function losesNothing(r, f, { onRemote = false } = {}) {
+  const { command } = next(f), before = ledTo(r)
+  assert.ok(command, 'there is a command')
+  if (onRemote) r.away(r.remote)
+  r.shell(command)
+  const after = ledTo(r)
+  assert.deepEqual([...before].filter(oid => !after.has(oid)), [], command)
+}
+// Every object that an id in a file of the git folder leads to. The index is no such file.
+function ledTo(r) {
+  const root = path.join(r.dir, '.git'), ids = new Set()
+  for (const entry of fs.readdirSync(root, { recursive: true, withFileTypes: true })) {
+    const file = path.join(entry.parentPath, entry.name)
+    if (!entry.isFile() || entry.name === 'index' || path.relative(root, file).startsWith('objects/')) continue
+    for (const [oid] of fs.readFileSync(file, 'latin1').matchAll(/\b[0-9a-f]{40}\b/g)) if (!/^0+$/.test(oid)) ids.add(oid)
+  }
+  const ask = (args, input) => {
+    const { status, stdout, stderr } = spawnSync('git', ['-C', r.dir, ...args], { input, encoding: 'utf8', maxBuffer: 2 ** 28 })
+    assert.equal(status, 0, stderr)
+    return stdout.split('\n').filter(Boolean)
+  }
+  const there = ask(['cat-file', '--batch-check'], [...ids].join('\n')).filter(line => !line.endsWith(' missing')).map(line => line.split(' ')[0])
+  return new Set(ask(['rev-list', '--objects', '--no-object-names', '--stdin'], there.join('\n')))
 }

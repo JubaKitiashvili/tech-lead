@@ -2,9 +2,11 @@
 // Real repositories in temporary folders for the doctor's tests.
 //
 // makeRepo(t, {files?, commit = true, remote?, copyOf?}) -> {dir, git(...args), write(path, text),
-//   commit(msg, {date?})}: a repository on branch main. files ({path: text}) are written and,
+//   commit(msg, {date?}), shell(line)}: a repository on branch main. files ({path: text}) are written and,
 //   unless commit is false, committed. remote is the URL of `origin`; nothing is fetched. git
 //   returns stdout, trimmed, and throws when git fails. date sets both dates of the commit.
+//   shell runs a command line as its owner would, in the repository or, when the line names one, outside
+//   it, and throws when it fails.
 //   copyOf: a repository made earlier; this one is a copy of it and of all that lies beside it.
 // fakeHome(t) -> {home, state, env}: an empty home and state folder, and an environment that
 //   names them and nothing else of the owner's except PATH.
@@ -64,7 +66,10 @@ function remove(dir) {
 }
 const removeAll = () => { for (const dir of folders) try { remove(dir) } catch { /* the next one */ } }
 process.once('exit', removeAll)
-for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => { removeAll(); process.kill(process.pid, signal) })
+// When `node --test` is killed, the next line for it ends this process without an 'exit'.
+process.on('uncaughtExceptionMonitor', e => { if (e?.code === 'EPIPE') removeAll() })
+// `node --test` can send a second signal while the folders go, so the handler stays until they are gone.
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => { removeAll(); process.removeAllListeners(signal); process.kill(process.pid, signal) })
 
 export function tempDir(t) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tl-doctor-test-')))
@@ -95,6 +100,10 @@ export function makeRepo(t, { files = {}, commit = true, remote, copyOf } = {}) 
       const file = path.join(dir, rel)
       fs.mkdirSync(path.dirname(file), { recursive: true })
       fs.writeFileSync(file, text)
+    },
+    shell(line) {
+      const r = spawnSync('/bin/sh', ['-c', line], { cwd: line.startsWith('git -C ') ? '/' : dir, encoding: 'utf8', env: { ...process.env, ...GIT_ENV } })
+      if (r.status !== 0) throw new Error(`${line}: ${r.stderr}`)
     },
     commit(msg, { date } = {}) {
       run(['add', '-A'])

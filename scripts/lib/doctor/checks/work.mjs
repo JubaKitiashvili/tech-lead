@@ -5,7 +5,7 @@
 // WORK: Check[], in the order of the report.
 import { finding } from '../finding.mjs'
 import { listInside, statInside } from '../read.mjs'
-import { cannotTell, count, days, named, placeOf, QUICK, quoted, RECENT, remotesOf, since, some, textOf } from './work-common.mjs'
+import { cannotTell, count, named, placeOf, QUICK, quoted, RECENT, remotesOf, since, some, textOf } from './work-common.mjs'
 import { uncommitted } from './work-files.mjs'
 import { unfinishedPlan } from './work-plans.mjs'
 import { stashes } from './work-stashes.mjs'
@@ -22,18 +22,21 @@ const noRemote = {
     const { repo } = ctx, { offsite } = remotesOf(repo)
     if (offsite.length) return found()
     const input = repo.worktrees.filter(w => w.detached && w.head).map(w => `${w.head}\n`).join('')
-    const [newest, commits] = await Promise.all(['--timestamp', '--count'].map(how => repo.git(['rev-list', how, ...(how === '--count' ? [] : ['--max-count=1']), '--branches', '--stdin'], { input })))
+    const [newest, commits] = await Promise.all(['--timestamp', '--count'].map(how => repo.git(['rev-list', how, ...(how === '--count' ? [] : ['--max-count=1']), '--branches', '--tags', '--stdin'], { input })))
     if (!newest) return found()
     const age = ctx.now - Number(newest.split(' ')[0]) * 1000
     return found(finding({
       check: 'no-remote', group: 'work', rule: 'no-remote', target: TARGET, evidence: [ctx.hash('no remote')], count: Number(commits), cls: age < RECENT ? 'important' : 'convenient', fix: 'keep-work',
       text: `This repository has no remote outside this Mac: ${count(Number(commits), 'commit')} ${commits === '1' ? 'exists' : 'exist'} only on this disk, the newest from ${since(age)}`,
-      fixFacts: { steps: 'make a private repository at a host such as GitHub, add it as a remote and push every branch to it' },
+      fixFacts: { steps: 'make a private repository at a host such as GitHub, add it as a remote and push every branch and every tag to it' },
     }))
   },
 }
 
 // ---------------------------------------------------------------- unpushed
+
+// Commits that only a tag holds have a line of their own.
+const TAGS = { wt: null, name: 'tags' }
 
 const unpushed = {
   ...QUICK, id: 'unpushed',
@@ -42,25 +45,35 @@ const unpushed = {
     if (work.state === 'no-remote') return { done: [], targets: [] }
     if (work.state === 'cannot-tell') return { done: [], targets: null, notChecked: [cannotTell(work.remotes, 'commits may be only on this disk')] }
     if (work.state === 'no-record') return found(noRecord(ctx, work))
-    const open = work.tips.filter(tip => tip.verdict === 'open'), unknown = work.tips.filter(tip => tip.verdict === 'not-compared')
-    if (!open.length && !unknown.length) return found()
-    if (work.unusable.length) {
-      return { done: [], targets: null, notChecked: [cannotTell(work.unusable, `the work of ${some([...open, ...unknown].flatMap(tip => namesOf(ctx, tip)))} may be only on this disk`)] }
+    const of = (list, verdict) => list.filter(tip => tip.verdict === verdict)
+    const [open, unknown, tagged, unknownTags] = [of(work.tips, 'open'), of(work.tips, 'not-compared'), of(work.tags, 'open'), of(work.tags, 'not-compared')]
+    const all = [...open, ...unknown, ...tagged, ...unknownTags]
+    if (all.length && work.unusable.length) {
+      return { done: [], targets: null, notChecked: [cannotTell(work.unusable, `the work of ${some(all.flatMap(tip => namesOf(ctx, tip)))} may be only on this disk`)] }
     }
-    const notChecked = unknown.length ? [{ reason: 'not-compared', kind: 'needs-you', text: notCompared(ctx, unknown, work) }] : []
-    const findings = open.length ? [findingOf(ctx, open)] : []
-    // The one line stays open with what was compared. With nothing of it, or not in time, this scan has
-    // no say over the earlier line.
-    if (unknown.length && (work.isLate || !open.length)) return { done: [], partial: findings.length ? [{ target: TARGET, findings }] : [], targets: null, notChecked }
-    return { ...found(...findings), notChecked }
+    // A line stays open with what was compared. With nothing of it, or not in time, this scan has no say
+    // over the earlier line.
+    const lines = [
+      { target: TARGET, findings: open.length ? [findingOf(ctx, open)] : [], isSure: !unknown.length || (!work.isLate && open.length > 0) },
+      { target: TAGS, findings: tagged.length ? [tagsFinding(ctx, tagged)] : [], isSure: !unknownTags.length || (!work.isLate && tagged.length > 0) },
+    ]
+    const pick = isSure => lines.filter(line => line.isSure === isSure && (isSure || line.findings.length)).map(({ target, findings }) => ({ target, findings }))
+    return {
+      done: pick(true), partial: pick(false), targets: [TARGET, TAGS],
+      notChecked: unknown.length || unknownTags.length ? [{ reason: 'not-compared', kind: 'needs-you', text: notCompared(ctx, [...unknown, ...unknownTags], work) }] : [],
+    }
   },
 }
 
-// What a tip is called: its branches, or the worktree that stands on it.
-const namesOf = (ctx, { branches, worktrees: folders }) => (branches.length ? branches.map(name => named(textOf(name))) : folders.map(folder => `the worktree ${placeOf(ctx, folder)}`))
+// What a tip is called: its branches, else the worktree that stands on it, else its tags.
+const namesOf = (ctx, { branches, worktrees: folders, tags }) => {
+  if (branches.length) return branches.map(name => named(textOf(name)))
+  return folders.length ? folders.map(folder => `the worktree ${placeOf(ctx, folder)}`) : tags.map(name => `the tag ${named(textOf(name))}`)
+}
 const subjectOf = tips => {
-  const branches = tips.reduce((sum, tip) => sum + tip.branches.length, 0), loose = tips.filter(tip => !tip.branches.length).reduce((sum, tip) => sum + tip.worktrees.length, 0)
-  return [branches && count(branches, 'branch', 'branches'), loose && count(loose, 'worktree without a branch', 'worktrees without a branch')].filter(Boolean).join(' and ')
+  const sum = (list, what) => list.reduce((n, tip) => n + tip[what].length, 0), noBranch = tips.filter(tip => !tip.branches.length)
+  const branches = sum(tips, 'branches'), loose = sum(noBranch, 'worktrees'), tags = sum(noBranch.filter(tip => !tip.worktrees.length), 'tags')
+  return [branches && count(branches, 'branch', 'branches'), loose && count(loose, 'worktree without a branch', 'worktrees without a branch'), tags && count(tags, 'tag')].filter(Boolean).join(' and ')
 }
 
 function notCompared(ctx, tips, { isLate }) {
@@ -70,9 +83,9 @@ function notCompared(ctx, tips, { isLate }) {
 
 function findingOf(ctx, tips) {
   const { repo } = ctx, { usable } = remotesOf(repo)
-  // Those that count most in front, because only a few are named.
+  // Only a few are named: first those that count most, then the oldest.
   const isImportant = tip => ctx.now - tip.newest < RECENT && !tip.isGone && tip.missing > MOSTLY_THERE
-  const ranked = [...tips].sort((a, b) => Number(isImportant(b)) - Number(isImportant(a)))
+  const ranked = [...tips].sort((a, b) => Number(isImportant(b)) - Number(isImportant(a)) || a.oldest - b.oldest || (a.oid < b.oid ? -1 : 1))
   const branches = ranked.flatMap(tip => tip.branches), names = ranked.flatMap(tip => namesOf(ctx, tip).map(name => `${name} (${count(tip.commits, 'commit')}${tip.isGone ? ', deleted on the remote' : ''})`))
   const oldest = Math.min(...tips.map(tip => tip.oldest))
   return finding({
@@ -83,11 +96,20 @@ function findingOf(ctx, tips) {
   })
 }
 
+function tagsFinding(ctx, tips) {
+  const { usable } = remotesOf(ctx.repo), names = [...tips].sort((a, b) => a.oldest - b.oldest || (a.oid < b.oid ? -1 : 1)).flatMap(tip => tip.tags), oldest = Math.min(...tips.map(tip => tip.oldest))
+  return finding({
+    check: 'unpushed', group: 'work', rule: 'tags', target: TAGS, count: names.length, cls: 'convenient', fix: 'keep-work', evidence: tips.flatMap(tip => tip.tags.map(name => ctx.hash(`tag ${name} ${tip.oid}`))),
+    text: `${count(names.length, 'tag holds', 'tags hold')} commits that no branch has, the oldest from ${since(ctx.now - oldest)}: ${some(names.map(name => named(textOf(name))))}; git does not record whether a tag was pushed`,
+    fixFacts: { ...pushThem(usable, names.map(name => `refs/tags/${name}`), ''), steps: `push the ${names.length === 1 ? 'tag' : 'tags'} you still need, which changes nothing when the remote has ${names.length === 1 ? 'it' : 'them'}, and delete the rest` },
+  })
+}
+
 // git takes a name that starts with - for an option, and one that starts with + for a forced push.
-function pushThem(usable, branches) {
+function pushThem(usable, refs, how = '-u ') {
   const remote = usable.length === 1 ? usable[0].name : usable.find(r => r.name === 'origin')?.name
-  const words = [remote, ...branches.map(textOf)].map(name => (name === undefined || /^[-+]/.test(name) ? null : quoted(name)))
-  return { steps: 'push what you still need, and delete the rest', ...(words.every(Boolean) && words.length <= 4 && { command: `git push -u ${words.join(' ')}` }) }
+  const words = [remote, ...refs.map(textOf)].map(name => (name === undefined || /^[-+]/.test(name) ? null : quoted(name)))
+  return { steps: 'push what you still need, and delete the rest', ...(words.every(Boolean) && words.length <= 4 && { command: `git push ${how}${words.join(' ')}` }) }
 }
 
 // A fetch writes this file in the folder of its worktree, and empties it when it fails.
