@@ -3,7 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { beside } from './fixture.mjs'
-import { stack } from './stack-fixture.mjs'
+import { REWRITE, stack } from './stack-fixture.mjs'
 import { cloned, gitAt, lacks, lines, look, losesNothing, names, none, one, pushMain, rest, save, worktree } from './work-fixture.mjs'
 
 test('a branch below a merged one is reported when that one dropped a part of it', async t => {
@@ -27,6 +27,18 @@ test('a branch below a merged one is reported when that one dropped a part of it
       assert.deepEqual(findings.map(f => f.check), ['unpushed']); names(findings[0], 'feature', 'experiment.js')
     })
   }
+  // The lines of before are gone too, as the lower branch wanted; that does not make up for the rest of the file.
+  const CHANGED = { 'one line of it': lines(60, { 5: 'try' }), 'half of it': REWRITE }
+  for (const [what, mine] of Object.entries(CHANGED)) {
+    for (const [how, left] of Object.entries({ emptied: '', 'cut down to one line': 'line 1\n' })) {
+      await t.test(`a file of before, changed (${what}) and then ${how}`, async t => {
+        names(await one(t, stack(t, { 'base.txt': mine, 'good.js': 'good\n' }, { 'base.txt': left }).away(), 'unpushed'), 'feature', 'base.txt')
+      })
+    }
+  }
+  await t.test('but not when only lines that others had were cut', async t => {
+    await none(t, stack(t, { 'base.txt': lines(60, { 5: 'try' }) }, { 'base.txt': 'line 1\ntry\n' }).away(), 'unpushed')
+  })
   await t.test('a long change of which one line is left', async t => {
     const r = stack(t, { 'base.txt': lines(60, Object.fromEntries(Array.from({ length: 50 }, (_, i) => [i, `rewritten ${i}`]))) }, { 'base.txt': lines(60, { 7: 'rewritten 7' }) })
     names(await one(t, r.away(), 'unpushed'), 'feature', 'base.txt')

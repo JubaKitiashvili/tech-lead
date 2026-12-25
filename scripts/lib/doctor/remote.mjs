@@ -2,7 +2,9 @@
 // What the address of a git remote says, and whether the tracking refs of a remote can be
 // believed. Nothing here opens a connection or a file.
 //
-// isOffsite(url) -> boolean: not a place on this Mac.
+// isOffsite(url) -> boolean: not a place on this Mac: neither a folder nor a server at an address of this Mac, such as
+//   localhost. An ssh name that the settings lead back here, and a command (`ext::`), are not told apart: areElsewhere.
+// isFolder(url) -> boolean: names a folder and no host.
 // parseRemote(url, resolveSshHost?) -> {kind: 'github'|'other-host'|'local'|'unparsed', host?,
 //   path?, owner?, repo?, credential}: pure. host has the port when it is not the usual one. path
 //   has no '.git' at its end; on a host that is no known forge it keeps its first slash, because
@@ -32,12 +34,14 @@ const TOKEN = /^(?:gh[a-z]_|github_pat_|glpat-|gldt-)|^[A-Za-z0-9]{40,}$/
 const decoded = text => { try { return decodeURIComponent(text) } catch { return text } }
 const isSsh = scheme => /^(?:ssh|git\+ssh|ssh\+git)$/.test(scheme)
 
-export function isOffsite(url) {
+export function isFolder(url) {
   const scheme = url.match(SCHEME)
-  if (scheme) return scheme[1].toLowerCase() !== 'file'
+  if (scheme) return scheme[1].toLowerCase() === 'file'
   const host = url.match(SCP)?.[2]
-  return host !== undefined && host.length > 1
+  return host === undefined || host.length < 2
 }
+
+export const isOffsite = url => !isFolder(url) && !isThisMac(splitAddress(url)?.host ?? '')
 
 function hasCredential(url) {
   const login = url.match(/^([a-z][a-z0-9+.-]*):\/\/([^/?#]*)@/i)
@@ -64,7 +68,7 @@ function splitAddress(url) {
 // parseRemote's answer without `credential`; `account`: what else decides which repository an ssh
 // address on a host of its own means; `unsure`: the ssh settings for the host are not known.
 function locate(url, resolveSshHost) {
-  if (!isOffsite(url)) {
+  if (isFolder(url)) {
     const path = SCHEME.test(url) ? decoded(url.replace(/^file:\/\/(?:localhost(?=\/))?/i, '')) : url
     return { found: { kind: 'local', path: path.replace(/(?<=.)\/+$/, '') } }
   }
@@ -143,7 +147,8 @@ export async function samePlace(url, pushUrls, { env, roots, timeoutMs }) {
 }
 
 const isThisMac = host => {
-  const name = host.replace(/^\[(.*)\]$/, '$1').toLowerCase().replace(/\.$/, ''), own = os.hostname().toLowerCase().replace(/\.local$/, '')
+  // In the short form a port stands in the brackets: [localhost:2222].
+  const name = host.replace(/^\[(.*)\]$/, '$1').replace(/^([^:]+):\d+$/, '$1').toLowerCase().replace(/\.$/, ''), own = os.hostname().toLowerCase().replace(/\.local$/, '')
   return /(?:^|\.)localhost$|^127\.|^0(?:\.|$)|^::1?$|^::ffff:(?:127\.|7f)/.test(name) || name.replace(/\.local$/, '') === own
     || Object.values(os.networkInterfaces()).flat().some(x => x.address.toLowerCase() === name)
 }

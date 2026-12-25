@@ -11,8 +11,9 @@
 //   - a merge takes the side that does not have the work.
 // A version that is new says more only by its content, because one commit can take main's version and edit
 // it: at least as much of what only the lower branch had must be left as is gone, in lines, or, after a change of a few
-// lines, half of the words that were new. Where nobody else had the file, half as many lines must be left. What cannot
-// be told counts as dropped, so that the lower branch is reported.
+// lines, half of the words that were new. In every case, unless all that only the lower branch had is still there, half
+// as many lines as the file had must be left. What cannot be told counts as dropped, so that the lower branch is
+// reported.
 //
 // droppedFiles(list, known, read) -> Promise<Map(tip -> [file])>: the files whose work is not in every way there
 //   list   [{tip: {oid, outside}, lacking: [[file, {oid, mode}]], uppers: [oid]}]: a file counts as dropped when
@@ -233,6 +234,8 @@ function holdsWork(mine, after, others, isTaken) {
     if (n > known) { own += n - known; count(n - known, times(after, line) - known) }
   }
   if (!gone) return true // whatever else is there, all its own lines are
+  // Emptied or cut down, the file is also without the lines that this work took away, and that is no sign of it.
+  if (2 * bodyOf(after, mine).size < bodyOf(mine).size) return false
   if (!others.length) return false
   if (!isTaken) for (const line of others[0].lines.keys()) {
     const known = Math.min(...others.map(x => times(x, line)))

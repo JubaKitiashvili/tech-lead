@@ -8,6 +8,10 @@ import { areElsewhere, isOffsite, parseRemote, sshHosts } from '../../scripts/li
 import { openRepo } from '../../scripts/lib/doctor/git-read.mjs'
 import { fakeHome, makeRepo, script, tempDir } from './fixture.mjs'
 
+// Addresses of this computer.
+const HERE = ['ssh://git@localhost/r.git', 'git@localhost:r.git', 'localhost:r', 'ssh://git@LOCALHOST:22/r.git', 'https://localhost/o/r', 'http://127.0.0.1:3000/o/r', 'git@127.0.0.1:r', 'ssh://127.1.2.3/r', 'ssh://[::1]/r', 'ssh://git@[::1]:2222/r', 'git@[::1]:r', 'git@[localhost:2222]:r',
+  'git://dev.localhost/r', 'http://0.0.0.0/r', `ssh://${os.hostname()}/r`, ...Object.values(os.networkInterfaces()).flat().filter(x => x.family === 'IPv4').map(x => `http://${x.address}/r`)]
+
 test('refs: null for another push host and for two push URLs; kept for https to fetch and ssh to push of one repository', async t => {
   const URL_ = 'https://github.com/o/r.git', RULE = '+refs/heads/*:refs/remotes/origin/*'
   for (const [what, change, want] of [
@@ -62,9 +66,7 @@ test('remotes: what a tracking ref holds is outside this Mac, unless a push can 
   r.git('config', 'remote.origin.pushurl', 'x')
   for (const push of [['no_push'], ['DISABLED'], ['/dev/null'], ['https://github.com/fork/r'], ['no_push', 'git@github.com:fork/r']]) assert.equal(await holds(...push), true, push.join())
   for (const push of [['../backup.git'], ['https://github.com/fork/r', '/backup/r.git'], ['file:///backup']]) assert.equal(await holds(...push), false, push.join())
-  const HERE = ['ssh://git@localhost/r.git', 'git@localhost:r.git', 'ssh://git@LOCALHOST:22/r.git', 'http://127.0.0.1:3000/o/r', 'ssh://[::1]/r', 'git@[::1]:r', 'git://dev.localhost/r', 'http://0.0.0.0/r', `ssh://${os.hostname()}/r`, 'ext::git-receive-pack /backup/r.git', 'ssh://',
-    ...Object.values(os.networkInterfaces()).flat().filter(x => x.family === 'IPv4').map(x => `http://${x.address}/r`)]
-  for (const push of HERE) assert.equal(await holds('https://github.com/fork/r', push), false, push)
+  for (const push of [...HERE, 'ext::git-receive-pack /backup/r.git', 'ssh://']) assert.equal(await holds('https://github.com/fork/r', push), false, push)
   for (const name of ['no_push', 'copy.git']) { r.git('init', '-q', '--bare', `${r.dir}/${name}`); assert.equal(await holds(name.replace('.git', '')), false, 'a folder of this name') }
   r.git('config', '--add', 'remote.origin.fetch', '+refs/pull/*:refs/remotes/origin/pr/*')
   assert.equal(await holds('https://github.com/fork/r'), false)
@@ -79,8 +81,19 @@ test('an ssh name that the settings lead back to this Mac is not elsewhere', asy
 test('offsite', () => {
   for (const [url, want] of [
     ['git@host:a/b', true], ['https://h/a', true], ['backup.git', false], ['../b', false], ['file:///b', false], ['C:/b', false],
-    ['host:b', true], ['ssh://h/a', true], ['FILE:///b', false], ['C:\\b', false], ['./a:b', false], ['/a:b/c', false], ['[::1]:a', true], ['', false],
+    ['host:b', true], ['ssh://h/a', true], ['FILE:///b', false], ['C:\\b', false], ['./a:b', false], ['/a:b/c', false], ['[2001:db8::1]:a', true], ['', false],
+    ['ext::sh -c x', true], ['ssh://', true], ['https://a b/o/r', true], ['git@localhost.example.com:r', true], ['ssh://localhost@example.com/r', true], ['https://example.com/localhost', true], ['https://10.127.0.1/r', true],
   ]) assert.equal(isOffsite(url), want, url)
+  for (const url of HERE) assert.equal(isOffsite(url), false, url)
+})
+
+test('a remote at the address of this computer is like one in a folder here, and keeps its host', async t => {
+  for (const url of HERE) {
+    const r = makeRepo(t, { remote: url }), [origin] = (await openRepo(r.dir)).remotes
+    assert.deepEqual([origin.url, origin.offsite, origin.holds], [url, false, null], url)
+  }
+  assert.deepEqual(parseRemote('ssh://git@localhost:2222/srv/r.git'), other('localhost:2222', '/srv/r'))
+  assert.deepEqual(parseRemote('git@localhost:r.git'), other('localhost', 'r'))
 })
 
 const TOKEN = ['gh', 'p_', 'x'.repeat(36)].join('')

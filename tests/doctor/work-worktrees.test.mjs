@@ -133,5 +133,5 @@ test('worktrees: a left-over one with everything in it, and a long name, still f
   fs.mkdirSync(path.join(r.git('-C', dir, 'rev-parse', '--absolute-git-dir'), 'modules', long('kit')), { recursive: true })
   fs.writeFileSync(path.join(bin, 'lsof'), '#!/bin/sh\nexit 1\n', { mode: 0o755 }); r.git('worktree', 'lock', worktree(r, 'shut', 90))
   const f = await one(t, r, 'worktrees', { env: { ...env, PATH: `${bin}:${env.PATH}` } })
-  assert.match(f.text, / and 1 more\); 1 more is locked: leave that one$/); assert.match(next(f).text, /remove it with git worktree remove$/)
+  assert.match(f.text, / and 1 more\); 1 more is locked: leave that one$/); assert.match(next(f).text, /remove it with git worktree remove --force \(git asks for it when there is a submodule\)$/)
 })

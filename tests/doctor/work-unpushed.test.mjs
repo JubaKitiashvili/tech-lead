@@ -22,8 +22,20 @@ test('no-remote: commits without a remote outside this Mac', async t => {
   r.git('init', '-q', '--bare', beside(r, 'backup.git')); r.git('remote', 'add', 'backup', beside(r, 'backup.git')); r.git('push', '-q', 'backup', 'main')
   assert.equal((await one(t, r, 'no-remote')).cls, 'important')
   await none(t, r, 'unpushed')
+  // Nor is a server that runs here.
+  for (const url of ['ssh://git@localhost/backup/r.git', 'git@localhost:backup/r.git', 'http://127.0.0.1:3000/o/r', 'ssh://[::1]/r']) {
+    r.git('remote', 'set-url', 'backup', url); r.git('update-ref', 'refs/remotes/backup/main', 'main')
+    assert.equal((await one(t, r, 'no-remote')).cls, 'important', url)
+  }
   r.git('remote', 'add', 'origin', URL)
   await none(t, r, 'no-remote')
+})
+
+test('unpushed: a branch that was pushed only to a server on this computer', async t => {
+  const r = branch(cloned(t), 'work', [[30, { 'x.txt': 'x\n' }]]).away()
+  r.git('remote', 'add', 'here', 'git@localhost:r.git'); r.git('update-ref', 'refs/remotes/here/work', 'work')
+  names(await one(t, r, 'unpushed'), 'work')
+  r.git('remote', 'set-url', 'here', 'https://github.com/other/r'); await none(t, r, 'unpushed')
 })
 
 test('no-remote: convenient once the newest commit is 90 days old; a detached HEAD without a branch counts', async t => {

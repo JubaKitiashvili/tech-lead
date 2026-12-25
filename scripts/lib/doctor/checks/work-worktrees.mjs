@@ -170,8 +170,10 @@ async function leftOver(ctx, linked, main, target) {
     if (!status.isClean) return
     const { w } = x, work = await unpushedWork(ctx), record = recordOf(ctx.repo, w.path)
     if (work.state === 'known' && w.head && work.mayBeLost(w.head)) { isUnsure ||= work.isUnsure(w.head); return }
-    const [commits, ignored] = await Promise.all([holdsCommits(ctx, w, record), ignoredIn(ctx, w)])
-    found.push({ ...x, record, isKnown: work.state === 'known' || !w.head, commits, ignored, modules: modulesOf(ctx, record) })
+    const [commits, ignored, linked] = await Promise.all([holdsCommits(ctx, w, record), ignoredIn(ctx, w), submodulesIn(ctx, w)])
+    // git removes none with a submodule in it, and for git the folder for their git data is enough, even an empty one.
+    const isRefused = linked.length > 0 || statInside(ctx.repo.common, `${record}modules`) !== null
+    found.push({ ...x, record, isKnown: work.state === 'known' || !w.head, commits, ignored, modules: modulesOf(ctx, record), linked, isRefused })
   }))
   if (!found.length) return { findings: [], isUnsure }
   const inUse = await foldersInUse(ctx)
@@ -182,9 +184,10 @@ async function leftOver(ctx, linked, main, target) {
 }
 
 function leftOverFinding(ctx, { free, all, inUse, main, target }) {
-  const kept = x => x.commits || x.modules !== null || x.ignored.length > 0
+  const kept = x => x.commits || x.isRefused || x.ignored.length > 0
+  const submodulesOf = x => [...new Set([...x.modules?.names ?? [], ...x.linked.map(one => one.name)])]
   const said = x => [
-    days(x.idle), x.commits && 'commits on no branch', x.modules && `submodule ${some(x.modules.names.map(name => named(name, 20)), { max: 1 })}`,
+    days(x.idle), x.commits && 'commits on no branch', submodulesOf(x).length && `submodule ${some(submodulesOf(x).map(name => named(name, 20)), { max: 1 })}`,
     x.ignored.length && `ignored files that go with it: ${some(x.ignored.map(file => fileNamed(textOf(file), 30)))}`,
   ].filter(Boolean).join(', ')
   const labels = ['in use', 'locked'].map(label => [label, all.filter(x => x.label === label).length]).filter(([, n]) => n)
@@ -202,13 +205,18 @@ function leftOverFinding(ctx, { free, all, inUse, main, target }) {
   const ranked = [...free.filter(x => !kept(x)), ...free.filter(kept)].slice(0, MAX_NAMED)
   const tries = [...ranked.map((_, i) => [ranked.slice(0, ranked.length - i), undefined]), [ranked.slice(0, 1), 40], [ranked.slice(0, 1), 24]]
   const [shown, max] = tries.find(([some_, max]) => textOfThem(some_, max).length <= MAX_TEXT) ?? tries.at(-1), text = textOfThem(shown, max)
-  const clear = shown.filter(x => !kept(x)), split = shown.flatMap(x => x.modules ?? [])
+  const clear = shown.filter(x => !kept(x)), split = shown.flatMap(x => x.modules ?? []), refused = shown.filter(x => x.isRefused)
+  // The commits in a git folder of the record have a step of their own.
+  const isMany = refused.flatMap(submodulesOf).length > 1, own = shown.some(x => x.linked.some(one => one.isWhole)) ? 'commits and ' : ''
+  const lookAt = isShort => refused.length > 0 && `look at ${own}changes in ${isMany ? `${isShort ? '' : 'the '}submodules` : 'the submodule'}`
   const first = (rescue, isShort) => [
-    !inUse && 'look whether a program still works there', shown.some(x => x.commits) && `make a branch for the commits that are on none${isShort ? '' : ' (git log -g in that folder names them)'}`,
-    rescue, shown.some(x => x.ignored.length) && 'copy the ignored files that you still need, because they go too',
+    !inUse && (isShort ? 'see if a program runs there' : 'look whether a program still works there'),
+    shown.some(x => x.commits) && (isShort ? 'make a branch for commits on none' : 'make a branch for the commits that are on none (git log -g in that folder names them)'),
+    rescue, lookAt(isShort), shown.some(x => x.ignored.length) && (isShort ? 'copy ignored files that you need' : 'copy the ignored files that you still need, because they go too'),
   ].filter(Boolean)
+  const byForce = isShort => (!refused.length ? '' : shown.length === 1 ? ' --force (git asks for it when there is a submodule)' : isShort ? ', --force for a submodule (git asks)' : ', and with --force where a submodule is (git asks for it)')
   const ways = split.length ? rescues(split) : [null]
-  const steps = (way, isShort) => `${first(way).length ? `first ${first(way, isShort).join('; ')}; then, ` : ''}after your yes, remove ${shown.length === 1 ? 'it' : 'the ones named here'} with git worktree remove`
+  const steps = (way, isShort) => `${first(way).length ? `first ${first(way, isShort).join('; ')}; then, ` : ''}after your yes, remove ${shown.length === 1 ? 'it' : isShort ? 'these' : 'the ones named here'} with git worktree remove${byForce(isShort)}`
   const [where, folder] = [quoted(main), quoted(shown[0].w.path)]
   return finding({
     check: 'worktrees', group: 'work', rule: 'left-over', target, evidence: shown.map(x => ctx.hash(`worktree ${x.w.path}`)), count: free.length, cls: 'convenient', fix: 'prune-worktrees', text,
@@ -217,6 +225,13 @@ function leftOverFinding(ctx, { free, all, inUse, main, target }) {
       ...(inUse && shown.length === 1 && clear.length === 1 && where && folder && { command: `git -C ${where} worktree remove ${folder}` }),
     },
   })
+}
+
+// The submodules that are filled there: [{name, isWhole}]. isWhole: its git folder is in it, and goes with it.
+async function submodulesIn({ repo }, w) {
+  const files = []
+  await repo.gitIn(w.path, ['ls-files', '--stage', '-z'], { onStdout: byNul(entry => { if (entry.startsWith('160000 ')) files.push(textOf(entry.slice(entry.indexOf('\t') + 1))) }) })
+  return files.map(name => ({ name, inside: statInside(w.path, `${name}/.git`) })).filter(x => x.inside).map(({ name, inside }) => ({ name, isWhole: inside.kind === 'dir' }))
 }
 
 // What git ignores there and nothing makes again: it exists nowhere else, and goes with the folder.

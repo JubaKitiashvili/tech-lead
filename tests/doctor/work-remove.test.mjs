@@ -143,5 +143,5 @@ test('worktrees: files that only git ignores there, and a submodule', async t =>
   fs.rmSync(path.join(dir, '.env')); fs.mkdirSync(path.join(r.dir, '.git/worktrees/free/modules/sub'), { recursive: true })
   const g = await one(t, r, 'worktrees')
   assert.match(g.text, /submodule 'sub'/); assert.equal(next(g).command, undefined)
-  assert.match(next(g).text, /^first look at what is in 'worktrees\/free\/modules' of the git folder; then, /)
+  assert.match(next(g).text, /^first look at what is in 'worktrees\/free\/modules' of the git folder; look at changes in the submodule; then, /)
 })
