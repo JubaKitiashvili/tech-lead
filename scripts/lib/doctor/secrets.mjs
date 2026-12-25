@@ -22,6 +22,8 @@
 // secretName(name) -> boolean: a variable, key or option of this name holds a secret
 // norm(v) -> string; secretHash(key, v) -> 16 hex: the same for every spelling of one value: quotes
 //   around it, escapes of any depth, for a private key also any white space. Only to compare.
+// TOKEN_FORMATS -> [{kind, prefix, rest, front}]: the known formats as sources of regular expressions, for a tool
+//   that has to find them too; without JWT and private keys. front: what may stand before one
 // facts(hit) -> {kind, name, length}: all that is ever shown of a value; name is empty unless it reads
 //   as a name
 // maskText(text) -> string: known secrets, and what looks like one, as `<secret 40 chars lower+digits>`
@@ -93,6 +95,7 @@ const FORMATS = [...CERTAIN.map(row => ['certain', ...row]), ['', 'jwt', 'eyJ', 
   .map(([certainty, kind, prefix, rest, front = FREE]) => ({
     kind, certainty, re: new RegExp(`${prefix}(?<=${front}${prefix})${rest}`, 'g'), whole: new RegExp(`^${prefix}${rest}$`), prefix: new RegExp(`^${prefix}`),
   }))
+export const TOKEN_FORMATS = Object.freeze([...CERTAIN, ...LOOK].map(([kind, prefix, rest, front = FREE]) => Object.freeze({ kind, prefix, rest, front })))
 const formatOf = v => FORMATS.find(f => f.whole.test(v))
 // In random text any short word can appear, so only clear signs of a sample count.
 const FAKE = /x{6,}|\*{3,}|\.{3}|example|placeholder|redacted|abcdefgh|12345678|deadbeef|(?:^|[-_.])(?:fake|tests?|testing|dummy|samples?|mock|demo|invalid|your|secret|token)(?=[-_.]|\d{0,3}$)/i
