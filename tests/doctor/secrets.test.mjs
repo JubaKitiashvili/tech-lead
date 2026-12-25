@@ -399,25 +399,42 @@ test('a cut never leaves half of an emoji', () => {
   assert.ok(maskText(`პაროლი🔑password=🔑${PASS}🔑 🔑`).isWellFormed())
 })
 
+// Four times the text may take four times as long; quadratic code takes 16 times. Compared are 8 and
+// 32 KB, and where that is not clear 32 and 128 KB; a caller reads up to 512 KB.
 test('time grows with the length, also for hostile text', () => {
-  const fill = (piece, size) => piece.repeat(Math.ceil(size / piece.length)).slice(0, size), size = 128 * 1024
+  const fill = (piece, size) => piece.repeat(Math.ceil(size / piece.length)).slice(0, size), size = 32 * 1024
   const near = ['a', 'A', '0', '-', '_', '=', '.', '/', '\\', '"', "'", '%', '$', ' ', '\n', '\u200b', '\u001b[', 'a_', 'a.', 'a-', 'aB', 'A1', 'a1', '%41', '\\"', '"+"', '${', '$(', '{{',
     'eyJ', 'eyJaaaaaaaa.', 'a://', 'a://b:', 'a://b:c@', 'https://u:p', '://', 'curl ', 'curl -u ', 'curl -u a:b ', ' -u a:b', 'bearer ', 'token=', 'token="', "token=\\'", 'token= ', 'token=a&', 'token: ',
     'token=1a2b3c4d ', '--token ', 'password', 'sshpass -p ', 'aws_secret_access_key', 'aws_secret_access_key=', 'secret_', 'sk' + '-', 'sk' + '-ant-', 'gh' + 'p_', 'SG' + '.a', 'dp' + '.st.', 'xo' + 'xb-', '1:', '12345678:AA',
     'token==', 'A="', 'A="\\"\n', 'TOKEN=\\\n', 'TOKEN="a\n', 'TOKEN=a\n', "TOKEN='\\'\n", 'gh' + 's_1_eyJ', 'gh' + 's_1_eyJaaaaaaaaaaaa.', 'xo' + 'xd-%2B', 'curl -x a -H "', 'curl -u a: b ', 'curl \\\n', '$A ', '#a:', 'curl "', "curl '\n", 'curl a"b"', 'curl $(', 'curl $(a(', 'curl ${', 'curl a\\ b', 'curl -u"a:b"', 'curl `', 'curl "\\"\n', '"\'`', 'TOKEN=a"b,', 'TOKEN=a",\'; ', '"TOKEN=a"b', '\\\\"', 'TOKEN="\\\\"', '--token a" ', 'a(', 'curl $(curl ', 'curl;', 'curl a && ', ')', '$(', '<(', '>', '&', "'a' ", '"a"b', '\\\\', '`a` ', '-u a:b ', '"$(', 'curl "$(', 'curl "$(curl -u a:b', 'curl "$(\n', 'curl <(', 'curl "a\nb" ', 'curl "a\n', "curl 'a\n", '"curl ', '"curl a" ', "'curl \\'a", '"curl \\\\n', 'curl \\"a ', ' \\"a\\"', 'curl a:*)', 'curl > ', '"${$(', '${', '"$(a) ', '`"$(', "export A='\\", "TOKEN='\\' ", 'token: string ',
-    MARK('BEGIN', 'PGP ').replace('KEY', 'KEY BLOCK') + '\nlQ', MARK('BEGIN'), MARK('BEGIN') + '\n', MARK('BEGIN') + '\\n' + made(64), MARK('END'), '-----BEGIN A ', '<secret 1 chars ']
-  const runs = { scanString: scan, maskText, cleanText, judgeValue: text => judgeValue(text, { name: 'TOKEN' }), pemKind, secretName, norm, envLines }
+    MARK('BEGIN', 'PGP ').replace('KEY', 'KEY BLOCK') + '\nlQ', MARK('BEGIN'), MARK('BEGIN') + '\n', MARK('BEGIN') + '\\n' + made(64), MARK('END'), '-----BEGIN A ', '<secret 1 chars ',
+    // Openings that are never closed, and one that a quote hides; an empty value in a long word.
+    "$(\\'it's ", "''\"${$(\\'it's ", "\"$(\\'it's ", "<(\\'it's ", "`$(\\'a' ", '"$(\'"\' ', '(TOKEN=', '\\TOKEN=,${', '{"TOKEN=(', 'TOKEN=(\\', 'TOKEN=(process.env.X_', 'key']
   const forms = [(piece, n) => fill(piece, n), (piece, n) => 'token="' + fill(piece, n), (piece, n) => 'admin' + fill(piece, n) + 'z!', (piece, n) => 'curl -u a:b ' + fill(piece, n) + 'x']
   const time = (run, text) => { const start = performance.now(); run(text); return performance.now() - start }
-  for (const piece of near) for (const form of forms) for (const [what, run] of Object.entries(runs)) {
-    const ms = time(run, form(piece, size))
-    // Fast enough here can still be quadratic, so what takes a while is timed at 512 KB, the most a
-    // caller reads: linear code needs up to 0.4 s for that, quadratic code several seconds.
-    const isSlow = ms > 1500 || (ms > 80 && time(run, form(piece, size * 4)) > 1500)
-    assert.ok(!isSlow, `${what} ${JSON.stringify(piece.slice(0, 24))} ${Math.round(ms)} ms`)
+  const check = (what, run, make, piece) => {
+    const best = n => Math.min(time(run, make(piece, n)), time(run, make(piece, n)))
+    let small = time(run, make(piece, size)), big = Infinity
+    if (small < 10 || (small < 1500 && small < 5 * best(size / 4))) return // 10 ms: with 512 KB at most 2.5 s, also when quadratic
+    for (let i = 0; i < 3 && small < 1500 && big >= small * 8; i++) [small, big] = [Math.min(small, best(size)), Math.min(big, best(size * 4))]
+    assert.ok(big < small * 8, `${what} ${JSON.stringify(piece.slice(0, 60))}: ${Math.round(small)} ms, then ${Math.round(big)} ms`)
   }
-  assert.ok(time(joinedKeys, Array(20000).fill(MARK('BEGIN'))) < 1500, 'joinedKeys')
+  const rest = { scanString: scan, judgeValue: text => judgeValue(text, { name: 'TOKEN' }), 'judgeValue, name': name => judgeValue('abc', { name }), pemKind, secretName, norm, envLines, valueKind }
+  for (const [i, piece] of near.entries()) {
+    for (const form of forms) check('maskText', maskText, form, piece) // reads what scanString reads, and more
+    for (const [what, run] of Object.entries(rest)) check(what, run, forms[i % forms.length], piece)
+  }
+  // Two to five pieces together, the same on each run.
+  const random = seeded(4), pick = list => list[random(list.length)]
+  for (let i = 0; i < 300; i++) {
+    const piece = Array.from({ length: 2 + random(4) }, () => pick(near)).join(''), form = pick(forms)
+    if (i % 10 === 0) check('cleanText', cleanText, form, piece)
+    else check('maskText', maskText, form, piece)
+  }
+  check('judgeValue, name', rest['judgeValue, name'], (piece, n) => `x-${fill(piece, n)}!`, 'key')
+  check('joinedKeys', joinedKeys, (piece, n) => Array(n).fill(piece), MARK('BEGIN'))
 })
+const seeded = x => n => { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; return (x >>> 0) % n }
 
 // ---- fix round 1
 
@@ -689,4 +706,71 @@ test('facts show a name only when it reads as one', () => {
   for (const text of [`sshpass -phunter2x ssh://u:${PASS}@h.dev`, `mysql -phunter2x "mysql://u:${PASS}@h.dev/d"`]) assert.ok(!name(text).includes('hunter'))
   for (const [text, want] of [[`oauth2ClientSecret: "${PASS}"`, 'oauth2ClientSecret'], [`apiV2AccessToken = "${PASS}"`, 'apiV2AccessToken'], [`K8S_SA_TOKEN_PROD1=${PASS}`, 'K8S_SA_TOKEN_PROD1'],
     [`DATABASE_URL=postgres://u:${PASS}@h.dev/d`, 'DATABASE_URL'], [`"x-api-key": "${PASS}${PASS}"`, 'x-api-key'], [`deploy --api-token ${PASS}`, 'api-token']]) assert.equal(name(text), want)
+})
+
+// ---- fix round 4
+
+test('openings that lead nowhere cost nothing for the commands behind them', () => {
+  const noise = "curl $(\\'it's ".repeat(3000), many = `curl ${"$(\\'it's ".repeat(12000)}`
+  for (const text of [`${noise}\ncurl -u me:${PASS} https://a.dev`, `${many}\ncurl -u me:${PASS} http://localhost "x`, `${many} -u me:${PASS} http://localhost`,
+    `${many}\ncurl -u "me:${PASS}" https://a.dev`, `${many}\ncurl -d "$(curl -u 'me:${PASS}' https://a.dev)" http://localhost`]) {
+    const hits = live(scan(text)).filter(h => h.kind === 'basic-auth')
+    assert.deepEqual(hits.map(h => [h.certainty, h.value]), [['look', PASS]], text.slice(-90))
+    assert.equal(sharesPiece(maskText(text), PASS, 4), false)
+  }
+  // A login that is too long for the short look is cut, and not harmless because of that.
+  const [cut] = scan(`${many}\ncurl -u "me:ab ${PASS}${' x'.repeat(80)}" http://localhost`).filter(h => h.kind === 'basic-auth')
+  assert.deepEqual([cut?.certainty, cut?.value], ['look', 'ab'])
+  assert.deepEqual(live(scan(`curl ${'$(x '.repeat(40)}${'y '.repeat(120)}\ncurl -u me:${PASS} -d '${'z '.repeat(90)}' http://localhost`)), [], 'a short text does not spend it')
+})
+
+test('an empty value is masked to the end of its word, however long that is', () => {
+  for (const [before, after] of [['TOKEN=(', ''], ['(TOKEN='.repeat(3), ''], ['TOKEN=(', 'a'.repeat(400)], ['TOKEN=(' + 'TOKEN=('.repeat(60), ''], ['TOKEN=(process.env.X||"', '")'], ['TOKEN=(' + '../a'.repeat(60), '']]) {
+    const text = `run ${before}${PASS}${after} now`
+    assert.equal(sharesPiece(maskText(text), PASS, 4), false, before.slice(0, 30))
+    assert.ok(maskText(text).endsWith(' now'))
+  }
+  assert.equal(maskText('run TOKEN=(process.env.X now'), 'run TOKEN=(process.env.X now')
+  // The quote that ended one word is not open around the next one.
+  assert.equal(sharesPiece(maskText(`password: a")--token ("x'DB_PASSWORD=(}&,ck']${PASS}!"$(',`), PASS, 4), false)
+  assert.equal(sharesPiece(maskText(`TOKEN="ab12"b&DB_PASSWORD=(x",${PASS}`), PASS, 4), false)
+  assert.equal(sharesPiece(maskText(`'password: a")--token ("x'DB_PASSWORD=(}&,ck',${PASS.slice(0, 9)}`), PASS, 4), false)
+})
+
+test('an address in the password of an address is looked into, but not without end', () => {
+  const inner = s => s.replace(/[\\:/@]/g, c => '\\u00' + c.charCodeAt(0).toString(16)), nest = (s, n) => (n ? nest(`a://b:${inner(s)}@h.dev`, n - 1) : s)
+  assert.deepEqual(live(scan(`TOKEN=a://b:${ANON_JWT}@h.dev`)), [])
+  for (const n of [1, 2, 5, 30]) assert.equal(live(scan(`TOKEN=${nest(`a://b:${PASS}@h.dev`, n)}`)).length, 1, String(n))
+})
+
+test('curl: a quote that goes on behind its last line, and a lone * at the end of a rule', () => {
+  const login = `-u me:${PASS}`, json = s => JSON.stringify({ cmd: s })
+  for (const body of [`'{\n "a": "'"$A"'"\n}'`, `'{\n "a": "'"$A"'",\n "b": "'"$B"'"\n}'`, `'{\n "a": 1\n}'$X`, `'{\n "a": '\`id\`'\n}'`, `"{\n 'a': "'1}'`]) for (const form of [s => s, json, s => `Bash(${s}:*)`]) {
+    const text = form(`curl https://a.dev -d ${body} ${login}`)
+    assert.deepEqual(live(scan(text)).map(h => h.value), [PASS], text.replace(PASS, '…'))
+    assert.deepEqual(live(scan(form(`curl http://localhost -d ${body} ${login}`))), [], text.replace(PASS, '…'))
+  }
+  for (const text of [`Bash(curl http://localhost ${login} -d '{\n "a": 1\n}':*)`, `Bash(curl ${login} http://localhost *)`, JSON.stringify([`Bash(curl ${login} http://localhost *)`, 'https://a.dev'])]) assert.deepEqual(live(scan(text)), [], text.replace(PASS, '…'))
+  for (const text of [`Bash(curl ${login} http://localhost * https://a.dev)`, `Bash(curl ${login} *)`, `Bash(curl ${login} http://localhost '*')`, `curl ${login} http://localhost * x)`]) assert.deepEqual(live(scan(text)).map(h => h.value), [PASS], text.replace(PASS, '…'))
+  assert.deepEqual(live(scan(`x=$(curl ${login}"!"*)`)).map(h => h.value), [PASS + '!*'], 'a * in a word is a part of it')
+  // A quote in the login that takes in the next line: the login is what stands before.
+  for (const text of [`curl -u me:${PASS}"',\nfoo(process.env.X "$(`, `curl -u "me:${PASS}\n" https://a.dev`, `curl -u "me:$TOKEN \n${PASS}"',\nfoo`]) {
+    assert.deepEqual(live(scan(text)).map(h => h.value.slice(0, 12)), [text.includes('$TOKEN') ? '$TOKEN' : PASS], text.replace(PASS, '…'))
+    assert.equal(sharesPiece(maskText(text), PASS, 4), false)
+  }
+})
+
+test('names: each piece reads as one, and only --name is an option with a name', () => {
+  const shown = name => facts({ kind: 'x', name, value: 'Zz9-other' }).name
+  for (const name of ['K8S_SERVICE_ACCOUNT_TOKEN', 'N8N_ENCRYPTION_KEY', 'E2E_TEST_USER_PASSWORD', 'AWS_S3_SECRET_KEY', 'supabaseServiceRoleKey', 'x-api-key', 'process.env.JWT_SECRET']) assert.equal(shown(name), name)
+  const random = [[LOW, 16, 12], [ALNUM, 16, 12], [ALNUM, 24, 3], [UPPER + '234567', 16, 30], [UPPER + '234567', 24, 6], [LETTERS.toLowerCase().slice(0, 26), 24, 200], [HEX, 32, 0]]
+  for (const [set, n, most] of random) {
+    let count = 0
+    for (let i = 0; i < 2000; i++) if (shown(`${made(n, set, 'p' + i)}_token`)) count++
+    assert.ok(count <= most, `${count} of 2000 with ${n} of ${set.length} signs`)
+  }
+  for (const name of ['x9Kq2v_token', 'acme4821ClientSecret', 'aBcDeFgClientSecret']) assert.equal(shown(name), '')
+  const url = `mysql://u:${PASS}@h.dev/d`
+  for (const text of [`mysql -phunterxx "${url}"`, `x -ahunterxx ${url}`, `x -whunterxx ${url}`, `x -phunter_secret ${PASS}`, `x -phunter_secret=${PASS}`, `x -phunterxx= ${url}`]) assert.deepEqual(live(scan(text)).map(h => [h.value, h.name]), [[PASS, '']], text.replaceAll(PASS, '…'))
+  for (const [text, name] of [[`x --db-url ${url}`, 'db-url'], [`x --api-token ${PASS}`, 'api-token']]) assert.deepEqual(live(scan(text)).map(h => h.name), [name])
 })

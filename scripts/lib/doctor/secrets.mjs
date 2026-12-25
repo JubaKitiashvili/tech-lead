@@ -1,7 +1,8 @@
 // scripts/lib/doctor/secrets.mjs
 // What counts as a secret, how sure we are, and the only way anything about one gets out: kind,
 // name and length. The text comes from a project that may be hostile and may be 512 KB on one
-// line, so no pattern here takes more than linear time. Pure: no file, no process.
+// line, so whatever reads forward from a match has a fixed limit, or a position that only moves
+// forward, or pays from one budget per text (closeOf). Pure: no file, no process.
 //
 // scanString(text, {now}?) -> [{start, end, kind, certainty: 'certain'|'look'|'skip', why, value,
 //   name}]: in order of start, never overlapping; where two match, the first in list order wins,
@@ -113,9 +114,9 @@ const FLAG = /(?<![\w-])--?([a-z][\w-]{0,99})[ \t]{1,8}(?![-\s])/gi
 const SCHEME = new RegExp(`${QUOTE}(?:bearer|basic|token|bot|digest)[ \\t]{1,8}`, 'iy')
 const BEARER = /\bbearer[ \t]{1,8}([\w.~+/=-]{20,})/gi
 const SSHPASS = /\bsshpass[ \t]{1,8}-p[ \t]{0,8}/g
-// Not `-p`: what follows it in one word is a password.
-const NAME_BEFORE = new RegExp(`(?:(?<![\\w.$-])([\\w.$-]{1,100})${QUOTE}\\]?[ \\t]{0,8}(?:=>|:=|={1,3}|:)|(?<![\\w-])-(?!p)-?([\\w-]{1,100})[ \\t])[ \\t]{0,8}${QUOTE}(?:(?:bearer|basic|token|bot)[ \\t]{1,4})?$`, 'i')
-const HEADER = /^(?:(?:proxy-)?authorization|(?:x|private|api)-[\w-]*(?:key|token|secret|auth)[\w-]*)$/i
+// Only `--name`: what follows `-p` in one word is a password.
+const NAME_BEFORE = new RegExp(`(?:(?<![\\w.$-])([\\w.$-]{1,100})${QUOTE}\\]?[ \\t]{0,8}(?:=>|:=|={1,3}|:)|(?<![\\w-])--([\\w-]{1,100})[ \\t])[ \\t]{0,8}${QUOTE}(?:(?:bearer|basic|token|bot)[ \\t]{1,4})?$`, 'i')
+const HEADER = /^(?:(?:proxy-)?authorization$|(?:x|private|api)-(?=[\w-]*$).*(?:key|token|secret|auth))/i
 // Where the place says "password", so that a plain word is one too.
 const PLACES = new Set(['password-in-url', 'basic-auth', 'sshpass', 'curl-auth-user'])
 const LOCAL = /^(?:localhost|127\.[\d.]+|0\.0\.0\.0|\[::1\]|host\.docker\.internal|postgres|postgresql|db|database|redis|mysql|mongo|rabbitmq|minio|[\w.-]+\.(?:local|localhost|test|example)|(?:[\w-]+\.)*example\.(?:com|org|net))$/i
@@ -327,13 +328,13 @@ const withoutScheme = v => v.replace(/^(?:bearer|basic|token|bot|digest)[ \t]+/i
 
 // A value for which only its name or its place speaks: [certainty, why]. What is known to be
 // harmless in it (an anonymous JWT, an address of this machine) is taken out first.
-function judgePlain(value, isPlace, options) {
+function judgePlain(value, isPlace, options = {}) {
   const v = withoutScheme(norm(value))
   let rest = v, known
-  if (v.length >= 16) {
+  if (v.length >= 16 && !options.isInside) { // not again inside: addresses can be nested in passwords without end
     let at = 0
     rest = ''
-    for (const hit of [...knownFormats(v, options)].filter(h => h.certainty === 'skip').sort((a, b) => a.start - b.start)) {
+    for (const hit of [...knownFormats(v, { ...options, isInside: true })].filter(h => h.certainty === 'skip').sort((a, b) => a.start - b.start)) {
       known = hit.why
       if (hit.start < at) continue
       rest += v.slice(at, hit.start)
@@ -346,7 +347,8 @@ function judgePlain(value, isPlace, options) {
   return rest.length < (isPlace ? 4 : 8) ? ['skip', 'short'] : ['look', why]
 }
 
-function* knownFormats(text, { now, localDefaults = LOCAL_DEFAULTS } = {}) {
+function* knownFormats(text, options = {}) {
+  const { now, localDefaults = LOCAL_DEFAULTS } = options
   const hit = (start, value, kind, certainty, why, at = start) => ({ start, end: start + value.length, kind, certainty, why, value, at })
   for (const block of pemBlocks(text)) {
     if (block.kind === 'not-a-key') continue
@@ -365,7 +367,7 @@ function* knownFormats(text, { now, localDefaults = LOCAL_DEFAULTS } = {}) {
     else if (kind === 'supabase-token' && localDefaults.includes(createHash('sha256').update(m[0]).digest('hex'))) yield hit(m.index, m[0], kind, 'skip', 'local-default')
     else yield hit(m.index, m[0], kind, certainty, 'real')
   }
-  yield* urlPasswords(text, { now, localDefaults })
+  yield* urlPasswords(text, options)
 }
 
 // scheme://user:password@host. The rest of the address is only looked at, not consumed, and ends
@@ -408,34 +410,41 @@ function openQuotes(text) {
 }
 const isApostrophe = (text, pos) => /^[a-z]{2}'(?:s|t|m|d|re|ve|ll)\b/i.test(text.slice(Math.max(0, pos - 2), pos + 4))
 
-const MAX_NESTED = 20 // so that a text full of open ones is not read to its end for each
-
 // Where the quote, $(...), <(...) or ${...} that starts at pos is closed in a shell; -1 when it is not.
-function closeOf(text, pos, limit) {
-  const stack = [], re = /\\[^]|[$<>]\(|\$\{|[()}"'`]/g
-  re.lastIndex = pos
-  for (let m; (m = re.exec(text)) && m.index < limit && stack.length < MAX_NESTED;) {
+// A read that leads nowhere is paid from the budget of the text, because the next one starts right
+// behind its opening. When that is spent, an opening is looked at for a few characters only.
+const SPENT = 100
+function closeOf(text, pos, limit, budget) {
+  const part = text.slice(pos, budget.left > 0 ? limit : Math.min(limit, pos + SPENT)), stack = [], re = /\\[^]|[$<>]\(|\$\{|[()}"'`]/g
+  let read = part.length
+  for (let m; (m = re.exec(part));) {
     const [sign] = m, top = stack.at(-1)
     if (sign === top) stack.pop()
     else if (sign === "'" && (!top || top === ')')) {
-      const end = text.indexOf("'", re.lastIndex)
-      if (end === -1 || end >= limit) return -1
+      const end = part.indexOf("'", re.lastIndex)
+      if (end === -1) break
       re.lastIndex = end + 1
     } else if (sign === '"' || sign === '`') stack.push(sign)
     else if (sign === '${') stack.push('}')
     else if (/^[$<>]\($/.test(sign) || (sign === '(' && top === ')')) stack.push(')')
-    if (stack.length === 0) return re.lastIndex
+    if (stack.length > 0) continue
+    const end = pos + re.lastIndex
+    // A quote that is closed on another line is one only when the word ends there or goes on as in a shell.
+    if (!/^["']/.test(part) || !text.slice(pos, end).includes('\n') || /^(?:[\s;&|)"'`$]|:\*\)|$)/.test(text.slice(end, end + 3))) return end
+    read = re.lastIndex
+    break
   }
+  budget.left -= read
   return -1
 }
 
-// What ends a command: an operator, a line end, or the end of what a rule or $(...) has around it.
-const END = /\n|&&|[|;]|&(?=\s|$)|(?::\*)?\){1,20}(?=[\s,;:.\]}"'`]|$)|:\*(?=\s|$)/y
+// What ends a command: an operator, a line end, or the end of what a rule (`:*)`, ` *)`) or $(...) has around it.
+const END = /\n|&&|[|;]|&(?=\s|$)|(?:(?::|(?<=\s))\*)?\){1,20}(?=[\s,;:.\]}"'`]|$)|:\*(?=\s|$)/y
 
 // The words of the command that starts at pos, as a shell reads them: `a"b"'c'\ d` is one. A word has
 // its text and the pieces it is made of; inside: what may hold commands of its own. isWhole: false when
 // a piece could not be read; then it is taken as it is, up to the next white space.
-function readWords(text, pos, limitAt) {
+function readWords(text, pos, limitAt, budget) {
   const words = [], inside = []
   let word = null, isWhole = true
   const add = (start, end, value = text.slice(start, end)) => {
@@ -453,9 +462,8 @@ function readWords(text, pos, limitAt) {
     }
     const open = matchAt(/["'`]|[$<>]\(|\$\{/y, text, pos)?.[0]
     if (open && !(open === "'" && isApostrophe(text, pos))) {
-      const end = closeOf(text, pos, limitAt(pos)), whole = text.slice(pos, end)
-      // A quote that is closed on another line is one only when the word ends there.
-      if (end === -1 || (/^["']/.test(open) && whole.includes('\n') && !/^(?:[\s;&|)]|$)/.test(text.slice(end, end + 1)))) {
+      const end = closeOf(text, pos, limitAt(pos), budget), whole = text.slice(pos, end)
+      if (end === -1) {
         isWhole = false
         const start = pos + (open.length === 1 ? 1 : 0)
         pos = start + matchAt(/\S*/y, text, start)[0].length
@@ -558,7 +566,7 @@ const MAX_DEPTH = 8
 // `curl -u user:password`: every command, also in strings, in $(...) and in the arguments of another
 // one. What stands in a string is read without its escapes, so that only the rules of a shell are left.
 // rangeOf: where a character of this text is in the whole one. Each depth reads a text once.
-function* curlPasswords(text, options, rangeOf = i => [i, i + 1], depth = 0) {
+function* curlPasswords(text, options, rangeOf = i => [i, i + 1], depth = 0, budget = { left: 20000 + 4 * text.length }) {
   if (depth > MAX_DEPTH || !text.includes('curl')) return
   const quotesAt = openQuotes(text), within = (from, to, levels) => {
     let part = text.slice(from, to), range = i => rangeOf(from + i)
@@ -566,7 +574,7 @@ function* curlPasswords(text, options, rangeOf = i => [i, i + 1], depth = 0) {
       const plain = uncut(part, ESCAPED), outer = range
       if (plain) [part, range] = [plain.text, i => [outer(plain.from[i])[0], outer(plain.to[i] - 1)[1]]]
     }
-    return curlPasswords(part, options, range, depth + 1)
+    return curlPasswords(part, options, range, depth + 1, budget)
   }
   // No quote reaches past its line into another command.
   // In a line of a longer string its quotes are out of sight; then `-H \"a: b\"` tells of them.
@@ -589,16 +597,19 @@ function* curlPasswords(text, options, rangeOf = i => [i, i + 1], depth = 0) {
       yield* within(index, read, Math.log2(level + 1) + (isCode ? 1 : 0))
       continue
     }
-    const command = readWords(text, index + 4, limitAt), { logins, isLocal } = readCurl(command)
+    const command = readWords(text, index + 4, limitAt, budget), { logins, isLocal } = readCurl(command)
     read = command.end
     if (command.isWhole) quotesAt.skipTo(read)
     for (const { word, from } of logins) {
-      const login = word.text.slice(from), colon = login.indexOf(':')
+      // When its quote took in the next lines, only the first word is the login, and it is not judged:
+      // as when the budget is spent, nothing may look harmless because of what was read wrong.
+      const isSplit = word.text.includes('\n'), isClear = !isSplit && (command.isWhole || budget.left > 0)
+      const whole = word.text.slice(from), login = isSplit ? whole.split(/\s/, 1)[0] : whole, colon = login.indexOf(':')
       // `-u <key>:` has the secret as the user.
       const [a, z] = colon === login.length - 1 ? [0, colon] : [colon + 1, login.length], value = login.slice(a, z)
       if (colon === -1 || value === '') continue
       const placeOf = i => { const piece = word.pieces.findLast(p => p.at <= i); return Math.min(piece.end - 1, piece.start + i - piece.at) }
-      const [certainty, why] = isLocal ? ['skip', 'local'] : judgePlain(value, a > 0, options)
+      const [certainty, why] = isLocal ? ['skip', 'local'] : isClear ? judgePlain(value, a > 0, options) : ['look', 'real']
       yield { start: rangeOf(placeOf(from + a))[0], end: rangeOf(placeOf(from + z - 1))[1], maskEnd: rangeOf(word.end - 1)[1], kind: 'basic-auth', certainty, why, value, name: '' }
     }
     for (const [from, to] of command.inside) yield* within(from, to, 0)
@@ -612,33 +623,16 @@ const WORD = /(?:[^\s"'`\\]|\\+(?!["'`\\])|\\*["'`](?=[^\s,;:)\]}"'`\\]))*/y
 const isOdd = rest => (mixes(rest) && !isReadable(rest)) || (rest.length >= 8 && /[A-Za-z]/.test(rest) && new Set(rest.match(/[^\w./\s-]/g)).size >= 3)
 
 // Every value that a format, a place or a name points at, in list order. They may overlap.
-// maskEnd: how far a careful mask goes; maskOnly: too vague to report, but masked.
+// maskEnd: how far a careful mask goes; with quoted instead, to the end of the word; maskOnly: too
+// vague to report, but masked.
 function* find(text, options) {
   yield* knownFormats(text, options)
-  let quotesAt = openQuotes(text), wordStart = 0, wordEnd = 0 // the unbroken word that was measured last, so that it is measured once
-  // A quote ends an unquoted word only when it is one of those open around it.
-  const wordFrom = (pos, isQuoted) => {
-    if (pos >= wordStart && pos < wordEnd) return wordEnd
-    wordStart = pos
-    for (let isEnd = false; !isEnd;) {
-      pos += matchAt(WORD, text, pos)[0].length
-      const quote = isQuoted ? null : matchAt(/\\{0,8}["'`]/y, text, pos)?.[0]
-      isEnd = !quote || quotesAt(wordStart).includes(quote)
-      if (!isEnd) pos += quote.length
-    }
-    return wordEnd = pos
-  }
+  // An unclosed quote is not searched to the end each time: the next one of its kind closes it.
   const named = (pos, name, isPlace, kind, isShell, maskOnly = false) => {
     pos = matchAt(SCHEME, text, pos) ? SCHEME.lastIndex : pos
-    const { start, end, quoted } = valueAt(text, pos, isShell)
-    const maskEnd = text.startsWith('<secret ', end) ? end : Math.max(end, wordFrom(end, quoted)), value = text.slice(start, end)
-    if (value !== '') {
-      // `$X}^2k9...`: what the shell takes is a reference, but the word goes on as no name does.
-      const rest = quoted ? '' : text.slice(end, Math.min(maskEnd, end + 100))
-      return { start, end, maskEnd, maskOnly, isOdd: isOdd(rest), kind, ...judged(value, isPlace), value, name }
-    }
-    // Nothing that a shell would take: `(`, `{`. Only worth a mask when it is long.
-    return { start, end, maskEnd: maskEnd - start < 4 ? end : maskEnd, maskOnly: true, kind, ...judged(text.slice(start, maskEnd), isPlace), value, name }
+    const { start, end, quoted } = valueAt(text, pos, isShell), value = text.slice(start, end)
+    // Nothing that a shell would take: `(`, `{`. Only worth a mask, see wordMask.
+    return value === '' ? { start, end, quoted, maskOnly: true, kind, value, name } : { start, end, quoted, maskOnly, kind, ...judged(value, isPlace), value, name }
   }
   const judged = (value, isPlace) => { const [certainty, why] = judgePlain(value, isPlace, options); return { certainty, why } }
   // A line that is one `NAME=value` as a whole follows the rules of env files, not of a shell.
@@ -669,10 +663,8 @@ function* find(text, options) {
     yield { start: m.index + m[0].length - m[1].length, end: m.index + m[0].length, kind: 'auth-header', ...judged(m[1], false), value: m[1], at: m.index }
   }
   yield* curlPasswords(text, options)
-  quotesAt = openQuotes(text) // from the start again
   for (const m of text.matchAll(SSHPASS)) yield named(m.index + m[0].length, '', true, 'sshpass', true)
-  quotesAt = openQuotes(text)
-  for (const m of text.matchAll(FLAG)) if (secretName(m[1])) yield named(m.index + m[0].length, m[1], false, 'named-secret', true)
+  for (const m of text.matchAll(FLAG)) if (secretName(m[1])) yield named(m.index + m[0].length, m[0].startsWith('--') ? m[1] : '', false, 'named-secret', true)
 }
 
 export function scanString(text, options = {}) {
@@ -681,7 +673,8 @@ export function scanString(text, options = {}) {
   for (const isSkip of [false, true]) for (const { start, end, kind, certainty, why, value, name, at } of found) {
     if ((certainty === 'skip') !== isSkip || taken.subarray(start, end).includes(1)) continue
     taken.fill(1, start, end)
-    hits.push({ start, end, kind, certainty, why, value, name: name ?? nameBefore(text, at) })
+    // `-phunter2=x`: behind one hyphen there may be a value.
+    hits.push({ start, end, kind, certainty, why, value, name: (name ?? nameBefore(text, at)).replace(/^-(?!-).*/s, '') })
   }
   return hits.sort((a, b) => a.start - b.start)
 }
@@ -702,13 +695,15 @@ export function judgeValue(value, { name = '', rule = '', ...options } = {}) {
 // ---- showing
 
 // What stands before a value is not always a name (`{"<key>": ...}`, `-u <key>:<token>`), so only what
-// reads as one is shown. A long name that only says "secret" (oauth2ClientSecret) may have two digits
-// and two parts of one or two characters; random text mostly has more.
-const PARTS = /[^A-Za-z0-9]+|(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=\d)(?=[A-Za-z])|(?<=[A-Za-z])(?=\d)/
-function isName(name) {
-  if (isReadable(name) || !secretName(name)) return isReadable(name)
-  return name.replace(/[^A-Za-z0-9]/g, '').length < 16 || (name.replace(/\D/g, '').length <= 2 && name.split(PARTS).filter(part => part && part.length < 3).length <= 2)
-}
+// reads as one is shown: each piece between separators is short, or readable, or says "secret" itself
+// (oauth2ClientSecret). Such a piece may have two digits and two parts of one or two characters; random
+// text mostly has more, or many letters in a run with five consonants in a row.
+const PARTS = /(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=\d)(?=[A-Za-z])|(?<=[A-Za-z])(?=\d)/
+const isName = name => name.split(/[^A-Za-z0-9]+/).every(piece => {
+  if (piece.length <= 4) return true
+  if ((piece.match(/[A-Za-z]{12,}/g) ?? []).some(run => /[b-df-hj-np-tv-xz]{5}/i.test(run))) return false
+  return isReadable(piece) || (secretName(piece) && (piece.length < 16 || (piece.replace(/\D/g, '').length <= 2 && piece.split(PARTS).filter(part => part.length < 3).length <= 2)))
+})
 
 // Nor a name that holds a known secret or repeats its value (`pw_hunter2x: hunter2x`).
 export function facts({ kind, name = '', value }) {
@@ -727,10 +722,40 @@ const RUN = /[A-Za-z0-9+/_=.~%@:!#$^&*?-]{16,}/g
 // The folders in front of a random file name stay, so that the owner can find the file; so does NAME=.
 const LEAD = /^(?:(?:[A-Z_-]+|[a-z_-]+)=)?(?:[a-z]+:\/\/|\/)?(?:[a-z._-]+\/)*/
 
+// How far the mask of a value goes that a name or a place points at: to the end of its unbroken word.
+// For values in order of end: a word is read on from where the last one ended, so the text once.
+function wordMask(text) {
+  const quotesAt = openQuotes(text)
+  let wordEnd = 0, endQuote
+  const wordFrom = (pos, quoted) => {
+    // A quote ends an unquoted word only when it is one of those open around it.
+    const open = quotesAt(pos), isEnd = () => !endQuote || quoted || open.includes(endQuote)
+    if (pos >= wordEnd) [wordEnd, endQuote] = [pos, '']
+    else if (isEnd()) return wordEnd
+    do {
+      wordEnd += endQuote.length
+      wordEnd += matchAt(WORD, text, wordEnd)[0].length
+      endQuote = matchAt(/\\{0,8}["'`]/y, text, wordEnd)?.[0]
+    } while (!isEnd())
+    return wordEnd
+  }
+  return ({ start, end, quoted, kind, why, value }) => {
+    const to = text.startsWith('<secret ', end) ? end : Math.max(end, wordFrom(end, quoted))
+    // `$X}^2k9...`: what the shell takes is a reference, but the word goes on as no name does.
+    if (value !== '') return why === 'ref' && (quoted || !isOdd(text.slice(end, Math.min(to, end + 100)))) ? start : to
+    // Without a value the word is judged, a long one is masked unseen.
+    const word = text.slice(start, to), isLong = word.length > 200
+    if (word.length < 4 || isLong) return isLong ? to : start
+    const [, kindOfWord] = judgePlain(word, PLACES.has(kind))
+    return kindOfWord === 'empty' || (kindOfWord === 'ref' && !isOdd(word)) ? start : to
+  }
+}
+
 function secretRanges(text) {
-  const ranges = []
-  for (const { start, end, maskEnd = end, isOdd, why, value } of find(text)) {
-    if (maskEnd > start && (why !== 'ref' || isOdd) && why !== 'empty' && !OWN_MASK.test(value)) ranges.push([start, maskEnd])
+  const ranges = [], maskEndOf = wordMask(text)
+  for (const hit of [...find(text)].sort((a, b) => a.end - b.end)) {
+    const { start, end, quoted, why, value } = hit, maskEnd = quoted === undefined ? why === 'ref' ? start : hit.maskEnd ?? end : maskEndOf(hit)
+    if (maskEnd > start && why !== 'empty' && !OWN_MASK.test(value)) ranges.push([start, maskEnd])
   }
   for (const m of text.matchAll(RUN)) {
     // Digits and letters mixed, or both cases in a way that no name has.
