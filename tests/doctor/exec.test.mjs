@@ -7,11 +7,10 @@ import { spawnSync } from 'node:child_process'
 import { childEnv, cleanPath, isInside, stopTools, tool, withTempFolder } from '../../scripts/lib/doctor/exec.mjs'
 import { listInside, readInside, statInside } from '../../scripts/lib/doctor/read.mjs'
 import { findRoots, openRepo } from '../../scripts/lib/doctor/git-read.mjs'
-import { fakeHome, makeRepo, script, tempDir } from './fixture.mjs'
+import { fakeHome, gone, makeRepo, pidsIn, script, tempDir } from './fixture.mjs'
 
 const MB = 1024 * 1024
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
-const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
 // node as a tool: its folder is on PATH, and `code` runs in it.
 const node = (code, options = {}) => tool('node', ['-e', code], {
   env: { PATH: path.dirname(process.execPath) }, roots: [], timeoutMs: 20000, ...options,
@@ -129,8 +128,7 @@ test('at the timeout the whole group dies, also when only a grandchild is left',
     assert.equal(r.timedOut, true, what)
     assert.ok(Date.now() - start < 5000, what)
     const pid = Number(fs.readFileSync(file, 'utf8'))
-    for (let i = 0; i < 40 && alive(pid); i++) await wait(50)
-    assert.equal(alive(pid), false, what)
+    await gone([pid], what)
   }
 })
 
@@ -302,8 +300,7 @@ test('stopTools ends every program that still runs, with its children, and no la
   stopTools()
   for (const r of await Promise.all(running)) assert.deepEqual([r.code, r.signal], [null, 'SIGKILL'])
   assert.ok(Date.now() - begun < 5000)
-  await wait(50)
-  for (const pid of lines().join(' ').split(' ')) assert.equal(alive(Number(pid)), false)
+  await gone(pidsIn(pids))
   stopTools()
   assert.equal((await tool('true', [], { env, roots: [], timeoutMs: 20000 })).code, 0)
 })

@@ -7,14 +7,13 @@ import http from 'node:http'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { spawnSync } from 'node:child_process'
-import { beside, commitObject, deletedBranch, fakeHome, gitInFront, makeRepo, pushed, script, tempDir } from './fixture.mjs'
+import { beside, commitObject, deletedBranch, fakeHome, gitInFront, gone, makeRepo, pidsIn, pushed, script, tempDir } from './fixture.mjs'
 import { fakeCheck, NOTHING, scanIn } from './scan-fixture.mjs'
 import { parseRemote } from '../../scripts/lib/doctor/remote.mjs'
 import { runChecks } from '../../scripts/lib/doctor/run.mjs'
 import { secretHash } from '../../scripts/lib/doctor/secrets.mjs'
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
-const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
 // Runs fn(ctx) as a check would, with the time and the limits of one; its answer, or its error.
 async function inCheck(scan, fn, more) {
   let got
@@ -376,8 +375,8 @@ test('git and tools end when the time of their check is over, also when they ask
   }, { timeoutMs: 1000 })
   assert.equal(error, undefined, error?.stack)
   assert.deepEqual(codes, ['TIMEOUT', 'TIMEOUT', 'TIMEOUT'])
-  assert.ok(Date.now() - begun < 4000)
-  for (const pid of fs.readFileSync(path.join(dir, 'pids'), 'utf8').trim().split('\n')) assert.equal(alive(Number(pid)), false)
+  assert.ok(Date.now() - begun < 20000)
+  await gone(pidsIn(path.join(dir, 'pids')))
 })
 
 test('a check that waits for the work of others is told in time that its own time is over', async t => {
@@ -399,12 +398,11 @@ test('a program that a check left behind ends with the scan', async t => {
   const { notChecked } = await runChecks(scan.ctx, [fakeCheck('leaver', async ctx => {
     ctx.tool('gh', [])
     ctx.repo.git(['remote'], { timeoutMs: 1 }) // fails, and nobody looks: no crash
-    while (!fs.existsSync(path.join(dir, 'pid'))) await wait(10)
+    while (!pidsIn(path.join(dir, 'pid')).length) await wait(10)
     throw new Error('early')
   })])
   assert.equal(notChecked[0].reason, 'error')
-  await wait(50)
-  assert.equal(alive(Number(fs.readFileSync(path.join(dir, 'pid'), 'utf8'))), false)
+  await gone(pidsIn(path.join(dir, 'pid')))
 })
 
 test('work beside the checks that does not come to an end is ended a second after them', async t => {

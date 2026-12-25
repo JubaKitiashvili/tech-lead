@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
-import { beside, deletedBranch, fakeHome, gitInFront, makeRepo, pushed, script, tempDir, treeHash } from './fixture.mjs'
+import { beside, deletedBranch, fakeHome, gitInFront, gone, makeRepo, pidsIn, pushed, script, tempDir, treeHash } from './fixture.mjs'
 import { doctor, DOCTOR, fakeCheck, NOT_LOOKED, NOTHING, scanIn } from './scan-fixture.mjs'
 import { FAKE_FETCH, fakeFetch } from './fake-fetch.mjs'
 import { cli } from '../../scripts/doctor.mjs'
@@ -17,7 +17,6 @@ import { stackFrom, stackOf } from '../../scripts/lib/doctor/stack.mjs'
 import { sha256Hex } from '../../scripts/lib/canonical.mjs'
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
-const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
 const h = seed => sha256Hex(`h${seed}`).slice(0, 16)
 const NOW = '2026-12-24T10:00:00.000Z', LATER = '2026-12-24T11:00:00.000Z'
 const HISTORY = { wt: null, name: 'history' }
@@ -211,7 +210,7 @@ test('a check that loops over answers without a pause ends in time, and so do it
   assert.ok(Date.now() - begun < 3000)
   assert.ok(turns > 10)
   assert.deepEqual([out.needs_you.map(x => [x.check, x.reason]), out.checks_run], [[['looper', 'timeout'], ['caller', 'timeout']], 1])
-  assert.equal(alive(Number(fs.readFileSync(path.join(dir, 'pid'), 'utf8'))), false)
+  await gone(pidsIn(path.join(dir, 'pid')))
 })
 
 test('a check that returns at the end of its time is still heard', async t => {
@@ -608,11 +607,10 @@ test('a scan that is stopped from outside leaves no program behind', async t => 
     let printed = ''
     child.stdout.on('data', piece => { printed += piece })
     const ended = new Promise(resolve => { child.on('close', (code, sig) => resolve([code, sig])) })
-    while (!fs.existsSync(path.join(dir, 'pids')) && child.exitCode === null) await wait(10)
+    while (!pidsIn(path.join(dir, 'pids')).length && child.exitCode === null) await wait(10)
     child.kill(signal)
     assert.deepEqual([await ended, printed], [[null, signal], ''])
-    await wait(50)
-    for (const pid of fs.readFileSync(path.join(dir, 'pids'), 'utf8').trim().split('\n')) assert.equal(alive(Number(pid)), false, signal)
+    await gone(pidsIn(path.join(dir, 'pids')), signal)
   }
 })
 
@@ -651,14 +649,13 @@ test('the title takes no time from the checks, and is there when they end first'
 test('a title that takes too long is left out, and nothing of it runs on', async t => {
   const { scan } = setUp(t, { files: { 'package.json': '{"dependencies":{"next":"16.0.0"}}' } }), dir = tempDir(t)
   const slow = gitInFront(t, `case "$*" in *ls-files*) echo $$ >> '${dir}/pids'; exec sleep 60;; esac`)
-  const pids = () => (fs.existsSync(path.join(dir, 'pids')) ? fs.readFileSync(path.join(dir, 'pids'), 'utf8').trim().split('\n') : [])
+  const pids = () => pidsIn(path.join(dir, 'pids'))
   const target = { wt: null, name: 'x' }, begun = Date.now()
   const check = fakeCheck('a', async () => { while (pids().length < 2) await wait(10); return { done: [{ target, findings: [plain('a', target)] }], targets: [target] } })
   const out = await scan([check], [], { env: { PATH: slow.PATH }, limitMs: 8000 })
   assert.ok(Date.now() - begun < 4000, `${Date.now() - begun} ms`)
   assert.deepEqual([out.repo.stack, out.items.length, out.checks_run, out.needs_you], [[], 1, 1, []])
-  await wait(50)
-  for (const pid of pids()) assert.equal(alive(Number(pid)), false)
+  await gone(pids())
 })
 
 test('a title that cannot be read is no title; a mistake in making it is told', async t => {

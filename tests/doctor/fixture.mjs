@@ -27,15 +27,21 @@
 //   on the remote, after `fetch --prune`; the local branch `feature` is still there. The oid is that of a
 //   file that only its first commit had; amended: the second one replaced it by a force-push. The remote is a real one beside the repository; at the end
 //   its address is url.
+// pidsIn(file) -> [number]: the numbers that shell scripts have written there with "echo $$", whole lines only
+// gone(pids, what?) -> Promise: these processes have ended, or end within ten seconds. A stopped one is there
+//   until the system has cleared it away, and on a busy computer that takes a moment. What would still run was
+//   made to sleep far longer, so a program that nobody stopped is always seen.
 // commitObject(repo, path) -> oid: the version of a file that HEAD has.
 // treeHash(dir) -> string: changes when the content, mtime, inode or mode of a file below dir
 //   changes, .git included, or when one appears or goes. .git/sharedindex.* counts without its
 //   mtime: git itself refreshes that date on a read.
+import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { setTimeout as sleep } from 'node:timers/promises'
 import '../helpers.mjs'
 
 const GIT_ENV = {
@@ -153,6 +159,14 @@ export function deletedBranch(repo, url, { amended = false } = {}) {
   repo.git('fetch', '-q', '--prune')
   repo.git('remote', 'set-url', 'origin', url)
   return oid
+}
+
+export const pidsIn = file => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').slice(0, -1).flatMap(line => line.split(' ')).map(Number) : [])
+const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
+export async function gone(pids, what) {
+  assert.ok(pids.length > 0 && pids.every(pid => pid > 1), 'the numbers of the processes')
+  for (const until = Date.now() + 10000; pids.some(alive) && Date.now() < until;) await sleep(20)
+  assert.deepEqual(pids.filter(alive), [], what)
 }
 
 export const commitObject = (repo, file) => repo.git('rev-parse', `HEAD:${file}`)
