@@ -275,6 +275,17 @@ test('onRemotes: a key that an amended push took out of a branch, which was then
   assert.deepEqual([await ask(key), await ask(later), await ask(commitObject(r, 'feature.txt')), await ask(commitObject(r, 'a.txt'))], [{ on: [], unsure: true }, { on: [], unsure: true }, { on: ['me/app'], unsure: false }, { on: [], unsure: false }])
 })
 
+test('onRemotes: a gone branch whose tip is damaged does not stop the answer for everything else', async t => {
+  const { env } = fakeHome(t), r = makeRepo(t, { files: { 'a.txt': 'a\n' } }), key = deletedBranch(r, 'https://github.com/me/app', { amended: true })
+  r.git('checkout', '-q', '--no-track', '-b', 'broken', 'main'); r.write('a.txt', 'lost\n')
+  const tip = r.commit('lost'), merged = commitObject(r, 'feature.txt')
+  r.git('config', 'branch.broken.remote', 'origin'); r.git('config', 'branch.broken.merge', 'refs/heads/broken')
+  r.git('checkout', '-q', 'main')
+  fs.rmSync(path.join(r.dir, '.git/objects', tip.slice(0, 2), tip.slice(2)))
+  const { ctx } = await scanIn(r.dir, env)
+  assert.deepEqual(await Promise.all([key, merged].map(ctx.onRemotes)), [{ on: [], unsure: true }, { on: ['me/app'], unsure: false }])
+})
+
 test('onRemotes asks git as often for forty deleted branches as for one, whatever their names are', async t => {
   const r = makeRepo(t), log = path.join(tempDir(t), 'log'), env = gitInFront(t, `echo x >> '${log}'`)
   pushed(r, 'https://github.com/me/app')

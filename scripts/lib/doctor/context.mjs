@@ -286,8 +286,8 @@ async function tipsOfGone(git, remotes) {
   })
   if (!gone.length) return ''
   const lines = column => Buffer.from(`${gone.map(ref => ref[column]).join('\n')}\n`, 'latin1')
-  // The tips by themselves too: a branch can be without a reflog.
-  return Buffer.concat([lines(1), await git(['rev-list', '--walk-reflogs', '--stdin'], { input: lines(0), buffer: true, timeoutMs: Infinity })])
+  // The tips by themselves too: a branch can be without a reflog. A tip that is not there would end git.
+  return Buffer.concat([lines(1), await git(['rev-list', '--walk-reflogs', '--ignore-missing', '--stdin'], { input: lines(0), buffer: true, timeoutMs: Infinity })])
 }
 
 // isWhole: what is not in it is not there, as far as this clone knows.

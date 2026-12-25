@@ -42,7 +42,7 @@ const COMMANDS = {
   },
   'rev-list': { options: only(
     RANGE, '--objects', '--missing=print', '--parents', '--children', '--timestamp', '--count', '--walk-reflogs',
-    '-g', '--no-object-names', '--left-right',
+    '-g', '--no-object-names', '--left-right', '--ignore-missing',
   ) },
   'rev-parse': { options: only(
     '--verify', '--quiet', '-q', '--short(?:=\\d+)?', '--is-[a-z-]+', '--absolute-git-dir', '--git-dir',
