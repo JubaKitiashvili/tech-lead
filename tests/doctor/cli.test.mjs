@@ -59,12 +59,12 @@ const stateText = state => fs.readdirSync(state, { recursive: true, withFileType
 test('one JSON line, exit 0 with findings, 2 on bad usage and bad TECH_LEAD_NOW, 3 on a plain folder', async t => {
   const { env, r } = setUp(t)
   await plant(r.dir, env, target => [plain('planted', target)])
-  const ok = doctor(env, ['scan', '--dir', r.dir, '--offline'])
+  const ok = doctor(env, ['scan', 'security', '--dir', r.dir, '--offline'])
   assert.deepEqual([ok.status, ok.stderr, ok.json?.state, ok.json?.items.length], [0, '', 'ok', 1], ok.stdout)
   assert.deepEqual(Object.keys(ok.json), ['state', 'repo', 'checks_run', 'items', 'more', 'collapsed', 'needs_you', 'not_available', 'stale', 'offers', 'deep_scan'])
   assert.deepEqual(ok.json.repo, { name: 'repo', branch: 'main', stack: [] })
   // --dir defaults to the working folder.
-  assert.equal(doctor(env, ['scan', '--quick'], { cwd: r.dir }).json?.items.length, 1)
+  assert.equal(doctor(env, ['scan', 'security', '--quick'], { cwd: r.dir }).json?.items.length, 1)
 
   const usage = [
     [], ['other'], ['scan', 'everything'], ['scan', '--fast'], ['scan', '--quick', '--quick'], ['scan', '--dir'], ['scan', '--json', '[]'], ['judge'], ['judge', 'security', '--json', '[]'], ['judge', '--json'],
@@ -137,7 +137,7 @@ test('an error of the file system is one JSON line with its code and nothing els
   const { env, state, r } = setUp(t)
   await plant(r.dir, env, target => [plain('planted', target)])
   const own = path.join(doctorFolder(state), fs.readdirSync(doctorFolder(state)).find(name => /^[0-9a-f]{16}$/.test(name)))
-  const f = one((await cli(['scan', '--dir', r.dir], env)).out.items)
+  const f = one((await cli(['scan', 'security', '--dir', r.dir], env)).out.items)
   const modes = mode => { for (const dir of [own, path.join(own, 'checks')]) fs.chmodSync(dir, mode) }
   modes(0o500)
   const judged = doctor(env, ['judge', '--dir', r.dir, '--json', JSON.stringify([{ id: f.id, rev: f.rev, as: 'confirmed', reason: 'verified' }])])
@@ -160,11 +160,11 @@ test('review focus 2: empty repository, no remote, detached HEAD, subfolder, lin
   const empty = makeRepo(t, { commit: false }), detached = makeRepo(t), sub = makeRepo(t, { files: { 'a/b/c.txt': 'x' } }), main = makeRepo(t), linked = beside(main, 'linked')
   detached.git('checkout', '-q', '--detach')
   main.git('worktree', 'add', '-q', '-b', 'side', linked)
-  const want = [[empty.dir, 'repo', 'main'], [makeRepo(t).dir, 'repo', 'main'], [detached.dir, 'repo', null], [path.join(sub.dir, 'a/b'), 'repo', 'main'], [linked, 'repo', 'side']]
-  for (const [dir, name, branch] of want) {
+  const want = [[empty.dir, 'main', []], [makeRepo(t).dir, 'main'], [detached.dir, null], [path.join(sub.dir, 'a/b'), 'main'], [linked, 'side']]
+  for (const [dir, branch, checks = ['no-remote']] of want) {
     const before = treeHash(dir), r = doctor(env, ['scan', '--dir', dir, '--offline'])
     assert.equal(r.status, 0, r.stdout)
-    assert.deepEqual([r.json.state, r.json.repo.name, r.json.repo.branch, r.json.items], ['ok', name, branch, []])
+    assert.deepEqual([r.json.state, r.json.repo.name, r.json.repo.branch, r.json.items.map(f => f.check)], ['ok', 'repo', branch, checks])
     assert.equal(treeHash(dir), before)
   }
 })
@@ -292,7 +292,7 @@ test('twelve urgent and three convenient: twelve items, more counts three; --all
     ...Array.from({ length: k }, (_, i) => plain('planted', target, { rule: `i${i}` })),
   ]
   await plant(r.dir, env, make(12, 3))
-  const scan = (...args) => doctor(env, ['scan', '--dir', r.dir, ...args]).json
+  const scan = (...args) => doctor(env, ['scan', 'security', '--dir', r.dir, ...args]).json
   assert.deepEqual([scan().items.map(f => f.cls), scan().more], [Array(12).fill('urgent'), { urgent: 0, important: 0, convenient: 3 }])
   assert.deepEqual([scan('--all').items.length, scan('--all').more], [15, { urgent: 0, important: 0, convenient: 0 }])
   await plant(r.dir, env, make(2, 9, 5))
@@ -508,7 +508,8 @@ test('joinRepeats: one advisory in two lockfiles stays two items; the same one f
 test('judge: known id, unknown id, wrong rev, broken JSON', async t => {
   const { env, r } = setUp(t)
   await plant(r.dir, env, target => [plain('planted', target, { cls: 'urgent', seen: { n: 1 } })])
-  const { id, rev } = one(doctor(env, ['scan', '--dir', r.dir]).json.items)
+  const scan = () => doctor(env, ['scan', 'security', '--dir', r.dir]).json.items
+  const { id, rev } = one(scan())
   const judge = json => { const x = doctor(env, ['judge', '--dir', r.dir, '--json', typeof json === 'string' ? json : JSON.stringify(json)]); assert.equal(x.stderr, ''); assert.doesNotMatch(x.stdout, /hunter2/); return [x.status, x.json] }
   const verdict = { id, rev, as: 'important', reason: 'verified' }
   const told = (json, code, state, what) => { const [status, out] = judge(json); assert.deepEqual([status, out.state, out.reason ?? out.error], [code, state, what], JSON.stringify(out)); assert.ok(out.detail) }
@@ -517,12 +518,12 @@ test('judge: known id, unknown id, wrong rev, broken JSON', async t => {
   told([{ ...verdict, reason: 'hunter2hunter2' }], 3, 'refused', 'bad-reason')
   told([{ ...verdict, as: 'hunter2hunter2' }], 2, 'error', 'bad-judgement')
   for (const json of ['{hunter2', '', '{}', 'null', '[]', '[null]']) told(json, 2, 'error', 'bad-judgement')
-  assert.equal(doctor(env, ['scan', '--dir', r.dir]).json.items[0].cls, 'urgent')
+  assert.equal(scan()[0].cls, 'urgent')
   assert.deepEqual(judge([verdict]), [0, { state: 'ok', changed: [{ id, status: 'important', cls: 'important' }] }])
-  const after = doctor(env, ['scan', '--dir', r.dir]).json.items[0]
+  const after = scan()[0]
   assert.deepEqual([after.cls, after.status, after.rev], ['important', 'important', rev])
   assert.deepEqual(judge([{ ...verdict, as: 'dismissed', reason: 'accepted-risk' }])[0], 0)
-  assert.deepEqual(doctor(env, ['scan', '--dir', r.dir]).json.items, [])
+  assert.deepEqual(scan(), [])
 })
 
 test('judge sees the class that scan showed, also behind an ssh alias and with two checks of one file', async t => {
