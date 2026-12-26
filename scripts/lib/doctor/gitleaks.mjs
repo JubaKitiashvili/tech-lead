@@ -63,9 +63,10 @@ const ADDRESS = `:\\\\{0,8}/\\\\{0,8}/([^\\s:/@"'\\x60<>]{0,128}:[^\\s"'\\x60<>]
 // Behind the name of a secret access key: an end of quotes and brackets, then a sign, a space, or a type and its sign.
 const SPACE = `[ \\t"'\\x60\\\\\\])]{0,20}`, SIGN = `(?:=>|:-|:=|\\|\\|=|[:=,>]|[ \\t]|:?[ \\t]{0,4}(?:&(?:'[a-z]{1,20} )?)?[A-Za-z][\\w.<>\\[\\] |&]{0,40}=)`
 const AWS = `(?i:(?:aws[_-]?)?secret[_-]?access[_-]?key)${SPACE}${SIGN}${SPACE}@?["]?([A-Za-z0-9/+=]{40,200})`
-// The name of a variable in one entry and what it is set to in the next, on one line or two. These words are in every name
-// that secretName (secrets.mjs) takes for that of a secret.
-const PAIR = `(?i:\\b(?:name|key)["']?[ \\t]{0,8}[:=][ \\t]{0,8}["']?[\\w.-]{0,80}(?:secret|token|bearer|pw|pass|key|credential|auth)[\\w.-]{0,80}["']?[ \\t]{0,8}(?:,|\\r?\\n)\\s{0,80}["']?value["']?[ \\t]{0,8}[:=][ \\t]{0,8})(?:"([^"\\n]{4,500})"|'([^'\\n]{4,500})'|([^\\s"',{}]{4,500}))`
+// The name of a variable in one entry and what it is set to in the next, on one line or two, or in two attributes. These words
+// are in every name that secretName (secrets.mjs) takes for that of a secret.
+const NAMED = `[\\w.-]{0,80}(?:secret|token|bearer|pw|pass|key|credential|auth)[\\w.-]{0,80}`, IS = `[ \\t]{0,8}[:=][ \\t]{0,8}`
+const PAIR = `(?i:\\b(?:name|key)["']?${IS}(?:["']?${NAMED}["']?[ \\t]{0,8}(?:,|\\r?\\n)|["']${NAMED}["'][ \\t])\\s{0,80}["']?value["']?${IS})(?:"([^"\\n]{4,500})"|'([^'\\n]{4,500})'|([^\\s"',{}]{4,500}))`
 
 export const gitleaksConfig = ({ word, generic = false }) => [
   `[extend]\nuseDefault = true\ndisabledRules = ${JSON.stringify([...OFF, ...(generic ? [] : [GENERIC])])}\n`,
