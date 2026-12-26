@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { isInside } from '../../scripts/lib/doctor/exec.mjs'
+import { cli } from '../../scripts/doctor.mjs'
 import { findRoots, openRepo, readBlobs, readGit } from '../../scripts/lib/doctor/git-read.mjs'
 import { REAL_GIT, STATUS, beside, fakeHome, gitHas, gitInFront, makeRepo, plainGit, script, tempDir } from './fixture.mjs'
 
@@ -297,6 +298,49 @@ test('a worktree that git names by a relative path is looked for from its record
   for (const name of ['link/..', 'tests']) {
     says(name)
     await assert.rejects(openRepo(r.dir, { env }), { code: 'UNSAFE_CONFIG' }, name)
+  }
+
+  // One that leads to another repository counts as a dead one, whose folder no check looks into.
+  const other = makeRepo(t, { files: { 'private.txt': 'x\n' } }), away = path.relative(path.join(r.dir, '.git/worktrees/b'), other.dir)
+  fs.writeFileSync(path.join(r.dir, '.git/worktrees/b/gitdir'), `${away}/.git\n`)
+  says(away)
+  assert.deepEqual(await listed(r.dir), [[r.dir, false], [other.dir, true]])
+})
+
+test('white space at the end of a record is cut off as git does it', async t => {
+  for (const [end, folder] of [[' ', 'linked'], ['\t \r', 'linked'], ['', 'linked '], ['\u00a0', null]]) {
+    const r = makeRepo(t), linked = beside(r, folder ?? 'linked')
+    r.git('worktree', 'add', '-q', '-b', 'side', linked)
+    const [name] = fs.readdirSync(path.join(r.dir, '.git/worktrees'))
+    fs.writeFileSync(path.join(r.dir, '.git/worktrees', name, 'gitdir'), `${linked}/.git${end}\n`)
+    if (folder === null) { await assert.rejects(openRepo(linked), { code: 'UNSAFE_CONFIG' }); continue }
+    for (const dir of [r.dir, linked]) assert.deepEqual((await openRepo(dir)).worktrees.map(w => [w.path, w.prunable]), [[r.dir, false], [linked, false]], JSON.stringify(end))
+    assert.equal(await readGit(linked, STATUS), '')
+  }
+  // An empty one, as a crash leaves it, names nothing.
+  const r = makeRepo(t)
+  r.git('worktree', 'add', '-q', beside(r, 'linked'))
+  fs.writeFileSync(path.join(r.dir, '.git/worktrees/linked/gitdir'), '')
+  assert.deepEqual((await openRepo(r.dir)).worktrees.map(w => w.path), [r.dir])
+})
+
+test('no file of a worktree record is read through a link out of the git folder', async t => {
+  const text = 'a text of the owner', outside = path.join(tempDir(t), 'note')
+  const LINKS = {
+    ...Object.fromEntries(['gitdir', 'commondir', 'HEAD', 'locked'].map(name => [name, record => { fs.writeFileSync(outside, `${text}\n`); relink(outside, path.join(record, name)) }])),
+    // Also when what is there would do.
+    'a gitdir that would do': record => { fs.copyFileSync(path.join(record, 'gitdir'), outside); relink(outside, path.join(record, 'gitdir')) },
+    'a commondir that would do': record => { fs.copyFileSync(path.join(record, 'commondir'), outside); relink(outside, path.join(record, 'commondir')) },
+    'the record': record => { const moved = path.join(tempDir(t), 'moved'); fs.renameSync(record, moved); fs.writeFileSync(path.join(moved, 'gitdir'), `${text}\n`); relink(moved, record) },
+  }
+  for (const [what, make] of Object.entries(LINKS)) {
+    const r = makeRepo(t)
+    r.git('worktree', 'add', '-q', beside(r, 'linked'))
+    make(path.join(r.dir, '.git/worktrees/linked'))
+    await refusedBy(r.dir, what)
+    const { code, out } = await cli(['scan', '--quick', '--offline', '--dir', r.dir], fakeHome(t).env)
+    assert.deepEqual([code, out.reason], [3, 'unsafe-config'], what)
+    assert.doesNotMatch(JSON.stringify(out), /of the owner/, what)
   }
 })
 
