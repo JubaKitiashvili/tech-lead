@@ -1,17 +1,19 @@
 // scripts/lib/doctor/yaml-toml.mjs
 // Reads the YAML that pnpm writes and people write into pnpm-workspace.yaml, and TOML. Not all of YAML: an
 // anchor, a tag or a merge key is a line that the reader does not know, and it says so instead of
-// guessing. The position only moves forward, so a hostile file of 20 MB costs no more than an ordinary one.
+// guessing. A line is read a second time only after something in it did not end, or when a list begins inside another one
+// there. A count of these characters ends the reading, so a hostile file of 20 MB costs no more than a few ordinary ones.
 //
-// readYaml(text) -> {docs: [value], unknown: [line]}. Every plain value is a string, null when empty:
+// readYaml(text, inTime?) -> {docs: [value], unknown: [line]}. Every plain value is a string, null when empty:
 //   a version 1.10 stays one. A text over several lines (| and >) is given as ''
-// readToml(text) -> {data, unknown: [line]}. Numbers and dates are strings; true and false are not
+// readToml(text, inTime?) -> {data, unknown: [line]}. Numbers and dates are strings; true and false are not
 // Objects have no prototype, because a package can be called `constructor`. A name that is there twice is a
 //   line that the reader does not know. lineOf(object) -> the line on which a YAML map begins
-// After MAX_UNKNOWN such lines it stops: that is no file of this kind, and each of them can cost a long look.
+// After MAX_UNKNOWN such lines it stops: that is no file of this kind. inTime() is called again and again, and may throw.
 const LINE = Symbol('line')
 const MAX_DEPTH = 30
 const MAX_UNKNOWN = 100
+const MAX_AGAIN = 2 // times its length: how much of a text may be read again
 const ESCAPES = { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', v: '\v', a: '\x07', e: '\x1b', 0: '\0', N: '\x85', _: '\xa0', L: '\u2028', P: '\u2029' }
 
 export const lineOf = map => map[LINE]
@@ -51,14 +53,17 @@ function unescaped(raw, quote) {
 const BREAK = /^(?:---|\.\.\.)$/
 const NO_PLAIN = /^[&*!|>%@`"'{}[\],#]/
 
-export function readYaml(text) {
+export function readYaml(text, inTime = () => {}) {
   const docs = [], unknown = []
   // The current line: where it begins and ends, its number, and how far its text is moved in.
   let at = text.startsWith('\ufeff') ? 1 : 0, end = 0, line = 1, indent = 0, isOver = false
+  // Characters that may be read again, and how far the flow that did not end was read.
+  let spare = MAX_AGAIN * text.length + 1000, reached = 0
 
   const look = () => {
     for (; ; at = end + 1, line++) {
-      if (at >= text.length || unknown.length >= MAX_UNKNOWN) { isOver = true; indent = -1; return }
+      inTime()
+      if (at >= text.length || spare < 0 || unknown.length >= MAX_UNKNOWN) { isOver = true; indent = -1; return }
       end = text.indexOf('\n', at)
       if (end === -1) end = text.length
       let i = at
@@ -74,6 +79,11 @@ export function readYaml(text) {
   const isBreak = () => indent === 0 && BREAK.test(here())
   const isInside = outer => !isOver && indent > outer
   const give = () => { unknown.push(line) }
+  const again = length => {
+    if (spare >= 0 && (spare -= length) < 0) give()
+    return spare >= 0
+  }
+  const noEnd = i => { reached = i; return null }
 
   // To the end of a value that ends at `to`, perhaps some lines below; only a comment may follow it there.
   const closeAt = to => {
@@ -95,25 +105,27 @@ export function readYaml(text) {
     const skip = () => { while (i < text.length && /\s/.test(text[i])) i++ }
     skip()
     const open = text[i]
-    if (depth > MAX_DEPTH) return null
-    if (open === '"' || open === "'") return quotedAt(text, i, { isDoubled: true })
+    if (depth > MAX_DEPTH) return noEnd(i)
+    if (open === '"' || open === "'") return quotedAt(text, i, { isDoubled: true }) ?? noEnd(text.length)
     if (open !== '{' && open !== '[') {
       const start = i
       while (i < text.length && !/[,\]}[{\n]/.test(text[i])) i++
-      return i === start ? null : { value: plain(text.slice(start, i).trim()), end: i }
+      return i === start ? noEnd(i) : { value: plain(text.slice(start, i).trim()), end: i }
     }
     const isMap = open === '{', out = isMap ? newMap() : []
     for (i++; ;) {
+      inTime()
       skip()
       if (text[i] === (isMap ? '}' : ']')) return { value: out, end: i + 1 }
       let key
       if (isMap) {
-        const quoted = text[i] === '"' || text[i] === "'" ? quotedAt(text, i, { isDoubled: true }) : null, start = i
+        const isQuoted = text[i] === '"' || text[i] === "'", quoted = isQuoted ? quotedAt(text, i, { isDoubled: true }) : null, start = i
+        if (isQuoted && !quoted) return noEnd(text.length)
         if (quoted) i = quoted.end
         else while (i < text.length && !/[,\]}[{\n]/.test(text[i]) && !(text[i] === ':' && /\s/.test(text[i + 1] ?? ' '))) i++
         key = quoted ? quoted.value : text.slice(start, i).trim()
         skip()
-        if (text[i] !== ':' || Object.hasOwn(out, key)) return null
+        if (text[i] !== ':' || Object.hasOwn(out, key)) return noEnd(i)
         i++
       }
       const item = flow(i, depth + 1)
@@ -123,7 +135,7 @@ export function readYaml(text) {
       i = item.end
       skip()
       if (text[i] === ',') i++
-      else if (text[i] !== (isMap ? '}' : ']')) return null
+      else if (text[i] !== (isMap ? '}' : ']')) return noEnd(i)
     }
   }
 
@@ -144,9 +156,10 @@ export function readYaml(text) {
       return ''
     }
     if (/^["'{[]/.test(rest)) {
-      const read = /["']/.test(rest[0]) ? quotedAt(text, first, { isDoubled: true }) : flow(first, depth)
+      const read = /["']/.test(rest[0]) ? quotedAt(text, first, { isDoubled: true }) ?? noEnd(text.length) : flow(first, depth)
       if (read) return closeAt(read.end) ? read.value : null
       give()
+      again(reached - first)
       next()
       return null
     }
@@ -205,7 +218,7 @@ export function readYaml(text) {
   // What follows `- ` or `: `: there a map can begin on the same line.
   const inPlace = (from, own, depth) => {
     const moved = text.slice(from, end).search(/\S/)
-    if (moved > 0) {
+    if (moved > 0 && again(end - from)) {
       indent = from - at + moved
       if (keyOf()) return node(depth + 1)
       indent = own
@@ -241,9 +254,9 @@ const BARE_VALUE = /[^\s,\]}#]+/y
 const mistake = () => { throw UNREADABLE }
 const UNREADABLE = Symbol('unreadable')
 
-export function readToml(text) {
+export function readToml(text, inTime = () => {}) {
   const data = newMap(), unknown = []
-  let i = text.startsWith('\ufeff') ? 1 : 0, line = 1, counted = 0, table = data
+  let i = text.startsWith('\ufeff') ? 1 : 0, line = 1, counted = 0, table = data, again = 0
 
   const lineHere = () => {
     for (let at = text.indexOf('\n', counted); at !== -1 && at < i; at = text.indexOf('\n', counted)) { line++; counted = at + 1 }
@@ -266,14 +279,15 @@ export function readToml(text) {
   const string = () => {
     const triple = text[i].repeat(3)
     if (!text.startsWith(triple, i)) {
-      const read = quotedAt(text, i, { isOneLine: true }) ?? mistake()
+      const read = quotedAt(text, i, { isOneLine: true })
+      if (!read) { toLineEnd(); mistake() }
       i = read.end
       return read.value
     }
     // The three quotes that end it are the first ones that are not escaped.
     let end = i + 3
     while (end < text.length && !text.startsWith(triple, end)) end += text[end] === '\\' && triple[0] === '"' ? 2 : 1
-    if (end >= text.length) mistake()
+    if (end >= text.length) { i = text.length; mistake() }
     while (text[end + 3] === triple[0]) end++
     const raw = text.slice(i + 3, end).replace(/^\r?\n/, '')
     i = end + 3
@@ -297,6 +311,7 @@ export function readToml(text) {
     }
     const close = c === '[' ? ']' : '}', out = c === '[' ? [] : newMap()
     for (i++; ;) {
+      inTime()
       space()
       if (text[i] === close) { i++; return out }
       if (c === '[') out.push(value(depth + 1))
@@ -335,7 +350,8 @@ export function readToml(text) {
     at[name].push(table)
   }
 
-  for (space(); i < text.length && unknown.length < MAX_UNKNOWN; space()) {
+  for (space(); i < text.length && unknown.length < MAX_UNKNOWN && again <= MAX_AGAIN * text.length; space()) {
+    inTime()
     const start = i
     try {
       if (text[i] === '[') header()
@@ -344,6 +360,7 @@ export function readToml(text) {
       if (i < text.length && text[i] !== '\n' && text[i] !== '#') mistake()
     } catch (e) {
       if (e !== UNREADABLE) throw e
+      again += i - start
       i = start
       unknown.push(lineHere())
       toLineEnd()

@@ -5,16 +5,19 @@
 // LOCKFILES: {file name: kind}, kind = 'npm' | 'pnpm' | 'uv'
 // lockVersion(kind, text) -> {version: string | null, isRead}: the version of the format, and if this reader knows it:
 //   npm 2 and 3, pnpm 9, uv 1
-// readLock(kind, text, {manifests, registries}?) -> Lock. manifests: see manifests.mjs, registries: registries.mjs
+// readLock(kind, text, {manifests, registries, left}?) -> Lock. manifests: see manifests.mjs. registries(importers) -> what
+//   registriesOf (registries.mjs) says for them. left() -> milliseconds: at 0 it throws an error with the code TIMEOUT
 //   Lock = {
 //     ok            every line was understood. false: something in it may be missing below
-//     reason        'version' (then nothing is read), 'format' (not JSON, or something has another shape), 'lines'
+//     reason        'version' (then nothing is read), 'format' (not JSON, or something here or in a manifest has a shape that
+//                   cannot be read), 'lines'
 //     packages      [{name, version, isUnsaid, direct}], one for each name and version. isUnsaid: the lockfile does
 //                   not say where it comes from. direct: the direct dependencies that lead to it,
 //                   [{name, importer, dev, isItself?}]; made when it is first read. importer: '.' or a folder. isItself: the direct
 //                   dependency is this package. Empty: nothing in the lockfile leads to it, and dev is in isDev
 //     isDev         on a package: only development needs it
 //     leftOut       how many packages come from another place than npmjs or PyPI
+//     byRegistry    [name] of those that another registry may have: by their address, or by the settings. Not from git or a file
 //     misplaced     how many have an address at npmjs that is not the one of their name and version: nobody knows what
 //                   they are
 //     missing       how many dependencies lead to a package that the lockfile does not hold
@@ -23,7 +26,7 @@
 //     importers     [path]
 //   }
 // Dependencies that are another project of the same workspace, or a link, end there: that one has its own manifest.
-import { entriesOf, isTable, olderThan, own, pythonName } from './manifests.mjs'
+import { entriesOf, isTable, olderThan, own, pythonName, textOf } from './manifests.mjs'
 import { NO_SETTINGS } from './registries.mjs'
 import { lineOf, readToml, readYaml } from './yaml-toml.mjs'
 
@@ -33,13 +36,18 @@ const NPMJS = 'registry.npmjs.org'
 const PYPI = /^https:\/\/pypi\.org\/simple\/?$/
 // Steps of one text; an ordinary file of 20 MB needs a twentieth.
 const MAX_STEPS = 5e8
+const PER_LOOK = 1000 // steps between two looks at the time
 const VERSIONS = {
-  npm: { form: /"lockfileVersion"\s*:\s*(\d+)/g, isRead: v => v === '2' || v === '3' },
+  npm: { isRead: v => v === '2' || v === '3' },
   pnpm: { form: /^lockfileVersion:[ \t]*['"]?([\d.]+)/gm, isRead: v => v.startsWith('9.') },
   uv: { form: /^version[ \t]*=[ \t]*(\d+)/gm, isRead: v => v === '1' },
 }
 
 export function lockVersion(kind, text) {
+  if (kind === 'npm') {
+    const version = versionIn(jsonOf(text))
+    return { version, isRead: version !== null && VERSIONS.npm.isRead(version) }
+  }
   const { form, isRead } = VERSIONS[kind], found = []
   for (const [, version] of text.matchAll(form)) {
     found.push(version)
@@ -49,21 +57,40 @@ export function lockVersion(kind, text) {
   return { version, isRead: version !== null && isRead(version) }
 }
 
-export function readLock(kind, text, { manifests = () => ({ ok: false, why: 'outside' }), registries = NO_SETTINGS } = {}) {
-  const lock = { ok: false, packages: [], leftOut: 0, misplaced: 0, missing: 0, unknownLines: [], older: [], unread: [], importers: [] }
+// The message of the error quotes the file.
+function jsonOf(text) {
+  try { return JSON.parse(text.replace(/^\ufeff/, '')) } catch { return null }
+}
+const versionIn = json => { const text = textOf(own(json, 'lockfileVersion')); return /^\d+$/.test(text) ? text : null }
+
+const timeout = () => Object.assign(new Error('the time is over'), { code: 'TIMEOUT' })
+
+export function readLock(kind, text, options = {}) {
+  try { return readWith(kind, text, options) } catch (e) {
+    if (e?.code === 'TIMEOUT') throw e
+    return { ...NOTHING, reason: 'format' } // a file nobody thought of costs itself, not the others
+  }
+}
+
+const NOTHING = Object.freeze({ ok: false, packages: [], leftOut: 0, byRegistry: [], misplaced: 0, missing: 0, unknownLines: [], older: [], unread: [], importers: [] })
+
+function readWith(kind, text, { manifests = () => ({ ok: false, why: 'outside' }), registries = () => NO_SETTINGS, left = () => Infinity }) {
+  let steps = 0
+  const now = () => { if (left() <= 0) throw timeout() }, inTime = () => { if (++steps % PER_LOOK === 0) now() }
   const { version, isRead } = lockVersion(kind, text)
-  if (version !== null && !isRead) return { ...lock, reason: 'version' }
-  const graph = new Graph(), read = READERS[kind](text, graph)
-  if (!read) return { ...lock, reason: 'format', unknownLines: graph.unknown }
-  const { names, unread, production } = olderThan(kind, read, manifests)
-  const { packages, leftOut, misplaced } = graph.packages(registries, production)
+  if (version !== null && !isRead) return { ...NOTHING, reason: 'version' }
+  const graph = new Graph(inTime), read = READERS[kind](text, graph)
+  if (!read) return { ...NOTHING, reason: 'format', unknownLines: graph.unknown }
+  const { names, unread, production } = olderThan(kind, read, file => { now(); return manifests(file) })
+  const { packages, leftOut, byRegistry, misplaced } = graph.packages(registries(graph.importers), production)
   const reason = graph.unknown.length ? 'lines' : graph.isOdd ? 'format' : undefined
-  return { ...lock, ok: !reason, ...(reason && { reason }), packages, leftOut, misplaced, missing: graph.missing, unknownLines: [...new Set(graph.unknown)].sort((a, b) => a - b), older: names, unread, importers: graph.importers }
+  return { ok: !reason, ...(reason && { reason }), packages, leftOut, byRegistry, misplaced, missing: graph.missing, unknownLines: [...new Set(graph.unknown)].sort((a, b) => a - b), older: names, unread, importers: graph.importers }
 }
 
 // ---------------------------------------------------------------- what leads to what
 
-// from: 'registry' (npmjs or PyPI, says the lockfile), 'unsaid', 'elsewhere', 'misplaced', 'workspace'
+// from: 'registry' (npmjs or PyPI, says the lockfile), 'unsaid', 'mirror' (another registry, or any other address), 'elsewhere' (git, a
+// file), 'misplaced', 'workspace'
 class Graph {
   nodes = [] // {name, version, from, isDev, hard: [index], soft: [index]}. soft: an optional peer, which installs nothing by itself
   directs = [] // {name, importer, isDev, to: index}
@@ -72,6 +99,8 @@ class Graph {
   missing = 0
   isOdd = false
   steps = 0
+
+  constructor(inTime) { this.inTime = inTime }
 
   // Another shape than the format has: nothing is read from it, and it is said.
   table(x) {
@@ -86,22 +115,26 @@ class Graph {
     return ''
   }
   spend(steps) {
+    this.inTime()
     this.steps += steps
     if (this.steps > MAX_STEPS) this.isOdd = true
     return this.steps <= MAX_STEPS
   }
   // Fields that nobody here knows may lead to packages. line: where the entry begins.
   knows(table, fields, line = lineOf(table)) {
+    this.inTime()
     for (const key in table) if (!fields.has(key)) { if (line) this.unknown.push(line); else this.isOdd = true }
   }
 
   packages({ isOther, scopes }, production) {
-    const byVersion = new Map(), elsewhere = new Set(), misplaced = new Set()
+    const byVersion = new Map(), elsewhere = new Set(), byRegistry = new Set(), misplaced = new Set()
     this.nodes.forEach(({ name, version, from }, i) => {
       if (from === 'workspace') return
       const key = `${name}\0${version}`, scope = name.startsWith('@') ? name.split('/')[0].toLowerCase() : null
       if (from === 'misplaced') { misplaced.add(key); return }
-      if (from === 'elsewhere' || scopes.has(scope) || (from === 'unsaid' && isOther)) { elsewhere.add(key); return }
+      const isByRegistry = from === 'mirror' || (from !== 'elsewhere' && (scopes.has(scope) || (from === 'unsaid' && isOther)))
+      if (isByRegistry) byRegistry.add(name)
+      if (isByRegistry || from === 'elsewhere') { elsewhere.add(key); return }
       if (!byVersion.has(key)) byVersion.set(key, [])
       byVersion.get(key).push(i)
     })
@@ -111,7 +144,7 @@ class Graph {
       let direct
       return { name, version, isUnsaid, get isDev() { return lines.isDev(ids) }, get direct() { return (direct ??= lines.directOf(ids)) } }
     })
-    return { packages, leftOut: elsewhere.size, misplaced: misplaced.size }
+    return { packages, leftOut: elsewhere.size, byRegistry: [...byRegistry], misplaced: misplaced.size }
   }
 }
 
@@ -162,9 +195,10 @@ class Lines {
 function placeOfTarball(address, name, version) {
   let url, path
   try { url = new URL(address) } catch { return 'elsewhere' }
-  if (url.hostname !== NPMJS) return 'elsewhere'
+  if (url.hostname !== NPMJS) return /^https?:$/.test(url.protocol) ? 'mirror' : 'elsewhere'
   try { path = decodeURIComponent(url.pathname) } catch { return 'misplaced' }
-  const isPlain = url.origin === `https://${NPMJS}` && !url.username && !url.password && !url.search
+  // Older lockfiles have http:, and npm takes both.
+  const isPlain = [`https://${NPMJS}`, `http://${NPMJS}`].includes(url.origin) && !url.username && !url.password && !url.search
   return isPlain && path === `/${name}/-/${name.split('/').at(-1)}-${version}.tgz` ? 'registry' : 'misplaced'
 }
 
@@ -174,18 +208,24 @@ const IN_MODULES = /(?:^|\/)node_modules\//
 const MAX_PATH = 4096
 
 function readNpm(text, graph) {
-  let json
-  // The message of the error quotes the file.
-  try { json = JSON.parse(text.replace(/^\ufeff/, '')) } catch { return null }
-  if (!isTable(json) || !isTable(json.packages) || !VERSIONS.npm.isRead(String(json.lockfileVersion))) return null
-  const entries = new Map(Object.entries(json.packages)), at = new Map(), importers = new Map()
+  const json = jsonOf(text)
+  if (!isTable(json) || !isTable(json.packages) || versionIn(json) === null) return null
+  const entries = new Map(Object.entries(json.packages)), at = new Map(), importers = new Map(), bundled = []
   for (const [place, entry] of entries) {
+    graph.inTime()
     if (!isTable(entry) || place.length > MAX_PATH) { graph.isOdd = true; entries.delete(place); continue }
     if (!IN_MODULES.test(place)) { importers.set(place || '.', entry); continue }
     if (entry.link === true) continue
     const name = graph.text(entry.name) || place.slice(place.lastIndexOf('node_modules/') + 13), version = graph.text(entry.version), resolved = graph.text(entry.resolved)
     at.set(place, graph.nodes.length)
+    if (entry.inBundle === true && resolved === '') bundled.push(place)
     graph.nodes.push({ name, version, from: resolved === '' ? 'unsaid' : placeOfTarball(resolved, name, version), isDev: entry.dev === true, hard: [], soft: [] })
+  }
+
+  // A bundled package came in the archive of the package that holds it. That one has the shorter place, so it is known by then.
+  for (const place of bundled.sort((a, b) => a.length - b.length)) {
+    const holder = graph.nodes[at.get(place.slice(0, Math.max(0, place.lastIndexOf('/node_modules/'))))]
+    if (holder) graph.nodes[at.get(place)].from = holder.from
   }
 
   // As node looks: from the folder of the package upwards.
@@ -246,10 +286,10 @@ function snapshotOf(name, reference) {
 }
 
 function readPnpm(text, graph) {
-  const { docs, unknown } = readYaml(text)
+  const { docs, unknown } = readYaml(text, graph.inTime)
   graph.unknown = unknown
   const doc = docs.findLast(d => isTable(own(d, 'importers'))) ?? docs.findLast(isTable)
-  if (!doc || !VERSIONS.pnpm.isRead(String(own(doc, 'lockfileVersion')))) return null
+  if (!doc || !VERSIONS.pnpm.isRead(textOf(own(doc, 'lockfileVersion')))) return null
   graph.knows(doc, PNPM.top)
   const snapshots = graph.table(doc.snapshots), packages = graph.table(doc.packages), importers = graph.table(doc.importers), at = new Map()
   // A package with peers has a snapshot for each set of them, and none under its own key.
@@ -300,10 +340,10 @@ const UV_TOP = new Set('version revision requires-python resolution-markers supp
 const UV_PACKAGE = new Set('name version source resolution-markers dependencies optional-dependencies dev-dependencies metadata sdist wheels'.split(' '))
 
 function readUv(text, graph) {
-  const { data, unknown } = readToml(text)
+  const { data, unknown } = readToml(text, graph.inTime)
   graph.unknown = unknown
   const listed = data.package ?? []
-  if (!VERSIONS.uv.isRead(String(data.version)) || !Array.isArray(listed)) return null
+  if (!VERSIONS.uv.isRead(textOf(data.version)) || !Array.isArray(listed)) return null
   graph.knows(data, UV_TOP)
   const list = x => {
     if (x === undefined || Array.isArray(x)) return x ?? []
@@ -312,7 +352,8 @@ function readUv(text, graph) {
   }
   const manifest = graph.table(data.manifest), members = new Set(list(manifest.members)), byName = new Map(), importers = new Map(), at = new Map()
   const placeOf = ({ source }) => own(source, 'virtual') ?? own(source, 'editable') ?? own(source, 'directory')
-  const isMember = p => (members.size ? members.has(p.name) : placeOf(p) === '.')
+  // A package from a registry can have the name of a member, and then it is none.
+  const isMember = p => (members.size ? members.has(p.name) && placeOf(p) !== undefined : placeOf(p) === '.')
   const packages = listed.filter(p => isTable(p) && typeof p.name === 'string' && isTable(p.source))
   if (packages.length !== listed.length) graph.isOdd = true
 
@@ -326,7 +367,7 @@ function readUv(text, graph) {
     byName.get(p.name).push(i)
     if (isMember(p)) return
     const { registry } = p.source
-    node(`${i}`, p, registry === undefined ? 'elsewhere' : PYPI.test(graph.text(registry)) ? 'registry' : 'elsewhere')
+    node(`${i}`, p, registry === undefined ? 'elsewhere' : PYPI.test(graph.text(registry)) ? 'registry' : 'mirror')
     // An extra is a package of its own that needs the package.
     for (const extra of Object.keys(graph.table(p['optional-dependencies']))) {
       node(`${i} ${extra}`, p, graph.nodes[at.get(`${i}`)].from)
@@ -334,15 +375,16 @@ function readUv(text, graph) {
     }
   })
 
-  const isSame = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+  const sources = packages.map(p => JSON.stringify(p.source))
   // {name, version?, source?, extra?} -> take(index), once for each package and extra that it means
   const follow = (dependencies, take) => {
     for (const wanted of list(dependencies)) {
       const { name, version, source, extra } = graph.table(wanted), known = byName.get(name) ?? []
-      const isThis = p => (version === undefined || p.version === version) && (source === undefined || isSame(p.source, source))
-      const found = known.length < 2 ? known : graph.spend(known.length * 100) ? known.filter(i => isThis(packages[i])) : []
+      const said = source === undefined ? undefined : JSON.stringify(source)
+      const isThis = i => (version === undefined || packages[i].version === version) && (said === undefined || sources[i] === said)
+      const found = known.length < 2 ? known : graph.spend(known.length * 100) ? known.filter(isThis) : []
       if (!found.length) graph.missing++
-      for (const i of found) for (const key of [`${i}`, ...list(extra).map(one => `${i} ${one}`)]) if (at.has(key)) take(at.get(key), pythonName(name))
+      for (const i of found) for (const key of [`${i}`, ...list(extra).map(one => `${i} ${graph.text(one)}`)]) if (at.has(key)) take(at.get(key), pythonName(name))
     }
   }
   packages.forEach((p, i) => {
@@ -360,7 +402,7 @@ function readUv(text, graph) {
   // A workspace whose top is no project itself can have groups for development.
   const groups = manifest['dependency-groups']
   for (const dependencies of Object.values(graph.table(groups))) {
-    follow(list(dependencies).map(entry => ({ name: pythonName(String(own(entry, 'name'))), extra: own(entry, 'extras') })), (to, name) => graph.directs.push({ name, importer: '.', isDev: true, to }))
+    follow(list(dependencies).map(entry => ({ name: pythonName(graph.text(own(entry, 'name'))), extra: own(entry, 'extras') })), (to, name) => graph.directs.push({ name, importer: '.', isDev: true, to }))
   }
   graph.importers = [...new Set([...importers.keys(), ...(groups ? ['.'] : [])])]
   return { importers, groups }

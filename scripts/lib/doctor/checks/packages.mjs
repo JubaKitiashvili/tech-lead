@@ -15,6 +15,7 @@ import { finding } from '../finding.mjs'
 import { LOCKFILES, lockVersion, readLock } from '../lockfiles.mjs'
 import { readInside, statInside } from '../read.mjs'
 import { registriesOf } from '../registries.mjs'
+import { cleanText } from '../secrets.mjs'
 import { isTestPath } from '../test-paths.mjs'
 import { NPM, PYTHON } from '../versions.mjs'
 import { hereTarget, pause, SECURITY } from './config-common.mjs'
@@ -31,6 +32,7 @@ const MAX_STEPS = 480 // finding() takes 500
 const YES = 'npm-names'
 
 const { dirname, basename, join } = path.posix
+const timeout = () => Object.assign(new Error('the time is over'), { code: 'TIMEOUT' })
 const IN_PACKAGES = /(?:^|\/)node_modules\//
 const MANIFESTS = { 'package.json': 'js', 'pyproject.toml': 'python' }
 const FAMILY = { npm: 'js', pnpm: 'js', uv: 'python' }
@@ -70,15 +72,18 @@ function* withDependencies(ctx, files) {
 
 // ---------------------------------------------------------------- one lockfile
 
-// Every place where npm or pnpm of this owner may name a registry for this folder.
-function registriesFor(ctx, folder) {
+// Every place where npm or pnpm of this owner may name a registry for this folder and the projects of its lockfile.
+function registriesFor(ctx, folder, importers) {
   const { env, home } = ctx, config = [join(home, '.config'), join(home, 'Library/Preferences'), ...(env.XDG_CONFIG_HOME ? [path.resolve(home, env.XDG_CONFIG_HOME)] : [])]
   return registriesOf({
     env, home,
-    project: upwards(folder).flatMap(at => [['rc', join(at, '.npmrc')], ['yaml', join(at, 'pnpm-workspace.yaml')]]),
+    project: [...upwards(folder).flatMap(at => [['rc', join(at, '.npmrc')], ['yaml', join(at, 'pnpm-workspace.yaml')]]), ...importers.map(at => ['rc', join(folder, at, '.npmrc')])],
     owner: [['rc', join(home, '.npmrc')], ...config.flatMap(at => [['rc', join(at, 'pnpm/rc')], ['yaml', join(at, 'pnpm/config.yaml')]])],
     // A link in the path of a folder of the owner is in order, one in the place of the file is not followed.
-    read: (file, isOwners) => (isOwners ? readInside(dirname(file), basename(file)) : readInside(ctx.repo.top, file)),
+    read: (file, isOwners) => {
+      if (ctx.left() <= 0) throw timeout()
+      return isOwners ? readInside(dirname(file), basename(file)) : readInside(ctx.repo.top, file)
+    },
   })
 }
 
@@ -86,8 +91,8 @@ function readOne(ctx, file) {
   const kind = LOCKFILES[basename(file)], folder = dirname(file), lock = { file, kind, folder, target: hereTarget(ctx, ctx.hash(`file ${file}`)), asked: [], waiting: 0 }
   const { ok, text, why } = readInside(ctx.repo.top, file, { max: MAX_LOCK })
   if (!ok) return { ...lock, refused: why }
-  const registries = kind === 'uv' ? undefined : registriesFor(ctx, folder)
-  const read = readLock(kind, text, { registries, manifests: name => readInside(ctx.repo.top, join(folder, name)) })
+  let registries
+  const read = readLock(kind, text, { left: ctx.left, ...(kind !== 'uv' && { registries: importers => (registries = registriesFor(ctx, folder, importers)) }), manifests: name => readInside(ctx.repo.top, join(folder, name)) })
   const isAllowed = registries && !registries.isUnread && ctx.allowed(YES), asked = read.packages.filter(p => !p.isUnsaid || isAllowed)
   return { ...lock, read, asked, waiting: read.packages.length - asked.length, isUnsure: Boolean(registries?.isUnread) }
 }
@@ -102,6 +107,7 @@ const packages = {
     for (const file of locksIn(ctx, files)) {
       locks.push(await inTime(ctx, () => readOne(ctx, file)) ?? { file, target: hereTarget(ctx, ctx.hash(`file ${file}`)), asked: [], waiting: 0, isLate: true })
     }
+    leaveOpen(ctx, locks)
     const services = await askAbout(ctx, locks)
     const results = []
     for (const lock of locks) results.push({ lock, ...await vulnerableIn(ctx, lock, services[FAMILY[lock.kind]]) })
@@ -122,10 +128,20 @@ const packages = {
   },
 }
 
+// An open finding is never closed by leaving its package out: a line in .npmrc must not make a project look clean. The version does
+// not count, because nobody has checked the new one either.
+function leaveOpen(ctx, locks) {
+  const saved = Map.groupBy(ctx.saved('packages'), f => f.target.name)
+  for (const lock of locks) {
+    const leftOut = new Set(lock.read?.byRegistry.map(name => cleanText(name)))
+    // A finding names only its first packages; the others may be among those left out.
+    lock.staysOpen = leftOut.size > 0 && (saved.get(lock.target.name) ?? []).some(({ seen: { packages } }) => packages.length >= MAX_SEEN || packages.some(p => leftOut.has(p.package)))
+  }
+}
+
 // null when the time of the check is over.
 async function inTime(ctx, make) {
-  try { await pause(ctx) } catch (e) { if (e?.code === 'TIMEOUT') return null; throw e }
-  return make()
+  try { await pause(ctx); return make() } catch (e) { if (e?.code === 'TIMEOUT') return null; throw e }
 }
 
 // {js, python}: {answer, ask(packages) -> Promise<Answer>, byKey: Map, versions}. Every package once, whichever lockfile holds it.
@@ -274,7 +290,7 @@ function stepOf(item, p, { to, after, none }, isNewMajor) {
 
 const WHY = { link: 'the scan does not follow a link', 'too-big': 'too big', binary: 'not a text' }
 const isRefused = ({ read }) => !read || (!read.ok && read.reason !== undefined)
-const isWhole = (lock, service) => !lock.isLate && !isRefused(lock) && !lock.waiting && !lock.read.missing && !lock.read.misplaced && service.answer.ok && !lock.asked.some(p => service.unread.has(keyOf(p)))
+const isWhole = (lock, service) => !lock.isLate && !isRefused(lock) && !lock.waiting && !lock.staysOpen && !lock.read.missing && !lock.read.misplaced && service.answer.ok && !lock.asked.some(p => service.unread.has(keyOf(p)))
 
 const NO_ANSWER = { timeout: 'not in time', 'no-network': 'no connection', answer: 'the answer was cut off or has another form', 'too-big': 'too many packages for one question' }
 
@@ -293,6 +309,7 @@ function gapsOf(locks, services) {
   }
   add(YES, read.filter(lock => lock.waiting && !lock.isUnsure), (names, n) => `the lockfile does not say where ${count(n, 'package')} ${plural(n, 'comes', 'come')} from (${names}); \`scan --allow-npm-names\` asks npm about them by name`, { number: lock => lock.waiting })
   add('npm-settings', read.filter(lock => lock.waiting && lock.isUnsure), (names, n) => `${count(n, 'package')} in ${names} ${plural(n, 'was', 'were')} not checked: the lockfile does not say where they come from, and not all registry settings of npm and pnpm are known (a file could not be read, or a setting leads to one that the doctor does not open)`, { number: lock => lock.waiting })
+  add('left-out', read.filter(lock => lock.staysOpen), names => `an open finding in ${names} may be about a package that was not checked now, because the lockfile or a registry setting says that it comes from another registry; so it stays open`)
   add('missing', read.filter(lock => lock.read.missing), (names, n) => `${names} ${plural(n, 'leads', 'lead')} to ${count(n, 'package')} that it does not hold; run the install, then scan again`, { number: lock => lock.read.missing })
   add('misplaced', read.filter(lock => lock.read.misplaced), (names, n) => `${count(n, 'package')} in ${names} ${plural(n, 'was', 'were')} not checked: the address at npm is not the one of the name and version, so nobody knows what is installed; look at \`resolved\` there`, { number: lock => lock.read.misplaced })
   add('older', read.filter(lock => lock.read.older.length), (names, n) => `the lockfile does not match ${manifestOf(read)} (${count(n, 'name')}, ${names}); run the install, then scan again`, { number: lock => lock.read.older.length })

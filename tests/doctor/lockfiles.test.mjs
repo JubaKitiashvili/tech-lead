@@ -103,6 +103,29 @@ test('uv: extras, dependency groups as dev, a git source, a workspace member', (
   assert.deepEqual(leads(elsewhere, 'certifi'), ['. httpcore'])
 })
 
+test('uv: a name among the members is a member only when it is a folder here', () => {
+  const lock = read('uv', { lock: LOCK.uv.replace(/members = \[/, 'members = [\n    "click",') })
+  assert.deepEqual(leads(lock, 'click'), leads(read('uv'), 'click'))
+  assert.deepEqual(namesIn(lock), namesIn(read('uv')))
+})
+
+test('npm: a bundled package comes from where the package that holds it comes from', () => {
+  const holder = 'node_modules/holder', bundled = { version: '1.0.0', inBundle: true }, more = { [`${holder}/node_modules/one`]: bundled, [`${holder}/node_modules/one/node_modules/two`]: bundled, [`${holder}/node_modules/@demo/three`]: bundled }
+  const from = (resolved, registries) => { const { packages, leftOut, misplaced } = read('npm', { lock: npmLock({ holder: { version: '1.0.0', resolved } }, { more }), manifests: {}, registries }); return [packages.map(p => `${p.name}${p.isUnsaid ? '?' : ''}`), leftOut, misplaced] }
+  assert.deepEqual(from(entry('holder', '1.0.0').resolved), [['holder', 'one', 'two', '@demo/three'], 0, 0])
+  assert.deepEqual(from(entry('holder', '1.0.0').resolved, settings({ '.npmrc': '@demo:registry=https://npm.example.com/' })), [['holder', 'one', 'two'], 1, 0])
+  assert.deepEqual([from(undefined), from('git+ssh://git@github.com/example-org/holder.git#abc'), from(entry('holder', '2.0.0').resolved)], [[['holder?', 'one?', 'two?', '@demo/three?'], 0, 0], [[], 4, 0], [[], 0, 4]])
+  // One that the project itself bundles, and one that says so without a holder.
+  assert.deepEqual(read('npm', { lock: npmLock({ alone: bundled }), manifests: {} }).packages.map(p => p.isUnsaid), [true])
+})
+
+test('what a registry leaves out is told by name, git and file dependencies are not', () => {
+  const packages = { a: '1.0.0', '@demo/b': '1.0.0', mirror: { version: '1.0.0', resolved: 'https://npm.example.com/mirror/-/mirror-1.0.0.tgz' }, git: { version: '1.0.0', resolved: 'git+ssh://git@github.com/example-org/git.git#abc' }, file: { version: '1.0.0', resolved: 'file:file.tgz' }, unsaid: { version: '1.0.0' } }
+  const names = files => read('npm', { lock: npmLock(packages), manifests: {}, registries: settings(files) }).byRegistry.sort()
+  assert.deepEqual([names({}), names({ '.npmrc': '@demo:registry=https://npm.example.com/' }), names({ '.npmrc': 'registry=https://npm.example.com/' })], [['mirror'], ['@demo/b', 'mirror'], ['mirror', 'unsaid']])
+  assert.deepEqual(read('uv', { lock: LOCK.uv.replace(/(name = "click"\nversion = "8\.5\.1"\nsource = )\{.*\}/, '$1{ registry = "https://pypi.example.com/simple" }') }).byRegistry, ['click'])
+})
+
 test('a package called constructor; conflict markers; a line of another form; broken JSON: never ok and never quoted', () => {
   const odd = read('npm', { lock: npmLock({ constructor: '1.0.0', '__proto__x': '1.0.0' }), manifests: { 'package.json': projectOf({ constructor: '1.0.0', '__proto__x': '1.0.0' }) } })
   clean(odd)
@@ -130,6 +153,21 @@ test('a package called constructor; conflict markers; a line of another form; br
   for (const [kind, lock] of [['npm', '{"lockfileVersion": 3, "packages": {"quoted": '], ['npm', '[]'], ['npm', '{"lockfileVersion": 3}'], ['npm', ''], ['pnpm', ''], ['uv', ''], ['npm', npmLock({ a: { version: ['1'] } })], ['npm', npmLock({}, { more: { 'node_modules/a': 'x' } })]]) {
     assert.equal(read(kind, { lock }).ok, false, `${kind}: ${lock.slice(0, 40)}`)
   }
+})
+
+test('a value of another form costs nothing but itself', () => {
+  const says = (kind, options) => { const { ok, reason, older, packages } = read(kind, options); return [ok, reason, older.length > 0, packages.length > 0] }
+  const manifests = (kind, file, text) => ({ manifests: { ...MANIFESTS[kind], [file]: text } })
+  assert.deepEqual(says('pnpm', manifests('pnpm', 'pnpm-workspace.yaml', `${MANIFESTS.pnpm['pnpm-workspace.yaml']}  foo:\n    bar: 1.0.0\n`)), [true, undefined, true, true])
+  assert.deepEqual(says('npm', manifests('npm', 'package.json', '{"dependencies":{"b":{"toString":1,"valueOf":1}}}')), [true, undefined, true, true])
+  assert.deepEqual(says('uv', manifests('uv', 'pyproject.toml', '[project]\nname = "x"\ndependencies = [{ a = "b" }]\n')), [true, undefined, true, true])
+  assert.deepEqual(says('pnpm', { lock: 'lockfileVersion:\n  a: 1\n' }), [false, 'format', false, false])
+  assert.deepEqual(lockVersion('npm', '{"config":{"lockfileVersion":1},"lockfileVersion":3}'), { version: '3', isRead: true })
+  assert.deepEqual(says('npm', { lock: '{"lockfileVersion":{"toString":1},"packages":{}}' }), [false, 'format', false, false])
+  assert.equal(says('uv', { lock: LOCK.uv.replace('version = 1\n', 'version = { a = "b" }\n') })[1], 'format')
+  assert.equal(says('uv', { lock: `${LOCK.uv}\n[manifest]\ndependency-groups = { dev = [{ name = { a = "b" }, extras = [{ a = "b" }] }] }\n` })[0], false)
+  // What cannot be handled at all, here lists in lists without an end, is this file and no error.
+  assert.deepEqual(says('npm', manifests('npm', 'package.json', `{"dependencies":{"b":${'['.repeat(2e5)}${']'.repeat(2e5)}}}`))[0], false)
 })
 
 test('a dependency that the lockfile does not hold is counted, an optional one is not', () => {
@@ -266,7 +304,8 @@ test('an address at npmjs counts only when it is that of this name and version; 
     ['a', '1.0.0', `${at}/a/-/a-1.0.0.tgz`, 'npmjs'], ['@demo/b', '1.0.0', `${at}/@demo/b/-/b-1.0.0.tgz`, 'npmjs'], ['@demo/b', '1.0.0', `${at}/@demo%2fb/-/b-1.0.0.tgz`, 'npmjs'], ['a', '1.0.0-rc.1', `${at}/a/-/a-1.0.0-rc.1.tgz`, 'npmjs'],
     ['a', '1.0.0', `${at}/a/-/../../evil/-/evil-1.0.0.tgz`, 'misplaced'], ['a', '1.0.0', `${at}/a/-/%2e%2e/%2e%2e/evil/-/evil-1.0.0.tgz`, 'misplaced'], ['a', '1.0.0', `${at}/a/-/..%2f..%2fevil/-/evil-1.0.0.tgz`, 'misplaced'],
     ['a', '9.0.0', `${at}/a/-/a-1.0.0.tgz`, 'misplaced'], ['a', '1.0.0', `${at}/other/-/other-1.0.0.tgz`, 'misplaced'], ['a', '1.0.0', `${at}/a/-/a-1.0.0.tgz?from=x`, 'misplaced'], ['a', '1.0.0', 'https://me:pw@registry.npmjs.org/a/-/a-1.0.0.tgz', 'misplaced'],
-    ['a', '1.0.0', 'http://registry.npmjs.org/a/-/a-1.0.0.tgz', 'misplaced'], ['a', '1.0.0', 'https://registry.npmjs.org:8443/a/-/a-1.0.0.tgz', 'misplaced'], ['a', '1.0.0', `${at}/a/-/a-%zz.tgz`, 'misplaced'],
+    // Older lockfiles have http:, and npm takes both for its registry.
+    ['a', '1.0.0', 'http://registry.npmjs.org/a/-/a-1.0.0.tgz', 'npmjs'], ['a', '1.0.0', 'http://registry.npmjs.org/a/-/a-2.0.0.tgz', 'misplaced'], ['a', '1.0.0', 'http://registry.npmjs.org:8080/a/-/a-1.0.0.tgz', 'misplaced'], ['a', '1.0.0', 'https://registry.npmjs.org:8443/a/-/a-1.0.0.tgz', 'misplaced'], ['a', '1.0.0', `${at}/a/-/a-%zz.tgz`, 'misplaced'],
     ['a', '1.0.0', 'https://registry.npmjs.org@npm.example.com/a/-/a-1.0.0.tgz', 'elsewhere'], ['a', '1.0.0', 'https://', 'elsewhere'],
   ]) assert.equal(isFrom(name, version, resolved), want, `${name} ${version} ${resolved}`)
   const told = 'told@1.0.0:\n    resolution: {integrity: sha512-xxx, tarball: https://registry.npmjs.org/told/-/told-2.0.0.tgz}\n\n'
@@ -318,4 +357,43 @@ test('a hostile file of 20 MB in each format is read in a moment, and is not ok'
     assert.ok(!got.ok || got.missing > 0, `${kind}: not called whole`)
     assert.ok(seconds < 20, `${kind}: ${seconds.toFixed(1)} s`)
   }
+})
+
+// Processor seconds of the quicker of two runs: others work on this computer.
+const secondsOf = work => Math.min(...[1, 2].map(() => { const start = process.cpuUsage(); work(); const { user, system } = process.cpuUsage(start); return (user + system) / 1e6 }))
+
+test('braces, brackets and quotes that never end cost about as much as a harmless text of the same size', () => {
+  const size = 4e6, pnpm = "lockfileVersion: '9.0'\n", uv = 'version = 1\n', lines = make => Array.from({ length: 28 }, (_, i) => make(i)).join('')
+  const list = (head, item, tail = '') => head + item.repeat(size / item.length) + tail
+  const harmless = { pnpm: list(`${pnpm}z: [`, 'a,', ']\n'), uv: list(`${uv}z = [`, '1,', ']\n') }
+  const hostile = [
+    ['pnpm', 'braces', list(`${pnpm}${lines(i => `k${i}: {\n`)}z: [`, 'a,')], ['pnpm', 'braces below their keys', list(`${pnpm}${lines(i => `k${i}:\n  {\n`)}z: [`, 'a,\n')],
+    ['pnpm', 'quotes', list(`${pnpm}${lines(i => `k${i}: '''\n`)}z: x`, 'ab')], ['pnpm', 'quotes in braces', list(`${pnpm}${lines(i => `k${i}: {'''\n`)}z: x`, 'ab')],
+    ['pnpm', 'lists on one line', list(`${pnpm}z:\n${lines(() => '- ')}`, 'ab')],
+    ['uv', 'brackets', list(`${uv}${lines(i => `k${i} = {\n`)}z = [`, '1,')], ['uv', 'long quotes', list(`${uv}${lines(i => `k${i} = {\n`)}z = '''`, 'a ')], ['uv', 'a quote', list(`${uv}${lines(i => `k${i} = {\n`)}"`, 'a ')],
+  ]
+  const base = Object.fromEntries(Object.entries(harmless).map(([kind, lock]) => [kind, secondsOf(() => read(kind, { lock, manifests: {} }))])), slow = []
+  for (const [kind, what, lock] of hostile) {
+    let got
+    const seconds = secondsOf(() => { got = read(kind, { lock, manifests: {} }) })
+    assert.equal(got.ok, false, `${kind}, ${what}`)
+    if (seconds > 12 * base[kind]) slow.push(`${kind}, ${what}: ${(seconds / base[kind]).toFixed(1)} times`)
+  }
+  assert.deepEqual(slow, [])
+})
+
+test('uv: a long source is not made into text again for each package that names it', () => {
+  const lock = (length, times) => {
+    const source = c => `{ registry = "https://${c.repeat(length)}" }`, two = ['a', 'b'].map(c => `[[package]]\nname = "x"\nversion = "1"\nsource = ${source(c)}\n`).join('')
+    return `version = 1\n${two}[[package]]\nname = "y"\nversion = "1"\nsource = { virtual = "." }\ndependencies = [${'{ name = "x", source = { registry = "z" } },\n'.repeat(times)}]\n`
+  }
+  const short = secondsOf(() => read('uv', { lock: lock(10, 20000), manifests: {} })), long = secondsOf(() => read('uv', { lock: lock(5e5, 20000), manifests: {} }))
+  assert.ok(long < 12 * short, `${(long / short).toFixed(1)} times`)
+})
+
+test('the time of the scan holds inside one file', () => {
+  const long = { npm: npmLock(Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`a${i}`, '1.0.0']))), pnpm: `lockfileVersion: '9.0'\npackages:\n${Array.from({ length: 9000 }, (_, i) => `  a@${i}.0.0: {}\n`).join('')}`, uv: `version = 1\n${'[[package]]\nname = "a"\nversion = "1"\nsource = { registry = "https://pypi.org/simple" }\n'.repeat(5000)}` }
+  for (const [kind, lock] of Object.entries(long)) assert.throws(() => read(kind, { lock, manifests: {}, left: () => 0 }), { code: 'TIMEOUT' }, kind)
+  assert.throws(() => read('pnpm', { lock: `lockfileVersion: '9.0'\nz: [${'a,'.repeat(9000)}]\n`, manifests: {}, left: () => 0 }), { code: 'TIMEOUT' }, 'one line')
+  assert.throws(() => read('uv', { lock: `version = 1\nz = [${'1,'.repeat(9000)}]\n`, manifests: {}, left: () => 0 }), { code: 'TIMEOUT' }, 'one line')
 })

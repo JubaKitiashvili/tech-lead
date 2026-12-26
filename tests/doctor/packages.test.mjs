@@ -93,11 +93,12 @@ test('after the yes: another registry in any setting of the owner or the project
     else if (want.length < 3) assert.ok([...open, ...quiet].some(n => ['npm-settings', 'other-place'].includes(n.reason)), `${what}: it is said`)
   }
   // In the project: every folder from the lockfile upwards counts, and a place that it names is not opened.
-  const inside = 'libs/shop/', deep = files => makeRepo(t, { files: { [`${inside}package-lock.json`]: npmLock(packages), [`${inside}package.json`]: projectOf({ untold: '1.0.0', '@demo/untold': '1.0.0', told: '1.0.0' }), ...files } })
+  const inside = 'libs/shop/', deep = files => makeRepo(t, { files: { [`${inside}package-lock.json`]: npmLock(packages, { more: { 'apps/web': {} } }), [`${inside}package.json`]: projectOf({ untold: '1.0.0', '@demo/untold': '1.0.0', told: '1.0.0' }), [`${inside}apps/web/package.json`]: '{}', ...files } })
   for (const [what, files, want = ['told']] of [
     ['nothing is set', {}, both],
     ['.npmrc further up', { 'libs/.npmrc': other }], ['pnpm-workspace.yaml further up', { 'pnpm-workspace.yaml': 'registry: https://npm.example.com/\n' }],
     ['a scope in pnpm-workspace.yaml further up', { 'pnpm-workspace.yaml': 'registries:\n  "@demo": https://npm.example.com/\n' }, ['told', 'untold']],
+    ['.npmrc of a workspace project', { 'libs/shop/apps/web/.npmrc': other }], ['a scope there', { 'libs/shop/apps/web/.npmrc': '@demo:registry=https://npm.example.com/\n' }, ['told', 'untold']], ['npmjs there', { 'libs/shop/apps/web/.npmrc': 'registry=https://registry.npmjs.org/\n' }, both], ['npmjs there, another one at the top', { 'libs/shop/apps/web/.npmrc': 'registry=https://registry.npmjs.org/\n', '.npmrc': other }],
     ['.npmrc names a place', { '.npmrc': 'globalconfig=/tmp/none/npmrc\n' }], ['.npmrc names one in the project', { '.npmrc': 'userconfig=./more\n', more: '' }], ['pnpm-workspace.yaml names a place', { 'pnpm-workspace.yaml': 'npmrcAuthFile: ./more\n', more: '' }],
   ]) {
     const { env } = fakeHome(t), r = deep(files)
@@ -350,6 +351,65 @@ test('one lockfile fails, the other succeeds: only the second closes its old fin
   // A lockfile that is gone takes its findings along.
   fs.rmSync(`${r.dir}/web/package-lock.json`)
   assert.deepEqual(directs(await look(t, r, { env, answers: { npm: {} } })), [])
+})
+
+test('leaving a package out closes no open finding', async t => {
+  const other = 'registry=https://npm.example.com/\n', mirror = 'https://npm.example.com/a/-/a-1.0.0.tgz'
+  const start = async (packages, answers = { npm: { a: BAD, '@demo/a': BAD, b: BAD } }) => {
+    const { env } = fakeHome(t), r = project(t, packages)
+    await allow(r, env)
+    const { findings } = await look(t, r, { env, answers })
+    return { r, env, answers, before: findings.length, again: more => look(t, r, { env, answers, ...more }) }
+  }
+  const untold = { version: '1.0.0' }
+  for (const [what, packages, change] of [
+    ['the general registry', { a: untold }, r => r.write('.npmrc', other)], ['a scope', { '@demo/a': '1.0.0' }, r => r.write('.npmrc', `@demo:${other}`)], ['a mirror', { a: '1.0.0' }, r => r.write('package-lock.json', npmLock({ a: { version: '1.0.0', resolved: mirror } }))],
+    ['a mirror and another version, which nobody has checked', { a: '1.0.0' }, r => { r.write('package-lock.json', npmLock({ a: { version: '1.0.1', resolved: mirror.replaceAll('1.0.0', '1.0.1') } })); r.write('package.json', projectOf({ a: '1.0.1' })) }],
+  ]) {
+    const { r, before, again } = await start(packages)
+    change(r)
+    for (const { findings, open } of [await again(), await again()]) {
+      assert.deepEqual([before, findings.length, reasons(open)], [1, 1, ['left-out']], what)
+      assert.match(open[0].text, /open finding.*'package-lock.json'.*not checked/)
+    }
+  }
+  // What it does close: a package that is gone, a git dependency in its place, and one that nothing was found in.
+  for (const [what, packages] of [['gone', { b: '1.0.0' }], ['git', { a: { version: '1.0.0', resolved: 'git+ssh://git@github.com/example-org/a.git#abc' } }]]) {
+    const { r, again } = await start({ a: '1.0.0' })
+    r.write('package-lock.json', npmLock(packages))
+    r.write('package.json', projectOf(Object.fromEntries(Object.keys(packages).map(name => [name, '1.0.0']))))
+    const { findings, open } = await again()
+    assert.ok(!findings.some(f => f.seen.direct === 'a') && !reasons(open).includes('left-out'), what)
+  }
+  const { r, again } = await start({ a: '1.0.0', c: untold })
+  r.write('.npmrc', other)
+  assert.equal((await again({ answers: { npm: {} } })).findings.length, 0, 'c had no finding, so a is closed')
+  // More packages in one finding than are shown with it.
+  const root = { dependencies: { top: '1.0.0' } }, deep = Array.from({ length: 12 }, (_, i) => `deep-${i}`), of = (name, x) => npmLock({ top: entry('top', '1.0.0', { dependencies: Object.fromEntries(deep.map(one => [one, '1'])) }), ...Object.fromEntries(deep.map(one => [one, one === name ? x : '1.0.0'])) }, { root })
+  const { env } = fakeHome(t), wide = makeRepo(t, { files: { 'package-lock.json': of(), 'package.json': JSON.stringify(root) } }), answers = { npm: Object.fromEntries(deep.map(one => [one, BAD])) }
+  assert.equal((await look(t, wide, { env, answers })).findings.length, 1)
+  wide.write('package-lock.json', of('deep-9', { version: '1.0.0', resolved: 'https://npm.example.com/deep-9/-/deep-9-1.0.0.tgz' }))
+  assert.deepEqual(reasons((await look(t, wide, { env, answers: { npm: {} } })).open), ['left-out'])
+})
+
+test('one odd file does not stop the others', async t => {
+  const lock = { 'web/pnpm-lock.yaml': LOCK.pnpm, 'web/package.json': MANIFESTS.pnpm['package.json'] }, api = { 'api/uv.lock': LOCK.uv, 'api/member/pyproject.toml': MANIFESTS.uv['member/pyproject.toml'] }
+  for (const [what, files] of [
+    ['overrides', { ...lock, 'web/pnpm-workspace.yaml': 'overrides:\n  foo:\n    bar: 1.0.0\n' }], ['the version', { 'web/pnpm-lock.yaml': 'lockfileVersion:\n  a: 1\n' }], ['a requirement', { ...api, 'api/pyproject.toml': '[project]\nname = "x"\ndependencies = [{ a = "b" }]\n' }],
+    ['a dependency', { 'web/package-lock.json': npmLock({ b: '1.0.0' }), 'web/package.json': '{"dependencies":{"b":{"toString":1,"valueOf":1}}}' }], ['lists without an end', { 'web/package-lock.json': npmLock({ b: '1.0.0' }), 'web/package.json': `{"dependencies":{"b":${'['.repeat(2e5)}${']'.repeat(2e5)}}}` }],
+  ]) {
+    const { findings, open } = await look(t, project(t, { a: '1.0.0' }, { files }), { answers: { npm: { a: BAD } } })
+    assert.deepEqual([findings.map(f => f.seen.direct), open.some(n => n.reason === 'error')], [['a'], false], what)
+    assert.ok(open.some(n => ['older', 'format', 'not-compared', YES].includes(n.reason)), `${what}: it is said`)
+  }
+})
+
+test('a file that takes too long is said, and the time holds inside it', async t => {
+  const { ctx } = await scanIn(project(t, Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`a${i}`, '1.0.0']))).dir, fakeHome(t).env)
+  globalThis.fetch = service({ npm: {} })
+  // The time is over as soon as the reader asks.
+  const { done, notChecked } = await PACKAGES[0].run({ ...ctx, left: () => (new Error().stack.includes('readLock') ? 0 : ctx.left()) })
+  assert.deepEqual([done, reasons(notChecked)], [[], ['timeout']])
 })
 
 // ---------------------------------------------------------------- which files there are

@@ -8,7 +8,7 @@
 // manifests.json: what each was made from, {kind: {path: text}}
 //
 // LOCK, MANIFESTS: these texts, by kind. FILE: the file name of a lockfile, by kind. ADVISORIES: npm's answer
-// read(kind, {lock?, manifests?, registries?}?) -> readLock, with these manifests beside it
+// read(kind, {lock?, manifests?, registries?, left?}?) -> readLock, with these manifests beside it
 // leads(lock, name, version?) -> [text], sorted: what brings a package, 'importer direct', with ' dev' when it is
 //   for development and ' *' when it is the package itself
 // npmLock({name: version | entry}, {root?, more?}?) -> text of a package-lock.json whose root needs all of them, at npmjs.
@@ -29,8 +29,8 @@ export const FILE = { npm: 'package-lock.json', pnpm: 'pnpm-lock.yaml', uv: 'uv.
 export const MANIFESTS = JSON.parse(textOf('manifests.json'))
 export const ADVISORIES = JSON.parse(textOf('npm-answer.json'))
 
-export const read = (kind, { lock = LOCK[kind], manifests = MANIFESTS[kind], registries } = {}) =>
-  readLock(kind, lock, { registries, manifests: file => (Object.hasOwn(manifests, file) ? { ok: true, text: manifests[file] } : { ok: false, why: 'missing' }) })
+export const read = (kind, { lock = LOCK[kind], manifests = MANIFESTS[kind], registries, left } = {}) =>
+  readLock(kind, lock, { registries: registries && (() => registries), left, manifests: file => (Object.hasOwn(manifests, file) ? { ok: true, text: manifests[file] } : { ok: false, why: 'missing' }) })
 
 export const leads = (lock, name, version) => lock.packages.filter(p => p.name === name && (version === undefined || p.version === version))
   .flatMap(p => p.direct.map(d => `${d.importer} ${d.name}${d.dev ? ' dev' : ''}${d.isItself ? ' *' : ''}`)).sort()

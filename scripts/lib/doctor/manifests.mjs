@@ -11,6 +11,7 @@
 //             between production and development. Both sides are first brought into one form
 //   unread    manifests that could not be compared
 //   production  'importer name' (with a zero byte between) for each name that a manifest wants in production now
+// textOf(value) -> a text for any value that was read. String() would throw for a table: it has no prototype, or a toString of its own
 // fromYaml(text) -> the table that it holds, {} when it is empty, null when it is no table or not understood
 import { readToml, readYaml } from './yaml-toml.mjs'
 
@@ -20,7 +21,8 @@ export const entriesOf = table => (isTable(table) ? Object.entries(table) : [])
 const listOf = x => (Array.isArray(x) ? x : [])
 const stringOf = x => (typeof x === 'string' ? x : '')
 
-const tidy = spec => String(spec).trim().replace(/\s+/g, ' ') || '*'
+export const textOf = x => (x !== null && typeof x === 'object' ? JSON.stringify(x) : String(x))
+const tidy = spec => textOf(spec).trim().replace(/\s+/g, ' ') || '*'
 const PRODUCTION = 'production ', DEVELOPMENT = 'development ', PEER = 'peer '
 const nameIn = key => key.slice(key.indexOf(' ') + 1)
 
@@ -112,7 +114,7 @@ function comparePnpm(lock, { read, add, wants }) {
   // $name is the version that the root has; catalog: that of the catalog.
   const rootSpecs = specsOf(root)
   const meant = ([selector, value]) => {
-    const text = String(value)
+    const text = textOf(value)
     if (text.startsWith('$')) return [selector, rootSpecs.get(PRODUCTION + text.slice(1)) ?? rootSpecs.get(DEVELOPMENT + text.slice(1)) ?? text]
     return [selector, text.startsWith('catalog:') ? inCatalog(text.slice(8) || 'default', selected(selector)) ?? text : text]
   }
@@ -181,13 +183,13 @@ function compareUv({ importers, groups }, { read, add, wants }) {
     if (listOf(own(project, 'dynamic')).includes('dependencies')) return
     const putLocked = (use, entry) => {
       const isElsewhere = ['git', 'url', 'path', 'directory', 'editable', 'virtual'].some(key => own(entry, key) !== undefined)
-      locked.put(use, pythonName(stringOf(own(entry, 'name'))), `${extrasOf(listOf(own(entry, 'extras')).map(String))}|${isElsewhere ? FROM_ELSEWHERE : partsOf(stringOf(own(entry, 'specifier')))}`)
+      locked.put(use, pythonName(stringOf(own(entry, 'name'))), `${extrasOf(listOf(own(entry, 'extras')).map(textOf))}|${isElsewhere ? FROM_ELSEWHERE : partsOf(stringOf(own(entry, 'specifier')))}`)
     }
     listOf(own(table, 'requires-dist')).forEach(entry => putLocked(PRODUCTION, entry))
     for (const [, list] of entriesOf(own(table, 'requires-dev'))) listOf(list).forEach(entry => putLocked(DEVELOPMENT, entry))
 
     const want = (use, text) => {
-      const parts = requirement(String(text))
+      const parts = requirement(textOf(text))
       if (!parts) return
       if (use === PRODUCTION) wants(importer, parts.name)
       const source = sources.get(parts.name), isIndex = source === undefined || (Array.isArray(source) ? source : [source]).every(one => own(one, 'index') !== undefined)
