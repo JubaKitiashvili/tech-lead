@@ -77,3 +77,13 @@ test('half a million lines are told apart', () => {
   assert.ok(piecesOf(table, 'a', text).length > 1)
   assert.deepEqual(piecesOf(table, 'a', text), [])
 })
+
+test('a hostile text of 512 KB costs no more than its length', () => {
+  const n = 512 * 1024, run = '\\'.repeat(n)
+  for (const [name, text] of Object.entries({ run, 'a run and a letter': `${run}x`, 'lines that end in one': 'x\\\n'.repeat(n / 3), 'short lines': `${'\\'.repeat(7000)}\n`.repeat(n / 7001), 'empty lines': '\n'.repeat(n) })) {
+    const from = process.cpuUsage().user
+    piecesOf(lineTable(), 'a', text)
+    // It takes some 10 ms, and 8 s when each backslash is a new beginning. CPU time, because others use this computer too.
+    assert.ok(process.cpuUsage().user - from < 2e6, name)
+  }
+})

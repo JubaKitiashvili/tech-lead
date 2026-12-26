@@ -19,7 +19,7 @@ const SHARED = 4000 // characters that two windows of a long line share
 const APART = '\x1e\n\n'
 // Rules for `curl` go over five line ends, those for Kubernetes over 200 characters.
 const FAR_APART = `${'\x1e'.repeat(210)}${'\n'.repeat(12)}`, REACHES_FAR = /curl|data:/i
-const ESCAPED = /\\+(["'`nrt])/g
+const ESCAPED = /(?<!\\)\\+(["'`nrt])/g // begins only where a run begins, else a long run is read again from each of its signs
 
 export function lineTable() {
   const seeds = new Uint32Array(randomBytes(8).buffer.slice(0, 8))
