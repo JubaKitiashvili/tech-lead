@@ -261,6 +261,20 @@ test('a file that cannot be opened now: told, and what was found in it stays ope
   assert.deepEqual([findings.map(f => f.path), notChecked.map(n => [n.kind, n.text])], [['new'], [['needs-you', "not looked for secrets in 'new': it cannot be opened"]]])
 })
 
+test('a file with a finding that is now over the limit, in UTF-16 or binary: the finding stays open, and only then the check is not done', NEEDS, async t => {
+  const wide = Buffer.from(`\ufeff${holds(token())}`, 'utf16le')
+  for (const [name, content] of [['over 512 KB', holds(token()) + 'x\n'.repeat(300 * 1024)], ['UTF-16', wide], ['a zero byte', `\0${holds(token())}`]]) {
+    const r = makeRepo(t, { files: { a: 'a\n' } }), { env } = fakeHome(t)
+    r.write('new', holds(token())); r.write('other', content)
+    assert.deepEqual(short(await open(t, r, { env })), ['new now 1 1'], 'a file without a finding is no gap')
+    r.write('new', content)
+    const { findings, notChecked } = await look(t, r, { env })
+    assert.deepEqual([findings.map(f => [f.path, f.stale]), notChecked.map(n => [n.kind, n.text])], [[['new', true]], [['needs-you', "'new' held a secret and is now over 512 KB or no plain text, so nobody looked whether it still does"]]], name)
+    fs.rmSync(path.join(r.dir, 'new'))
+    assert.deepEqual(short(await open(t, r, { env })), [], 'and when the file is gone, so is the finding')
+  }
+})
+
 test('a key that was pushed in an earlier version and is in a later one that was not', NEEDS, async t => {
   const r = makeRepo(t, { files: { a: holds(token()) } })
   pushed(r, URL)

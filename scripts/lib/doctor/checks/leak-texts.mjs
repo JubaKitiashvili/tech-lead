@@ -10,7 +10,8 @@
 //   reflog leads to, the newest first. git gives one path for a version, also when several files share it.
 //   versionsOf(Set of paths) -> [{oid, path}] of the listed ones; isListed() -> whether these are all
 //   state, filled while texts is read: {big, utf16, missing: how many were not read because they are too big, are
-//   in UTF-16, or this clone does not hold them, gaps: [path] that cannot be opened, listed, searched, isWhole:
+//   in UTF-16, or this clone does not hold them, gaps: [path] that cannot be opened, unread: [path]
+//   of current files that are too big or no plain text, listed, searched, isWhole:
 //   false when it did not come to its end, and then why: 'timeout' or 'git', which cannot read something}
 // blobs(ctx, wanted, deadline) -> async iterable of {oid, ..., bytes, why?}: for each {oid, ...} of wanted, in this order
 // textOf(bytes) -> {text} | {utf16: true} | {}
@@ -68,7 +69,7 @@ export async function* blobs({ repo, env }, wanted, deadline) {
 // ---------------------------------------------------------------- this checkout
 
 export function currentTexts(ctx, deadline) {
-  const state = { big: 0, utf16: 0, gaps: [], missing: 0 }
+  const state = { big: 0, utf16: 0, gaps: [], unread: [], missing: 0 }
   return { state, texts: readCurrent(ctx, deadline, state) }
 }
 
@@ -79,6 +80,7 @@ async function* readCurrent(ctx, deadline, state) {
     const { ok, text, why, utf16 } = readInside(top, file, { max: MAX_TEXT })
     if (utf16) state.utf16++
     if (why === 'too-big') state.big++
+    if (['binary', 'too-big'].includes(why)) state.unread.push(file)
     if (why === 'special') {
       const at = statInside(top, file)
       if (at?.kind === 'file' || at?.mtimeMs === null) state.gaps.push(file)
@@ -108,10 +110,10 @@ async function ignoredOfClaude({ repo }) {
 async function* stagedTexts(ctx, staged, deadline, state) {
   if (!staged.length) return
   const sizes = (await ctx.repo.git(['cat-file', '--batch-check=%(objectsize)'], { input: staged.map(({ oid }) => `${oid}\n`).join('') })).split('\n').map(Number)
-  const wanted = staged.filter(({ size }, i) => {
+  const wanted = staged.filter(({ path, size }, i) => {
     if (Number.isNaN(sizes[i])) state.missing++
     // Of a file that was not read, the same size is taken for the same content.
-    else if (sizes[i] > MAX_TEXT && size === undefined) state.big++
+    else if (sizes[i] > MAX_TEXT && size === undefined) { state.big++; state.unread.push(path) }
     return sizes[i] <= MAX_TEXT && size !== sizes[i]
   })
   for await (const { path, oid, bytes } of blobs(ctx, wanted, deadline)) {
@@ -135,7 +137,7 @@ export function savedTexts(ctx, deadline) {
     }, async part => { if (!between.write(part)) await new Promise(resolve => { between.once('drain', resolve).once('close', resolve) }) })
     const onChecked = byLine(line => {
       const [, oid, size, path] = line.match(/^([0-9a-f]+) blob (\d+) ?(.*)$/s) ?? []
-      if (line.endsWith(' missing')) state.missing++
+      if (/^[0-9a-f]+ missing$/.test(line)) state.missing++
       if (!oid) return ''
       if (Number(size) > MAX_TEXT) { state.big++; return '' }
       state.listed++

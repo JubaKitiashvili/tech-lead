@@ -8,6 +8,7 @@
 // The steps: all texts go through gitleaks and through what we look for ourselves; each hit is judged; then all
 // versions of the files with a hit are read once more, to learn how many hold the value and where they were pushed.
 import os from 'node:os'
+import { sha256Hex } from '../../canonical.mjs'
 import { childEnv } from '../exec.mjs'
 import { finding } from '../finding.mjs'
 import { isRecent, OLDEST, searchTexts } from '../gitleaks.mjs'
@@ -169,18 +170,22 @@ async function placeAll(ctx, files, history) {
 
 // ---------------------------------------------------------------- the result
 
+// As finding() writes it.
+const pathIdOf = path => sha256Hex(path).slice(0, 16)
+
 async function resultOf(ctx, files, history) {
   const { tracked, untracked } = await ctx.files(), packages = packagesIn([...tracked.map(entry => entry.path), ...untracked])
   const here = hereTarget(ctx, 'files'), firebase = takeFirebase([files, history])
+  const closed = new Set(files.state.unread.map(pathIdOf)), lost = ctx.saved('leaks').filter(f => f.target.wt !== null && closed.has(f.pathId))
   const results = [[here, files], [HISTORY, history]].map(([target, search]) => ({
-    target, isDone: search.healthy && search.isWhole && !search.state.missing && !search.state.gaps?.length,
+    target, isDone: search.healthy && search.isWhole && !search.state.missing && !search.state.gaps?.length && !(search === files && lost.length),
     findings: [...search.found].flatMap(([path, values]) => findingsOf(target, path, isTestPath(path, appOf(packages, path)), [...values.values()])),
   }))
   const given = isDone => results.filter(result => result.isDone === isDone).map(({ target, findings }) => ({ target, findings }))
   return {
     done: given(true), partial: given(false).filter(({ findings }) => findings.length), targets: [here, HISTORY],
     collapsed: [...firebase, ...unclearLines(history), ...hiddenLines(ctx, [files, history]), ...unreadLines(files.state, history.state)],
-    notChecked: gapsOf(ctx, files, history),
+    notChecked: gapsOf(ctx, files, history, files.state.unread.filter(path => lost.some(f => f.pathId === pathIdOf(path)))),
   }
 }
 
@@ -236,10 +241,11 @@ function unreadLines(files, history) {
   return [{ text: `${words} ${big + utf16 === 1 ? 'was' : 'were'} not searched for secrets`, count: big + utf16 }]
 }
 
-function gapsOf(ctx, files, history) {
+function gapsOf(ctx, files, history, unread) {
   const needsYou = (reason, text) => ({ reason, kind: 'needs-you', text }), { gaps, missing } = files.state, { listed, searched, why } = history.state, entries = []
   if (!files.healthy || !history.healthy) entries.push(needsYou('gitleaks-failed', 'gitleaks did not prove that it read everything, so there may be more secrets than those shown'))
   if (gaps.length) entries.push(needsYou('not-read', `not looked for secrets in ${some(gaps.map(path => fileNamed(path)))}: it cannot be opened`))
+  if (unread.length) entries.push(needsYou('not-read', `${some([...new Set(unread)].map(path => fileNamed(path)))} held a secret and ${new Set(unread).size === 1 ? 'is' : 'are'} now over 512 KB or no plain text, so nobody looked whether it still does`))
   if (missing) entries.push(needsYou('not-held', `this clone does not hold the staged version of ${count(missing, 'file')}, so it was not searched for secrets`))
   if (history.state.missing) entries.push(needsYou('not-held', `this clone does not hold ${count(history.state.missing, 'old version')}, so ${history.state.missing === 1 ? 'it was' : 'they were'} not searched for secrets; nothing was fetched`))
   if (why === 'git') entries.push(needsYou('not-read', 'git could not read all old versions, so not all were searched for secrets'))

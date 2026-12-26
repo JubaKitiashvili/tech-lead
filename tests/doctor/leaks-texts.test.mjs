@@ -23,7 +23,7 @@ test('current files: as they are here, staged when that differs, untracked, and 
   for (const file of ['new', '.env', 'app/.env.local', 'log', '.claude/settings.local.json', '.claude/x/deep', '.claude/.env', '.claude/worktrees/w/f']) r.write(file, 'text')
   const found = await read(t, r, currentTexts)
   assert.deepEqual(shown(found), ['.claude/settings.local.json: text', '.claude/x/deep: text', '.gitignore: .env\n.claude/\nlog', 'app/.env.local: text', 'changed: three', 'changed: two', 'gone: gone', 'new: text', 'same: same', 'ქ.txt: name'])
-  assert.deepEqual(found.state, { big: 0, utf16: 0, gaps: [], missing: 0 })
+  assert.deepEqual(found.state, { big: 0, utf16: 0, gaps: [], unread: [], missing: 0 })
   // Where a text is exactly what git keeps, it has the id of that version.
   assert.deepEqual(['same', 'new'].map(file => typeof found.texts.find(text => text.path === file).oid), ['string', 'undefined'])
 })
@@ -38,7 +38,7 @@ test('current files: links, a link that is a file now, folders, big, binary and 
   fs.chmodSync(at('locked'), 0)
   const found = await read(t, r, currentTexts)
   assert.deepEqual(shown(found), ['folder/inside: inside', 'folder: was a file', 'locked: x', 'now-big: small', 'now-image: text', 'was-link: /etc/hosts', 'was-link: a file'])
-  assert.deepEqual(found.state, { big: 2, utf16: 2, gaps: ['locked'], missing: 0 })
+  assert.deepEqual(found.state, { big: 2, utf16: 2, gaps: ['locked'], unread: ['big', 'image', 'now-big', 'now-image', 'wide', 'wide-too'], missing: 0 })
 })
 
 test('saved versions: deleted files, a merge made by hand, both parts of a stash, what was amended, and behind attributes', async t => {
@@ -60,10 +60,10 @@ test('saved versions: deleted files, a merge made by hand, both parts of a stash
 })
 
 test('saved versions: big and UTF-16 texts and those that this clone does not hold are counted', async t => {
-  const r = makeRepo(t, { files: { big: 'x'.repeat(600 * 1024), image: '\0', wide, lost: 'lost', kept: 'kept' } }), oid = r.git('rev-parse', 'HEAD:lost')
+  const r = makeRepo(t, { files: { big: 'x'.repeat(600 * 1024), image: '\0', wide, lost: 'lost', kept: 'kept', 'this is missing': 'named' } }), oid = r.git('rev-parse', 'HEAD:lost')
   fs.rmSync(path.join(r.dir, '.git/objects', oid.slice(0, 2), oid.slice(2)))
   const found = await read(t, r, savedTexts)
-  assert.deepEqual([shown(found), found.state], [['kept: kept'], { big: 1, utf16: 1, missing: 1, listed: 3, searched: 3, isWhole: true }])
+  assert.deepEqual([shown(found), found.state], [['kept: kept', 'this is missing: named'], { big: 1, utf16: 1, missing: 1, listed: 4, searched: 4, isWhole: true }])
 })
 
 test('saved versions: none in an empty repository, and after the deadline an end without an error', async t => {
