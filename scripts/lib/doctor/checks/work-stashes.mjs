@@ -48,9 +48,9 @@ async function entriesOf({ git }) {
 async function onlyHere({ git }, entries, remotes) {
   const versions = new Map(entries.flatMap(({ oid, parents: [, staged, untracked] }) => [oid, staged, untracked]).filter(Boolean).map(oid => [oid, []]))
   let commit
-  // --first-parent with -m: the changes of a merge against its first parent. The untracked files are a
+  // --first-parent with --diff-merges: the changes of a merge against its first parent. The untracked files are a
   // commit without a parent, so all of them are shown.
-  await git(['log', '--raw', '-z', '-m', '--first-parent', '--root', '--no-walk', '--no-renames', '--no-abbrev', '--ignore-submodules=none', '--format=%H', '--stdin'], {
+  await git(['log', '--raw', '-z', '--diff-merges=separate', '--first-parent', '--root', '--no-walk', '--no-renames', '--no-abbrev', '--ignore-submodules=none', '--format=%H', '--stdin'], {
     input: `${[...versions.keys()].join('\n')}\n`,
     onStdout: rawLog((file, oid) => { if (!GONE(oid)) versions.get(commit).push({ file, oid }) }, line => { commit = line }),
   })

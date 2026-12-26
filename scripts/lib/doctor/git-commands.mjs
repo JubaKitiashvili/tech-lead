@@ -33,12 +33,12 @@ const COMMANDS = {
   // The format in front replaces the project's format.pretty; the caller's own comes later and wins.
   log: {
     options: only(
-      RANGE, '--raw', '--name-only', '--name-status', '-z', '-c', '-m', '--root', '--no-renames', '--no-abbrev',
+      RANGE, '--raw', '--name-only', '--name-status', '-z', '-c', '--diff-merges=separate', '--root', '--no-renames', '--no-abbrev',
       '--diff-filter=\\w+', '--ignore-submodules=\\w+', '--walk-reflogs', `--(?:format|pretty)=${FORMAT}`,
     ),
     first: ['--no-ext-diff', '--no-textconv', '--format=medium'],
-    // Alone, -c and -m ask for a patch.
-    check: ({ options }) => !options.some(o => o === '-c' || o === '-m') || options.some(o => /^--(?:raw|name-only|name-status)$/.test(o)),
+    // Alone, these two ask for a patch. Not -m: log.diffMerges says what it does, and remerge runs merge drivers.
+    check: ({ options }) => !options.some(o => o === '-c' || o.startsWith('--diff-merges')) || options.some(o => /^--(?:raw|name-only|name-status)$/.test(o)),
   },
   'rev-list': { options: only(
     RANGE, '--objects', '--missing=print', '--parents', '--children', '--timestamp', '--count', '--walk-reflogs',
