@@ -45,6 +45,7 @@
 //                included) whose upstream outside this Mac is gone or has no tracking ref
 //   resolveSshHost    for parseRemote: the answers of ssh that this scan uses everywhere
 //   allowed(what)     the owner's yes: 'npm-names'
+//   saved(check)      Finding[]: what earlier scans saved for this check and is still open, without the dismissed ones
 //   facts        shared by all checks. What one learns for the others or for the report:
 //                visibility {'owner/repo': 'public'|'private'}, deepScan, quickReady. Written as soon as
 //                it is known, it also counts when the check runs out of time later
@@ -165,6 +166,7 @@ export function contextFor(scan, { from = Date.now(), timeoutMs, needsNetwork })
     repo: Object.freeze(own), env, home, configDir: env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), now, left, facts, resolveSshHost,
     hash: value => secretHash(store.key, value),
     allowed: what => store.allowed(what),
+    saved: check => store.list({ checks: [check] }),
     tool: timed((cmd, args, opts = {}) => {
       if (cmd === 'git') throw new TypeError('ctx.tool: git runs only through ctx.repo')
       return tool(cmd, args, {
