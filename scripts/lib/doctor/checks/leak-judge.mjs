@@ -9,11 +9,15 @@
 //   needle: how the value stands in the text
 // NEEDS_TEXT    rules whose hits can only be judged with what stands around them
 // fitsPath(rule, path) -> boolean: gitleaks has the rule for files of another name
-// ownHits(text) -> [{rule, value, line, allowComment}]: private keys
+// ownHits(text) -> [Own]: private keys. Own = {rule, kind, certainty, value, line, allowComment}, judged already
+// oldKeyFile(ctx, {oid, path, text?, size}) -> Own, or null: for a version of a file that is named like one with a key, what only this
+//   name tells: one line of random text, or a key store, of which value is empty and hash that of the version.
+//   `tracked-secrets` says the same of the files that git tracks now, with the same hash. text: none when it is binary
 import { OWN_FORMAT } from '../gitleaks.mjs'
-import { pemBlocks } from '../private-keys.mjs'
+import { isKeyFile, isKeyStore, pemBlocks, puttyKind } from '../private-keys.mjs'
 import { joinedKeys, judgeValue, scanString, secretName, TOKEN_FORMATS } from '../secrets.mjs'
 import { judged } from './config-common.mjs'
+import { isRandom } from './key-names.mjs'
 
 const CURL = 'curl-auth-user'
 export const NEEDS_TEXT = new Set([OWN_FORMAT, CURL])
@@ -51,7 +55,17 @@ export function judgeHit(hit, { lines, now, budget = budgetOf() }) {
   if (rule === CURL) return withNeedle(curlHits(hit, { lines, now, budget }))
   if (rule === 'kubernetes-secret-yaml') return kubernetesHits(value, now)
   if (rule === OWN_FORMAT && lines && !isFree(value, lines[hit.line - 1] ?? '', budget)) return []
-  return withNeedle(live([judgeValue(value, { rule, now })]))
+  if (rule === 'jwt-base64') return withNeedle(live([judgeValue(wrappedJwt(value) ?? value, { rule, now, isToken: true })])).map(hit => ({ ...hit, needle: value }))
+  return withNeedle(live([judgeValue(value, { rule, now, isToken: !BY_PLACE.test(rule) })]))
+}
+
+// These know a place where a password stands, and nothing about what it looks like.
+const BY_PLACE = /^(?:curl-|hashicorp-tf-password$|nuget-)/
+
+// The rule takes what follows on the next lines too. A token that goes on there does not have its three parts on the first.
+function wrappedJwt(value) {
+  const tokenIn = text => Buffer.from(text, 'base64').toString('latin1').match(/^eyJ[\w-]+\.eyJ[\w-]+\.[\w-]{20,}/)?.[0]
+  return tokenIn(value.split(/[\r\n]/, 1)[0]) ?? tokenIn(value)
 }
 
 // ---------------------------------------------------------------- generic-api-key
@@ -124,11 +138,12 @@ export function ownHits(text) {
   let line = 1, next = text.indexOf('\n')
   return found.sort((a, b) => a.at - b.at).map(({ rule, value, at }) => {
     for (; next !== -1 && next < at; next = text.indexOf('\n', next + 1)) line++
-    return { rule, value, line, allowComment: lines[line - 1].includes('gitleaks:allow') }
+    return { rule, kind: rule, certainty: 'certain', value, line, allowComment: lines[line - 1].includes('gitleaks:allow') }
   })
 }
 
 function* privateKeys(text) {
+  if (puttyKind(text) === 'real') yield { rule: 'private-key', value: text, at: 0 }
   if (!text.includes('PRIVATE KEY')) return
   // A key over several strings, one on each line, as in a list of permission rules.
   const starts = [0]
@@ -144,4 +159,13 @@ function stringOf(line) {
   const text = line.trim().replace(/,$/, '')
   if (!text.startsWith('"')) return null
   try { const value = JSON.parse(text); return typeof value === 'string' ? value : null } catch { return null }
+}
+
+const LARGEST_KEY = 64 * 1024 // a larger binary file with the ending .key is a presentation
+const LONGEST_RAW = 200
+export function oldKeyFile(ctx, { oid, path, text, size }) {
+  const own = { line: 1, allowComment: false, certainty: 'look' }
+  if (text === undefined) return isKeyStore(path) || (isKeyFile(path) && size <= LARGEST_KEY) ? { ...own, rule: 'key-file', kind: 'key-file', value: '', hash: ctx.hash(`file ${oid}`) } : null
+  const value = text.trim()
+  return /\.key$/i.test(path) && value.length <= LONGEST_RAW && isRandom(value) && !live(scanString(text, { now: ctx.now })).some(hit => hit.certainty === 'certain') ? { ...own, rule: 'raw-key', kind: 'raw-key', value } : null
 }

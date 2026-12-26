@@ -7,7 +7,8 @@
 //   when these differ, untracked files, and ignored ones below .claude, but no ignored env file: secrets belong
 //   there. texts: an async iterable of {path, text, oid?}; oid when git keeps exactly this text
 // savedTexts(ctx, deadline) -> {texts, state, versionsOf(paths), isListed()}: every version that a branch, a tag, a stash or a
-//   reflog leads to, the newest first. git gives one path for a version, also when several files share it.
+//   reflog leads to, the newest first. One that is no text is there as {oid, path, size} when its name is that of a key.
+//    git gives one path for a version, also when several files share it.
 //   versionsOf(Set of paths) -> [{oid, path}] of the listed ones; isListed() -> whether these are all
 //   state, filled while texts is read: {big, utf16, missing: how many were not read because they are too big, are
 //   in UTF-16, or this clone does not hold them, gaps: [path] that cannot be opened, unread: [path]
@@ -18,6 +19,7 @@
 import { PassThrough } from 'node:stream'
 import { isVersion } from '../context.mjs'
 import { readBlobs } from '../git-read.mjs'
+import { isKeyFile, isKeyStore } from '../private-keys.mjs'
 import { isUtf16, readInside, statInside } from '../read.mjs'
 import { ENV_FILE } from './config-common.mjs'
 import { byNul, textOf as nameOf } from './work-common.mjs'
@@ -174,6 +176,7 @@ export function savedTexts(ctx, deadline) {
         const { text, utf16 } = textOf(bytes)
         if (utf16) state.utf16++
         if (text !== undefined) yield { oid, path, text }
+        else if (!utf16 && (isKeyFile(path) || isKeyStore(path))) yield { oid, path, size: bytes.length }
       }
       await listing
       state.isWhole = true

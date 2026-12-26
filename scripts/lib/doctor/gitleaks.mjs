@@ -11,7 +11,8 @@
 //   generic    also the rule generic-api-key, which takes any long value beside a word such as key or token
 //   hits       [{source, rule, line, value, match, allowComment}], in order of line. A value is there once for each
 //              place and rule that found it. source: what the source gave, without the text, one object for each
-//              text. match: what the rule took, value included; allowComment: gitleaks:allow is on one of its lines. Private keys are not among them: see private-keys.mjs
+//              text. match: what the rule took, value included; value: the whole secret, also where the first group of a rule
+//              is only a part; allowComment: gitleaks:allow is on one of its lines. Private keys are not among them: see private-keys.mjs
 //   healthy    false when a process did not prove that it read everything. What it did say is in hits all the same
 //   finished   false when the source was not read to its end
 // gitleaksConfig({word, generic}) -> TOML: the rules of gitleaks, some changed, some added. word: the proof of life
@@ -43,7 +44,19 @@ const LATE = Symbol('late')
 // sourcegraph-access-token takes any 40 hex digits; private keys are ours.
 const OFF = ['sourcegraph-access-token', 'private-key'], GENERIC = 'generic-api-key'
 // They look only into files of a certain name, and stdin has none. The caller knows the name.
-const NEED_A_PATH = ['freemius-secret-key', 'hashicorp-tf-password', 'kubernetes-secret-yaml', 'nuget-config-password']
+const NEED_A_PATH = ['kubernetes-secret-yaml', 'nuget-config-password']
+// The same for these two, but they also take what generic-api-key takes, and gitleaks throws away a hit of that one when another
+// rule has the value too, unless `generic` is in its id. In a file of another name nobody would have it any more. So they are
+// ours, word for word those of 8.30.1.
+const GENERIC_TOO = 'tl-generic-', OVER_GENERIC = {
+  'freemius-secret-key': { regex: `(?i)["']secret_key["']\\s*=>\\s*["'](sk_[\\S]{29})["']`, words: ['secret_key'] },
+  'hashicorp-tf-password': {
+    regex: `(?i)[\\w.-]{0,50}?(?:administrator_login_password|password)(?:[ \\t\\w.-]{0,20})[\\s'"]{0,3}(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'"\\s=]{0,5}("[a-z0-9=_\\-]{8,20}")(?:[\\x60'"\\s;]|\\\\[nr]|$)`,
+    words: ['administrator_login_password', 'password'], entropy: 2,
+  },
+}
+// The first group of these is only a part, for some the same one in every token.
+const IS_ALL = new Set(['jwt-base64', 'microsoft-teams-webhook'])
 export const OWN_FORMAT = 'tl-provider-token'
 // The words of a format: gitleaks tries a rule only on a text that holds one of them. Each way of the first choice in the
 // prefix has its own; of what is left the longest literal part counts. A format without a prefix has to name its word.
@@ -56,7 +69,7 @@ const wordsOf = prefix => {
 // Its regular expressions repeat a thousand times at most and cannot look ahead.
 const forGo = text => text.replace(/\{(\d+),\d{4,}\}/g, '{$1,}').replace(/\(\?![^)]*\)$/, '')
 
-const rule = (id, regex, words) => `[[rules]]\nid = "${id}"\ndescription = "${id}"\nregex = '''${regex}'''\nkeywords = ${JSON.stringify(words)}\n`
+const rule = (id, regex, words, entropy) => `[[rules]]\nid = "${id}"\ndescription = "${id}"\nregex = '''${regex}'''\nkeywords = ${JSON.stringify(words)}\n${entropy ? `entropy = ${entropy}\n` : ''}`
 // A group is the value of a hit. Without one that is all of the match, and gitleaks throws away a value that holds `false`
 // or ends in `null`. Slashes can be escaped, as in JSON of PHP.
 const ADDRESS = `:\\\\{0,8}/\\\\{0,8}/([^\\s:/@"'\\x60<>]{0,128}:[^\\s"'\\x60<>]{4,200}?@)[^\\s"'\\x60<>]{1,200}`
@@ -73,8 +86,9 @@ const END = `[ \\t]{0,8}(?:["'\\x60\\\\,;)}<#\\r\\n]|$)`, TYPED = `(?:=>|:=|:[ \
 const APP = `(?i:[\\w.-]{0,80}(?:pass|pwd)[\\w.-]{0,40})${SPACE}${TYPED}${SPACE}(?:([a-z]{16})(?:[ \\t]|${END})|([a-z]{4}(?: [a-z]{4}){3})${END})`
 
 export const gitleaksConfig = ({ word, generic = false }) => [
-  `[extend]\nuseDefault = true\ndisabledRules = ${JSON.stringify([...OFF, ...(generic ? [] : [GENERIC])])}\n`,
+  `[extend]\nuseDefault = true\ndisabledRules = ${JSON.stringify([...OFF, ...Object.keys(OVER_GENERIC), ...(generic ? [] : [GENERIC])])}\n`,
   ...NEED_A_PATH.map(id => `[[rules]]\nid = "${id}"\npath = '''.*'''\n`),
+  ...Object.entries(OVER_GENERIC).map(([id, { regex, words, entropy }]) => rule(`${GENERIC_TOO}${id}`, regex, words, entropy)),
   // Every kind, also those that gitleaks knows: its own rules want a quote, a space or the end behind a value. Beginning with
   // the literal makes them cheap.
   ...TOKEN_FORMATS.map(({ kind, prefix, rest }, i) => rule(`${OWN_FORMAT}-${i}`, `${prefix}${forGo(rest)}`, prefix ? wordsOf(prefix) : NO_PREFIX[kind])),
@@ -173,12 +187,14 @@ function answerOf({ map }, result) {
   try { found = JSON.parse(result.stdout) } catch { /* nothing, or not to the end */ }
   if (!Array.isArray(found)) return { hits: [], healthy: false }
   const words = found.filter(f => f.RuleID === 'alive').map(f => f.StartLine).sort((a, b) => a - b)
-  const hits = found.filter(f => f.RuleID !== 'alive').flatMap(({ RuleID, StartLine, EndLine, Match, Secret }) => {
-    const at = map.at(StartLine, EndLine)
+  const hits = found.filter(f => f.RuleID !== 'alive').flatMap(({ RuleID, StartLine, EndLine, Match, Secret, Tags }) => {
+    // Of what it decoded the end is one line too far when the rule also takes the end of a line. Without that line no hit goes
+    // over the end of its text.
+    const at = map.at(StartLine, Tags?.some(tag => tag.startsWith('decoded:')) ? Math.max(StartLine, EndLine - 1) : EndLine)
     if (!at) return []
     // StartLine is where the rule begins: of a command its first line.
-    const before = Match.slice(0, Math.max(0, Match.lastIndexOf(Secret))).split('\n').length - 1
-    return [{ source: at.source, rule: RuleID.startsWith(OWN_FORMAT) ? OWN_FORMAT : RuleID, line: at.line + before, value: Secret, match: Match, allowComment: at.allowComment }]
+    const value = IS_ALL.has(RuleID) ? Match : Secret, before = Match.slice(0, Math.max(0, Match.lastIndexOf(value))).split('\n').length - 1
+    return [{ source: at.source, rule: RuleID.startsWith(OWN_FORMAT) ? OWN_FORMAT : RuleID.startsWith(GENERIC_TOO) ? RuleID.slice(GENERIC_TOO.length) : RuleID, line: at.line + before, value, match: Match, allowComment: at.allowComment }]
   })
   return { hits, healthy: result.code === 9 && words[0] === FIRST_WORD && words[1] === map.height() + 1 }
 }
@@ -187,7 +203,8 @@ function answerOf({ map }, result) {
 // stands around it can make one harmless and the other not, and that is for the caller to say.
 function onceEach(hits) {
   const seen = new Map()
-  return hits.sort((a, b) => a.line - b.line).filter(({ source, rule, line, value, match }) => {
+  // The rule that knows more about a value comes first.
+  return hits.sort((a, b) => a.line - b.line || Number(a.rule === GENERIC) - Number(b.rule === GENERIC)).filter(({ source, rule, line, value, match }) => {
     if (!seen.has(source)) seen.set(source, new Set())
     const own = seen.get(source), key = JSON.stringify([rule, line, value, match])
     return !own.has(key) && own.add(key)
