@@ -72,3 +72,20 @@ test('saved versions: none in an empty repository, and after the deadline an end
   const late = await read(t, makeRepo(t, { files: { a: 'a' } }), savedTexts, { deadline: Date.now() - 1 })
   assert.deepEqual([late.texts, late.state.isWhole, late.state.why], [[], false, 'timeout'])
 })
+
+test('a long list that is read slowly leaves no listener behind', async t => {
+  const { ctx } = await scanIn(makeRepo(t).dir, fakeHome(t).env), warnings = [], onWarning = warning => warnings.push(warning.name)
+  process.on('warning', onWarning)
+  t.after(() => process.off('warning', onWarning))
+  // Each piece is more than the stream between the two takes at once, so each one waits.
+  const piece = Buffer.from(`${'0'.repeat(40)} ${'x'.repeat(200)}\n`.repeat(1000))
+  let read = 0
+  const git = async ([command], { onStdout, input }) => {
+    if (command === 'rev-list') for (let i = 0; i < 30; i++) await onStdout(piece)
+    else for await (const part of input) { read += part.length; await new Promise(setImmediate) }
+  }
+  const { texts } = savedTexts({ ...ctx, repo: { ...ctx.repo, git } }, soon())
+  for await (const text of texts) assert.fail(text.path)
+  await new Promise(setImmediate)
+  assert.deepEqual([read, warnings], [30 * piece.length, []])
+})

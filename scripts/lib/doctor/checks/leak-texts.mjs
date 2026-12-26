@@ -39,6 +39,12 @@ function signal() {
   return { wait: () => new Promise(resolve => { wake = resolve }), ring: () => wake() }
 }
 
+// Until the stream takes more, or is closed. Of the two listeners the other one goes too: a long list waits many times.
+const hasRoom = stream => new Promise(resolve => {
+  const go = () => { stream.off('drain', go).off('close', go); resolve() }
+  stream.on('drain', go).on('close', go)
+})
+
 export async function* blobs({ repo, env }, wanted, deadline) {
   const asked = [], ready = [], filled = signal(), taken = signal()
   let isOver = false, isLeft = false
@@ -134,7 +140,7 @@ export function savedTexts(ctx, deadline) {
     const onList = byLine(line => {
       if (line.startsWith('?')) state.missing++
       else return `${line}\n`
-    }, async part => { if (!between.write(part)) await new Promise(resolve => { between.once('drain', resolve).once('close', resolve) }) })
+    }, async part => { if (!between.write(part)) await hasRoom(between) })
     const onChecked = byLine(line => {
       const [, oid, size, path] = line.match(/^([0-9a-f]+) blob (\d+) ?(.*)$/s) ?? []
       if (/^[0-9a-f]+ missing$/.test(line)) state.missing++
