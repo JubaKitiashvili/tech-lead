@@ -391,6 +391,13 @@ test('an address with a password in a path: one slash or two', () => {
     assert.equal(sharesPiece(shown, PASS, 4), false, start)
     assert.equal(sharesPiece(cleanSentence(`'${start}${PASS}@h.dev/notes.js' holds it`), PASS, 4), false, start)
   }
+  // What ends one user can begin the next address.
+  const other = ['Zebra', '7mPw'].join('')
+  for (const [p, shown] of [[`7:/https:/me:${PASS}@${other}#word@h.dev/x`, /^7:\/https:<secret [^>]*>@h\.dev\/x$/], [`a:/git+ssh:${PASS}@h.dev@2024@`, /^a:\/git\+ssh:<secret [^>]*>@$/],
+    [`a:/git+ssh:/me:${PASS}@h.dev@2024@`, /^a:\/git\+ssh:\/me:<secret [^>]*>@$/], [`a:/b:/c:/me:${PASS}@h.dev@2024@`, /^a:\/b:\/c:\/me:<secret [^>]*>@$/]]) {
+    assert.match(cleanPath(p), shown)
+    for (const secret of [PASS, other]) assert.equal(sharesPiece(cleanPath(p), secret, 4), false)
+  }
   for (const p of ['mirror/https:/me@x.io:8080/x@2x.png', 'notes:/2024/a:b/c@d.md', 'mirror/https:/db.acme.dev:8080/x@2x.png', 'mirror/https:/db.acme.dev/pkg@1.0.0/x', 'C:/Users/me@home/x']) assert.equal(cleanPath(p), p)
 })
 
@@ -498,6 +505,11 @@ test('time grows with the length, also for hostile text', () => {
       if (big < small * 8) return
     }
     assert.fail(`${what} ${JSON.stringify(piece.slice(0, 60))}: ${Math.round(small)} ms, with four times the text ${Math.round(big)} ms`)
+  }
+  // One user name as long as the text, full of brackets that nothing closes behind.
+  for (const [open, close] of [['[', ']'], ['[', ''], ['[]', ''], ['][', ']']]) {
+    const ms = work(cleanPath, `:/${fill(open, 400 * 1024)}${close}:x@h`)
+    assert.ok(ms < 1500, `400 KB of ${open} in the name of a user: ${Math.round(ms)} ms`)
   }
   const rest = { scanString: scan, judgeValue: text => judgeValue(text, { name: 'TOKEN' }), 'judgeValue, name': name => judgeValue('abc', { name }), pemKind, secretName, norm, envLines, valueKind }
   for (const [i, piece] of near.entries()) {

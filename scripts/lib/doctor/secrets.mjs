@@ -406,16 +406,16 @@ const PATTERN = /\(\?:|\[\^|\.[*+{]|\\[SwWdD][*+{]|\[[^\]]*\][*+?{]/, IN_PATTERN
 const CUT_CLASS = /^[^[\]]*\](?:[*+?]|\{\d*,?\d*\})?\)?:/
 function isPattern(user, value, options) {
   if (value.length > 200) return false
-  const own = /\[[^\]]*$/.test(user) ? value.replace(CUT_CLASS, '') : value
+  const own = user.lastIndexOf('[') > user.lastIndexOf(']') ? value.replace(CUT_CLASS, '') : value
   return (own !== value || PATTERN.test(value)) && judgePlain(own.replace(IN_PATTERN, ''), true, options)[0] === 'skip'
 }
 
 // scheme://user:password@host. The rest of the address is only looked at, not consumed, and ends
 // before the next ://, so each part of the text is read once.
 // In a path (isPath) one slash is enough, the scheme can be the end of any name, and the user can be an address (`me@x.io`).
-// There an address has a limit, because the next one may begin in it.
+// There an address has a limit, because the next one may begin in it, also at the colon behind the user, which is not consumed.
 const URL_LOGIN = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}:\/\/([^\s:/@"'`<>]{0,128}):(?=((?:(?!:\/\/)(?:[^\s"'`]|["'`](?=[\w%])))+))/gi
-const PATH_LOGIN = /:\/{1,2}([^\s:/"'`<>]*):(?=((?:[^\s"'`]|["'`](?=[\w%])){1,500}))/g
+const PATH_LOGIN = /:\/{1,2}([^\s:/"'`<>]*)(?=:((?:[^\s"'`]|["'`](?=[\w%])){1,500}))/g
 function* urlPasswords(text, options) {
   for (const m of text.matchAll(options.isPath ? PATH_LOGIN : URL_LOGIN)) {
     const [, user, address] = m
@@ -427,7 +427,7 @@ function* urlPasswords(text, options) {
     let at = (slash === -1 ? address : address.slice(0, slash)).lastIndexOf('@')
     if (at === -1) at = address.search(/@(?:\[[^\]\s]{0,60}\]|[\w.-]+)(?![\w.@-])/)
     if (at < 1) continue
-    const value = address.slice(0, at), start = m.index + m[0].length
+    const value = address.slice(0, at), start = m.index + m[0].length + (options.isPath ? 1 : 0)
     const hosts = address.slice(at + 1).split(/[/?#]/, 1)[0].split(',').filter(Boolean)
     const [certainty, why] = hosts.length && hosts.every(isLocalHost) ? ['skip', 'local'] : isPattern(user, value, options) ? ['skip', 'pattern'] : judgePlain(value, true, options)
     const maskEnd = start + Math.max(at, address.split('/', 1)[0].lastIndexOf('@'))
