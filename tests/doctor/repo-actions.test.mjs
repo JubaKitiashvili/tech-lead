@@ -185,20 +185,17 @@ test('a folder of workflows that is a link out of the repository closes nothing'
   assert.deepEqual([findings.map(f => f.stale), notChecked.map(n => n.kind)], [[true], ['needs-you']])
 })
 
-test('workflows: a lone carriage return ends a comment; U+0085, U+2028 and U+2029 outside a comment or quotes are needs-you', async t => {
-  const lone = flow('pull_request_target', ['run: echo a # b\r        git checkout ${{ github.head_ref }}']), step = '    steps:\n'
+test('workflows: a lone carriage return ends a comment; U+0085, U+2028 or U+2029 anywhere, also in a comment or quotes, is needs-you', async t => {
+  const step = '    steps:\n'
   assert.deepEqual(heads(flow('pull_request_target', ['run: a']).replace(step, `${step}      # next\r      - uses: actions/checkout@v4\r        with:\r          ref: \${{ github.head_ref }}\n`)), ['head branch'])
-  assert.equal(readYaml(lone).gaps.length, 1, 'text behind a comment is no part of the value')
   for (const odd of ['\x85', '\u2028', '\u2029']) {
-    const name = `U+${odd.charCodeAt(0).toString(16)}`
-    for (const text of [flow('push', [`run: a # b${odd}c`]), flow('push', [`run: "a${odd}b"`]), flow('push', [`run: 'a${odd}b'`]), flow('push', [`{ run: "a${odd}b" }`]), `# a${odd}b\n${flow('push', ['run: a'])}`]) assert.deepEqual(readWorkflow(text).gaps, [], `${name}: ${text}`)
-    for (const step of [[`run: a${odd}b`], [`run: ${odd}a`], ['run: |', '  a', `  b # c${odd}d`], ['run: a', `  b${odd}c`], [`run${odd}: a`], [`{ run: a${odd}b }`], [`{ run${odd}: a }`], [`run: "a"${odd}`], ['run: a', `${odd}`], [`${odd}# run: a`]]) {
-      assert.notDeepEqual(readWorkflow(flow('push', step)).gaps, [], `${name}: ${JSON.stringify(step)}`)
-    }
-    assert.notDeepEqual(readWorkflow(flow(`[push${odd}]`, ['run: a'])).gaps, [], name)
+    // GitHub's reader ends a line there: this step runs, and here it is a comment.
+    const hidden = flow('pull_request_target', ['run: a']).replace(step, `${step}      # next${odd}      - run: gh pr checkout 1\n`)
+    const steps = [[`run: a # b${odd}c`], [`run: "a${odd}b"`], [`run: 'a${odd}b'`], [`{ run: "a${odd}b" }`], [`run: a${odd}b`], [`run: ${odd}a`], ['run: |', '  a', `  b # c${odd}d`], ['run: a', `  b${odd}c`], [`run${odd}: a`], [`{ run: a${odd}b }`], [`run: "a"${odd}`], ['run: a', `${odd}`]]
+    for (const text of [hidden, `# a${odd}b\n${flow('push', ['run: a'])}`, `${flow('push', ['run: a'])}#${odd}`, flow(`[push${odd}]`, ['run: a']), ...steps.map(lines => flow('push', lines))]) assert.equal(readWorkflow(text).gaps[0]?.what, 'a sign that ends a line only for some readers', JSON.stringify(text))
   }
-  const { notChecked } = await look(t, repo(t, { 'a.yml': flow('push', ['run: a\u2028b']) }))
-  assert.deepEqual(notChecked.map(n => [n.kind, n.text]), [['needs-you', "GitHub workflows not fully checked: '.github/workflows/a.yml' (line 6): it has a form that the scan does not know, a sign that ends a line only for some readers"]])
+  const { findings, notChecked } = await look(t, repo(t, { 'a.yml': `permissions: write-all\n${flow('push', ['run: a # b\u2028c'])}` }))
+  assert.deepEqual([findings.map(f => [f.rule, f.partial]), notChecked.map(n => [n.kind, n.text])], [[['write-all', true]], [['needs-you', "GitHub workflows not fully checked: '.github/workflows/a.yml' (line 7): it has a form that the scan does not know, a sign that ends a line only for some readers"]]])
 })
 
 test('readYaml: the forms that it takes', () => {

@@ -9,7 +9,8 @@
 //   gaps   the forms that it does not know: what is a fixed phrase, path the keys above it. With a gap and a
 //          root the rest of the file was read, and only the value there is missing. Without a root the last gap is
 //          where the reader stopped. After MAX_GAPS only those with an empty path follow, and the first of them
-//          says that the list was cut. ODD_LINE_END: the phrase for U+0085, U+2028 or U+2029 outside a comment or quotes
+//          says that the list was cut. ODD_LINE_END is the first of all when U+0085, U+2028 or U+2029 is anywhere, also in a
+//          comment: GitHub's reader ends a line there, as YAML 1.1 does, and others do not. Such signs hardly ever stand in real files
 // node = {type: 'map', line, entries: [{key, line, value: node}]} | {type: 'list', line, items: [node]}
 //      | {type: 'text', line, text, isFolded, isExact}
 //   text      with a line break wherever the file has one. isFolded: YAML makes spaces of them. isExact:
@@ -58,12 +59,13 @@ function withoutComment(text) {
 export function readYaml(text) {
   const lines = withBreaks(text.replace(/^\ufeff/, '')).split('\n'), gaps = [], path = []
   let at = 0, depth = 0, isBegun = false
+  const odd = lines.findIndex(line => line.includes(ODD_BREAK))
+  if (odd !== -1) gaps.push({ line: odd + 1, what: ODD_LINE_END, path: [] })
   const add = what => gaps.push({ line: Math.min(at + 1, lines.length), what, path: [...path] })
   const gap = what => {
     if (gaps.length === MAX_GAPS) gaps.push({ line: at + 1, what: 'more of them than the scan lists', path: [] })
     if (gaps.length < MAX_GAPS || !path.length) add(what)
   }
-  const known = words => { if (words.includes(ODD_BREAK)) gap(ODD_LINE_END); return words }
   const stop = what => { add(what); throw STOP }
   const textNode = (value, line, more) => ({ type: 'text', line, text: value, isFolded: false, isExact: true, ...more })
 
@@ -97,7 +99,7 @@ export function readYaml(text) {
     if (/^\?(?:[ \t]|$)/.test(line)) stop('a key on a line of its own')
     if (/^[[{|>&*!%@`#]/.test(line)) return null
     const end = line.search(/:(?:[ \t]|$)/), comment = line.search(/[ \t]#/)
-    return end < 1 || (comment !== -1 && comment < end) ? null : { key: known(line.slice(0, end)).trimEnd(), rest: line.slice(end + 1) }
+    return end < 1 || (comment !== -1 && comment < end) ? null : { key: line.slice(0, end).trimEnd(), rest: line.slice(end + 1) }
   }
 
   function node(parent) {
@@ -159,13 +161,13 @@ export function readYaml(text) {
   }
 
   function plain(own, parent) {
-    const line = at + 1, parts = [known(withoutComment(own))]
+    const line = at + 1, parts = [withoutComment(own)]
     let isOver = parts[0] !== own
     at++
     for (; !isOver && at < lines.length; at++) {
       const more = lines[at].trim()
       if (more !== '' && (lines[at].search(/[^ ]/) <= parent || more[0] === '#')) break
-      parts.push(known(withoutComment(more)))
+      parts.push(withoutComment(more))
       isOver = parts.at(-1) !== more
     }
     return textNode(parts.join('\n').trimEnd(), line, { isFolded: true })
@@ -182,7 +184,7 @@ export function readYaml(text) {
       const own = lines[at].search(/[^ ]/)
       indent ||= Math.max(own, parent + 1)
       if (own < indent) break
-      parts.push(known(lines[at].slice(indent)))
+      parts.push(lines[at].slice(indent))
     }
     return textNode(parts.join('\n').trimEnd(), line, { isFolded: header[0] === '>' })
   }
@@ -250,7 +252,7 @@ export function readYaml(text) {
         if (--open === 0) break
       } else if (c === ',' && open === 1) take()
       else {
-        item += known(c)
+        item += c
         if (c !== ' ' && c !== '\t') isBlank = false
         if (c === ':' && /^[ \t]?$/.test(text[i + 1] ?? '')) isBlank = true // a quote after it begins a value
       }

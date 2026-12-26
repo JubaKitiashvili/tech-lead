@@ -224,10 +224,16 @@ test('hooks in a front matter that the reader does not understand are needs-you,
 test('a front matter with other line endings: hooks behind a lone carriage return or a sign like it are found or needs-you', async t => {
   const lines = ['---', 'name: a', 'hooks:', '  Stop:', '    - hooks:', '        - command: x', '---', '', '# A', ''], shown = async text => { const { findings, notChecked } = await look(t, makeRepo(t, { files: { '.claude/skills/a/SKILL.md': text } })); return [findings.length, notChecked.map(n => n.kind)] }
   assert.deepEqual(await shown(lines.join('\n').replace('name: a\n', 'name: a # b\r')), [1, []])
-  // Where it begins and ends depends on who reads it.
-  for (const text of [lines.join('\r'), ['---', '# a\r---', ...lines.slice(1)].join('\n').replace('hooks:\n', 'hooks:\r\n'), `---\r${lines.slice(1).join('\n')}`]) assert.ok((await shown(text)).flat(2).some(x => x === 1 || x === 'needs-you'), JSON.stringify(text))
-  assert.deepEqual(await shown(['---', 'description: a\u2028hooks: { Stop: [] }', '---', ''].join('\n')), [0, ['needs-you']])
-  for (const text of [['---', 'description: about hooks\u2028and more', '---', ''].join('\n'), ['---', 'description: hooks', '---', 'a\rb', ''].join('\n'), '---\rname: a\r---\rabout hooks\r']) assert.deepEqual(await shown(text), [0, []], JSON.stringify(text))
+  // Where it begins and ends depends on who reads it, and a key can be written in many ways.
+  const block = lines.slice(3, 6), keys = [['hooks:', ...block], ['? hooks', ':', ...block], ['!!str hooks:', ...block], ['&a hooks:', ...block], ['"hoo\\x6bs":', ...block], ['{ hooks: { Stop: [{ hooks: [{ command: x }] }] } }'], ['mcpServers: { a: { command: x } }']]
+  for (const key of keys) {
+    const own = ['---', 'name: a', ...key, '---', ''], what = key[0]
+    for (const text of [own.join('\r'), `---\r${own.slice(1).join('\n')}`, ['---', '# a\r---', ...own.slice(1)].join('\n'), ['---', '# a\r---\r', ...own.slice(1)].join('\n')]) assert.deepEqual((await shown(text))[1], ['needs-you'], `${what}: ${JSON.stringify(text)}`)
+    for (const odd of ['\x85', '\u2028', '\u2029']) assert.deepEqual((await shown(['---', `name: a # b${odd}${key[0]}`, ...key.slice(1), '---', ''].join('\n')))[1], ['needs-you'], what)
+  }
+  assert.deepEqual(await shown(lines.join('\n').replace('name: a\n', 'name: "a\u2028b"\n')), [1, ['needs-you']])
+  assert.deepEqual(await shown('---\rname: a\rhooks:\r  Stop: x\r'), [0, ['needs-you']], 'begun and never closed')
+  for (const text of [['---', 'description: a\u2028b', '---', 'hooks:', ''].join('\n'), ['---', 'description: hooks', '---', 'a\rb\u2028c', ''].join('\n'), '---\rname: a\r---\rabout hooks\r']) assert.deepEqual(await shown(text), [0, []], JSON.stringify(text))
 })
 
 test('links that git tracks: one inside the repository is followed, one that leads out is needs-you', async t => {

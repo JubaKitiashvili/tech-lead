@@ -139,18 +139,16 @@ function inFrontMatter(text, budget) {
   const [, own] = text.match(/^\ufeff?---[ \t]*\r?\n([^]*?)\r?\n---[ \t]*(?:\r?\n|$)/) ?? []
   // With lone carriage returns it can begin and end elsewhere.
   const [, other] = text.match(/^\ufeff?---[ \t]*(?:\r\n?|\n)([^]*?)(?:\r\n?|\n)---[ \t]*(?:\r\n?|\n|$)/) ?? []
-  if (other !== own && [own, other].some(front => front !== undefined && NAMES_THEM.test(front))) return { things: [], why: UNKNOWN_FORM }
+  if (other !== own && [own, other].some(front => MAY_NAME_THEM.test(front ?? ''))) return { things: [], why: UNKNOWN_FORM }
   // Begun and never closed: nobody can tell what is taken from it.
-  if (own === undefined && /^\ufeff?---[ \t]*\r?\n(?!---)/.test(text) && NAMES_THEM.test(text)) return { things: [], why: UNKNOWN_FORM }
-  if (!own || !/hooks|mcpServers|\\[xuU]/.test(own)) return { things: [] }
+  if (own === undefined && /^\ufeff?---[ \t]*(?:\r\n?|\n)(?!---)/.test(text) && NAMES_THEM.test(text)) return { things: [], why: UNKNOWN_FORM }
+  if (!own || !MAY_NAME_THEM.test(own)) return { things: [] }
   const { root, gaps } = readYaml(own), strings = []
-  // For a reader to whom such a sign ends a line, a description can hold a key.
-  if (gaps.some(gap => gap.what === ODD_LINE_END) && NAMES_THEM.test(own.replace(/[\x85\u2028\u2029]/g, '\n'))) return { things: [], why: UNKNOWN_FORM }
   // Most of a front matter is a description, with signs that the reader need not know.
   const isAbout = root ? root.type === 'map' && root.entries.some(({ key }) => key === 'hooks' || key === 'mcpServers') : NAMES_THEM.test(own)
   if (!isAbout) {
     const lines = own.split(/\r\n|\r|\n/), first = lines.find(line => /^[ \t]*[^ \t#]/.test(line)) ?? ''
-    const mayHide = gaps.length > 0 && (gaps.some(gap => ['an escaped character', 'a merge key'].includes(gap.what) && !gap.path.length)
+    const mayHide = gaps.length > 0 && (gaps.some(gap => [ODD_LINE_END, 'an escaped character', 'a merge key'].includes(gap.what) && !gap.path.length)
       || /^[ \t]*[?*&!{]/.test(first) || (!root && (gaps.at(-1).what === 'very deep nesting' || lines.slice(gaps.at(-1).line - 1).some(line => MAY_BE_KEY.test(line)))))
     return { things: [], ...(mayHide && { why: UNKNOWN_FORM }) }
   }
@@ -158,6 +156,8 @@ function inFrontMatter(text, budget) {
   const { hooks, mcpServers } = root ? plainOf(root, (value, line) => strings.push({ value, line: line + 1 })) : {}
   return { things: linesFor([...hooksIn(hooks), ...listOf(mcpServers).flatMap(serversIn)], () => strings, budget), ...(near.length && { why: UNKNOWN_FORM }) }
 }
+// In whatever form a key is written, also with an escaped sign in it.
+const MAY_NAME_THEM = /hooks|mcpServers|\\[xuU]/
 const NAMES_THEM = /^[ \t]*["']?(?:hooks|mcpServers)["']?[ \t]*:/m
 // A line that the reader did not reach, with a key in another form: ? a, *a :, &a a:, !a a:, {a: b}, <<: a, "\x61": b.
 const MAY_BE_KEY = /^[ \t]*(?:\?(?:[ \t]|$)|\*[^\s*]+[ \t]*:(?:[ \t]|$)|[&!][^\s]*[ \t].*:(?:[ \t]|$)|\{.*(?:hooks|mcpServers)|["']?<<["']?[ \t]*:|"[^"\\]*\\.*"[ \t]*:)/
