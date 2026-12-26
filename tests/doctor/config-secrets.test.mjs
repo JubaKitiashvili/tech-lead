@@ -268,7 +268,8 @@ test('no planted value is in stdout, stderr or any state file', t => {
   r.write('.env.local', `${publicOne}=${anthropic('pub')}\n`)
   const out = doctor(at.env, ['scan', 'security', '--all', '--dir', r.dir])
   assert.equal(out.status, 0, out.stdout + out.stderr)
-  assert.deepEqual(new Set(out.json.items.map(item => item.check)), new Set(['permission-rules', 'mcp-config', 'tracked-secrets', 'public-names']))
+  // With gitleaks installed `leaks` adds the key in the file that is no JSON.
+  assert.deepEqual(new Set(out.json.items.map(item => item.check).filter(check => check !== 'leaks')), new Set(['permission-rules', 'mcp-config', 'tracked-secrets', 'public-names']))
   const state = fs.readdirSync(at.state, { recursive: true, withFileTypes: true }).filter(e => e.isFile() && e.name !== 'key').map(e => `${e.name}\n${fs.readFileSync(path.join(e.parentPath, e.name), 'utf8')}`)
   assert.ok(state.length > 5)
   for (const value of values) noLeak(value.replace(/^(?:gh.{2}|sk-ant-api03-)/, ''), out.stdout, out.stderr, ...state)
