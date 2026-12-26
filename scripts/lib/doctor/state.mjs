@@ -217,7 +217,7 @@ function openKey(doctor) {
 
 const FOLDER = /^[0-9a-f]{16}$/
 const ROUNDS = 10
-// A device gets another number when the Mac restarts or a disk is plugged in again. Only where the
+// A device gets another number when the computer restarts or a disk is plugged in again. Only where the
 // system knows no birth time (0) it has to help.
 const isSame = (a, b) => a.ino === b.ino && a.birthtimeMs === b.birthtimeMs && (a.birthtimeMs !== 0 || a.dev === b.dev)
 

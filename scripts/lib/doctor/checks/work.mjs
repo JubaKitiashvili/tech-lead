@@ -27,7 +27,7 @@ const noRemote = {
     const age = ctx.now - Number(newest.split(' ')[0]) * 1000
     return found(finding({
       check: 'no-remote', group: 'work', rule: 'no-remote', target: TARGET, evidence: [ctx.hash('no remote')], count: Number(commits), cls: age < RECENT ? 'important' : 'convenient', fix: 'keep-work',
-      text: `This repository has no remote outside this Mac: ${count(Number(commits), 'commit')} ${commits === '1' ? 'exists' : 'exist'} only on this disk, the newest from ${since(age)}`,
+      text: `This repository has no remote outside this computer: ${count(Number(commits), 'commit')} ${commits === '1' ? 'exists' : 'exist'} only on this disk, the newest from ${since(age)}`,
       fixFacts: { steps: 'make a private repository at a host such as GitHub, add it as a remote and push every branch and every tag to it' },
     }))
   },

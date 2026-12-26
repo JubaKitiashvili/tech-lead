@@ -3,7 +3,7 @@
 // by squash or rebase. "On a remote" is always as far as this clone knows: nothing is fetched.
 //
 // unpushedWork(ctx) -> Promise<Work>, made once per scan:
-//   {state: 'no-remote'}                 no remote outside this Mac
+//   {state: 'no-remote'}                 no remote outside this computer
 //   {state: 'cannot-tell', remotes}      none of them has refs that prove something
 //   {state: 'no-record', remotes, commits}   this clone has never seen a branch of them
 //   {state: 'known', tips, tags, isLate, unusable, mayBeLost(oid), isUnsure(oid)}

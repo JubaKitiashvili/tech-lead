@@ -422,7 +422,7 @@ test('a folder with a long, mixed name is shown in the path and in the sentence;
 })
 
 test('one key in two files and in old versions is one item, and the text tells of old versions only when there are some', NEEDS, async t => {
-  const r = makeRepo(t, { files: { 'a.js': holds(token()), 'b.js': `b\n${holds(token())}`, 'c.js': holds(token(2)), 'package.json': '{}\n' } }), { env } = fakeHome(t), END = '; no copy found outside this Mac, as far as this clone knows'
+  const r = makeRepo(t, { files: { 'a.js': holds(token()), 'b.js': `b\n${holds(token())}`, 'c.js': holds(token(2)), 'package.json': '{}\n' } }), { env } = fakeHome(t), END = '; no copy found outside this computer, as far as this clone knows'
   const texts = async () => (await open(t, r, { env })).findings.map(f => f.text.replace(/ holds 1 secret \([^)]*\)/, '')).sort()
   // The version that git has is the one of now.
   assert.deepEqual(await texts(), [`'a.js'; it is also in 'b.js'${END}`, `'c.js'${END}`])

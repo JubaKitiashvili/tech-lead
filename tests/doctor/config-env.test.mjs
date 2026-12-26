@@ -19,7 +19,7 @@ test('env by content: .env with a real key is found, .env.example with placehold
   const f = await one(t, r, ID)
   assert.deepEqual([f.path, f.line, kinds(f), certainties(f)], ['.env', 3, ['github-token', 'named-secret'], ['certain', 'look']])
   assert.match(f.text, /^'\.env' is in git and holds 1 secret \(github token GH, line 3\) and 1 value that looks like a secret \(value under a secret name DB_PASSWORD, line 4\)/)
-  assert.match(next(f).text, /take \.env out of git, keep it on this Mac and add it to \.gitignore/)
+  assert.match(next(f).text, /take \.env out of git, keep it on this computer and add it to \.gitignore/)
   noLeak(password(), JSON.stringify(f))
 })
 
@@ -88,7 +88,7 @@ test('live env files are no test data because of their folder', async t => {
   assert.deepEqual([findings.map(f => f.path).sort(), collapsed.length], [['apps/docs/.env', 'examples/web/.env.local'], 1])
 })
 
-test('what git could not say about the remote is unknown, never "no copy outside this Mac"', async t => {
+test('what git could not say about the remote is unknown, never "no copy outside this computer"', async t => {
   const r = makeRepo(t, { files: { '.env': `A=${token()}\n` } })
   pushed(r, URL, { commit: r.git('commit-tree', r.git('hash-object', '-t', 'tree', '-w', '/dev/null'), '-m', 'other') })
   let closed

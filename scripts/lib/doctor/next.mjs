@@ -27,7 +27,7 @@ const PIN = 'pin it to an exact version or commit'
 
 const ROWS = {
   'drop-rule': edit(f => `after your yes, delete ${f.rules ? `permission rule ${f.rules}` : 'the permission rule'}${IN(f)}; revoke the key if it still works`),
-  'ignore-file': edit(f => `after your yes, take ${f.path || 'the file'} out of git, keep it on this Mac and add it to .gitignore; revoke the keys in it if it was ever pushed`),
+  'ignore-file': edit(f => `after your yes, take ${f.path || 'the file'} out of git, keep it on this computer and add it to .gitignore; revoke the keys in it if it was ever pushed`),
   'prune-worktrees': edit('after your yes, remove the worktrees that are no longer used'),
   pin: (quickReady, path) => (quickReady && !isOutside(path)
     ? { kind: 'quick', skill: 'tech-lead:quick', text: f => `${PIN}${IN(f)}`, after: ': /tech-lead:quick, which asks before it pushes' }

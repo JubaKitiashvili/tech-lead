@@ -409,7 +409,7 @@ test('should a fetch start all the same, it reaches no address and asks no progr
   up.git('-C', dir, 'config', 'remote.origin.url', 'file:///no/such/place')
 
   // Our environment without GIT_NO_LAZY_FETCH, as an older git would see it. The second address is
-  // a bundle on this Mac, which git copies into the repository without asking whether it may.
+  // a bundle on this computer, which git copies into the repository without asking whether it may.
   const lazy = () => underSettings(t, dir, `--version; unset GIT_NO_LAZY_FETCH; '${REAL_GIT}' -C '${dir}' cat-file -p ${oid}`, true).catch(() => {})
   await lazy()
   const web = up.git('-C', dir, 'config', 'fetch.bundleURI')

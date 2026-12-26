@@ -10,7 +10,7 @@ import { CHECKS } from '../../scripts/lib/doctor/checks/index.mjs'
 
 // ---------------------------------------------------------------- no-remote
 
-test('no-remote: commits without a remote outside this Mac', async t => {
+test('no-remote: commits without a remote outside this computer', async t => {
   const r = makeRepo(t, { commit: false })
   await none(t, r, 'no-remote') // no commit yet
   save(r, 200, { a: '1' }); save(r, 89, { a: '2' })
@@ -18,7 +18,7 @@ test('no-remote: commits without a remote outside this Mac', async t => {
   assert.equal(f.cls, 'important')
   assert.match(f.text, /2 commits/); assert.match(f.text, /89 days ago/)
   assert.match(next(f).text, /remote/)
-  // A folder on this Mac is no other place.
+  // A folder on this computer is no other place.
   r.git('init', '-q', '--bare', beside(r, 'backup.git')); r.git('remote', 'add', 'backup', beside(r, 'backup.git')); r.git('push', '-q', 'backup', 'main')
   assert.equal((await one(t, r, 'no-remote')).cls, 'important')
   await none(t, r, 'unpushed')
