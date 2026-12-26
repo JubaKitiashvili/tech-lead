@@ -7,7 +7,7 @@ import http from 'node:http'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { spawnSync } from 'node:child_process'
-import { beside, commitObject, deletedBranch, fakeHome, gitInFront, gone, makeRepo, pidsIn, pushed, script, tempDir } from './fixture.mjs'
+import { beside, commitObject, deletedBranch, fakeHome, gitHas, gitInFront, gone, makeRepo, pidsIn, pushed, script, tempDir } from './fixture.mjs'
 import { fakeCheck, NOTHING, scanIn } from './scan-fixture.mjs'
 import { finding } from '../../scripts/lib/doctor/finding.mjs'
 import { parseRemote } from '../../scripts/lib/doctor/remote.mjs'
@@ -306,9 +306,35 @@ test('onRemotes: a gone branch whose tip is damaged does not stop the answer for
   const tip = r.commit('lost'), merged = commitObject(r, 'feature.txt')
   r.git('config', 'branch.broken.remote', 'origin'); r.git('config', 'branch.broken.merge', 'refs/heads/broken')
   r.git('checkout', '-q', 'main')
+  r.git('tag', 'broken-too', tip)
   fs.rmSync(path.join(r.dir, '.git/objects', tip.slice(0, 2), tip.slice(2)))
   const { ctx } = await scanIn(r.dir, env)
   assert.deepEqual(await Promise.all([key, merged].map(ctx.onRemotes)), [{ on: [], unsure: true }, { on: ['me/app'], unsure: false }])
+})
+
+test('onRemotes: a key that only a gone branch or a tag held whose tip cannot be read may have been pushed', async t => {
+  const LOST = {
+    'the tip of the branch is missing': file => fs.rmSync(file), 'it is empty': file => { fs.chmodSync(file, 0o644); fs.writeFileSync(file, '') },
+    'the branch itself is empty': (file, r) => fs.writeFileSync(path.join(r.dir, '.git/refs/heads/feature'), ''),
+    'a tag': (file, r, tip) => { r.git('tag', 'v1', tip); r.git('branch', '-q', '-D', 'feature'); fs.rmSync(file) },
+    'an annotated tag': (file, r, tip) => { r.git('tag', '-a', '-m', 'one', 'v1', tip); r.git('branch', '-q', '-D', 'feature'); fs.rmSync(file) },
+    'a commit below the tip': (file, r) => { r.git('checkout', '-q', 'feature'); r.write('a.txt', 'later\n'); r.commit('later'); r.git('checkout', '-q', 'main'); fs.rmSync(file) },
+  }
+  for (const [what, lose] of Object.entries(LOST)) {
+    const { env } = fakeHome(t), r = makeRepo(t, { files: { 'a.txt': 'a\n' } }), key = deletedBranch(r, 'https://github.com/me/app'), tip = r.git('rev-parse', 'feature')
+    lose(path.join(r.dir, '.git/objects', tip.slice(0, 2), tip.slice(2)), r, tip)
+    const { ctx } = await scanIn(r.dir, env)
+    assert.deepEqual(await Promise.all([key, commitObject(r, 'feature.txt')].map(ctx.onRemotes)), [{ on: [], unsure: true }, { on: ['me/app'], unsure: false }], what)
+  }
+})
+
+test('onRemotes: a damaged branch that follows nothing outside this Mac makes nobody unsure', async t => {
+  const { env } = fakeHome(t), r = makeRepo(t, { files: { 'a.txt': 'a\n' } })
+  pushed(r, 'https://github.com/me/app')
+  r.git('checkout', '-q', '-b', 'own'); r.write('a.txt', 'lost\n'); const tip = r.commit('lost')
+  r.git('checkout', '-q', 'main'); r.write('a.txt', 'local\n'); r.commit('local')
+  fs.rmSync(path.join(r.dir, '.git/objects', tip.slice(0, 2), tip.slice(2)))
+  assert.deepEqual(await (await scanIn(r.dir, env)).ctx.onRemotes(commitObject(r, 'a.txt')), { on: [], unsure: false })
 })
 
 test('onRemotes asks git as often for forty deleted branches as for one, whatever their names are', async t => {
@@ -351,6 +377,8 @@ test('onRemotes in a partial clone: what it knows of is there, of the rest it is
   up.git('config', 'uploadpack.allowFilter', 'true')
   up.git('clone', '-q', '--filter=blob:none', `file://${up.dir}`, dir)
   up.git('-C', dir, 'remote', 'set-url', 'origin', 'https://github.com/me/app')
+  // Nothing is asked of a partial clone with an older git, which could fetch.
+  if (!gitHas(2, 45)) return assert.rejects(scanIn(dir, env), { code: 'OLD_GIT' })
   const { ctx, repo } = await scanIn(dir, env)
   assert.equal(repo.partial, true)
   assert.deepEqual(await Promise.all([missing, commitObject(up, 'a.txt'), 'a'.repeat(40)].map(ctx.onRemotes)), [{ on: ['me/app'], unsure: false }, { on: ['me/app'], unsure: false }, { on: [], unsure: true }])

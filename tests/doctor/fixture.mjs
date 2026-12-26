@@ -17,6 +17,8 @@
 // STATUS: arguments of a git status that lists every file.
 // beside(repo, name) -> path: in the folder that holds the repository, removed with it.
 // REAL_GIT: the file of the git on PATH.
+// gitHas(major, minor) -> boolean: the git on PATH is this version or a newer one. For what an older git does not
+//   have; a test that asks says what is true there instead.
 // plainGit(cwd, args, env = {}) -> result of spawnSync: git without any of the doctor's
 //   protection, to show that a trap works.
 // gitInFront(t, body) -> env: an environment whose git is a script in front of the real one. body
@@ -53,6 +55,8 @@ const GIT_ENV = {
 
 export const STATUS = ['status', '--porcelain=v2', '-z', '--untracked-files=all', '--no-renames']
 export const REAL_GIT = spawnSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
+const [, MAJOR, MINOR] = spawnSync(REAL_GIT, ['--version'], { encoding: 'utf8' }).stdout.match(/^git version (\d+)\.(\d+)/).map(Number)
+export const gitHas = (major, minor) => MAJOR > major || (MAJOR === major && MINOR >= minor)
 export const beside = (r, name) => path.join(path.dirname(r.dir), name)
 export const plainGit = (cwd, args, env = {}) => spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: '/var/empty', ...env } })
 
@@ -162,7 +166,9 @@ export function deletedBranch(repo, url, { amended = false } = {}) {
 }
 
 export const pidsIn = file => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').slice(0, -1).flatMap(line => line.split(' ')).map(Number) : [])
-const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
+// In a container the first process may be one that never clears away what has ended: state Z on Linux.
+const isEnded = pid => { try { return /^[ZX]/.test(fs.readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').at(-1)) } catch { return false } }
+const alive = pid => { try { process.kill(pid, 0); return !isEnded(pid) } catch { return false } }
 export async function gone(pids, what) {
   assert.ok(pids.length > 0 && pids.every(pid => pid > 1), 'the numbers of the processes')
   for (const until = Date.now() + 10000; pids.some(alive) && Date.now() < until;) await sleep(20)

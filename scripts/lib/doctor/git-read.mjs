@@ -43,11 +43,12 @@
 //   'separate-git-dir' also when nothing says where the main working folder is.
 //   Repo = {top, common, head, branch, shallow, partial, roots, git(args, opts?),
 //     gitIn(cwd, args, opts?),
-//     worktrees: [{path, id, head, branch, detached, locked, prunable, main}],
+//     worktrees: [{path, id, head, branch, detached, locked, prunable, main, savedBy?}],
 //     remotes: [{name, url, pushUrls, offsite, refs, holds, ownRefs}]}
 //   git and gitIn take the options of readGit except env, and end at the deadline in any case. A
 //   branch is named without refs/heads/. A worktree whose folder is gone, or now belongs to
-//   another repository, is prunable. refs is 'refs/remotes/<name>/', or null when a ref below it
+//   another repository, is prunable. savedBy: the folder is there, but git takes it for gone, and `git worktree prune`
+//   would remove its record; `git worktree <savedBy> <path>` prevents that. refs is 'refs/remotes/<name>/', or null when a ref below it
 //   does not prove that a commit is at url. holds is the same folder of refs, or null when one below it
 //   does not even prove that a commit is at some place outside this Mac. ownRefs is the same folder, or null when
 //   more than a fetch from this remote and a push to it can write there.
@@ -111,11 +112,12 @@ const statOf = file => orAbsent(() => fs.lstatSync(file))
 // `link/..` for the folder that holds the link; it is the one above the link's target.
 const realFrom = (base, named) => realPath(path.isAbsolute(named) ? named : `${base}/${named}`)
 
-// A small file of a git folder, or null when it is not there. git follows links here, so they are
-// resolved first. A link to nothing stops git, so it is no null.
+// A small file of a git folder, or null when it is not there. git would follow a link, but makes none here, and
+// what lies at its end would be shown as the name of a folder.
 function readMeta(file) {
+  if (!statOf(file)) return null
+  if (statOf(file).isSymbolicLink()) throw fail('UNSAFE_CONFIG', 'a small file of the git folder is a link')
   const real = realPath(file)
-  if (real === null && !statOf(file)) return null
   const r = real === null ? { ok: false } : readInside(path.dirname(real), path.basename(real), { max: 64 * 1024, exact: true })
   if (!r.ok) throw cannotRead()
   return r.text.replace(/[\r\n]+$/, '')
@@ -143,25 +145,34 @@ function commonOf(gitDir) {
 const upFrom = dir => { const up = path.dirname(dir); return up === dir ? [dir] : [dir, ...upFrom(up)] }
 const holdersOf = dir => upFrom(dir).filter(p => realPath(path.join(p, '.git')) !== null)
 
-// The folder that a worktree record names; null when it is gone.
-function recordedFolder(record) {
-  const dotGit = readMeta(path.join(record, 'gitdir'))
-  return dotGit && realFrom(record, dotGit.replace(/\/\.git$/, '') || '/')
+// The folder in the words of a worktree record, cut as `worktree list` does it; null when it says nothing.
+function recordText(record) {
+  const dotGit = readMeta(path.join(record, 'gitdir'))?.replace(/[ \t\r\n]+$/, '')
+  return dotGit ? dotGit.replace(/\/\.git$/, '') : null
 }
 
-// The folder with the worktree records of a repository, links resolved, and the names in it.
+// The folder that a worktree record names; null when it is gone.
+function recordedFolder(record) {
+  const named = recordText(record)
+  return named === null ? null : realFrom(record, named || '/')
+}
+
+// The folder with the worktree records of a repository, links resolved, and the names in it. None of them leads out of
+// the git folder.
 function recordsOf(common) {
   const folder = realPath(path.join(common, 'worktrees'))
   if (folder === null) return { names: [] }
   const { names, illegible, why } = listInside(folder)
   if (why || illegible.some(kind => kind === 'dir' || kind === 'link')) throw cannotRead()
+  const links = names.map(name => path.join(folder, name)).filter(record => statOf(record)?.isSymbolicLink() && realPath(record) !== null)
+  if ([folder, ...links].some(record => !isInside(record, [common]))) throw fail('UNSAFE_CONFIG', 'the worktree records lie outside the git folder')
   return { folder, names }
 }
 
 // What decides which files, refs, commits and history git shows, and how many levels of folders to
 // open in each. A link there could show another repository's. objects/info/alternates may name one:
 // ordinary shared clones do that. Links of config, hooks and info are left alone.
-const OWN = Object.entries({ HEAD: 0, index: 0, 'packed-refs': 0, objects: 1, refs: Infinity, logs: Infinity, reftable: Infinity })
+const OWN = Object.entries({ HEAD: 0, index: 0, locked: 0, 'packed-refs': 0, objects: 1, refs: Infinity, logs: Infinity, reftable: Infinity })
 
 // Throws UNSAFE_CONFIG when something in OWN, in the common folder, in a worktree record or in
 // gitDir, is or holds a link that leads out of the common folder or a folder that cannot be
@@ -568,6 +579,19 @@ const isPartial = settings => settings.some(([key, value]) =>
   key === 'extensions.partialclone' || /^remote\..*\.partialclonefilter$/s.test(key)
   || (/^remote\..*\.promisor$/s.test(key) && !/^(?:false|no|off|0|)$/i.test(value ?? 'true')))
 
+// {folder, path, isRelative}: the folder that `worktree list` names, null when it is gone, and its path. Before 2.48 git
+// gives the text of the record as it is. A relative one leads from the record, but which record it was, git does not say.
+function placeNamed(common, named) {
+  if (path.isAbsolute(named)) return { folder: realPath(named), path: named, isRelative: false }
+  const { folder: records, names } = recordsOf(common)
+  const places = new Map(names.map(name => path.join(records, name))
+    .filter(record => recordText(record) === named)
+    .map(record => [recordedFolder(record) ?? path.resolve(record, named), recordedFolder(record)]))
+  if (places.size !== 1) throw fail('UNSAFE_CONFIG', 'git names a worktree by a path that no record explains')
+  const [[place, folder]] = places
+  return { folder, path: place, isRelative: true }
+}
+
 function parseWorktrees(text, { common, top, gitDir, settings }) {
   const out = []
   text.split('\0\0').filter(Boolean).forEach((entry, i) => {
@@ -577,19 +601,20 @@ function parseWorktrees(text, { common, top, gitDir, settings }) {
     }))
     if (facts.has('bare')) return
     const main = i === 0
-    let folder = realPath(facts.get('worktree'))
+    const named = placeNamed(common, facts.get('worktree'))
+    let { folder } = named
     const owned = folder && gitDirAt(folder)
     let there = Boolean(owned) && (main ? owned === common : path.dirname(owned) === path.join(common, 'worktrees'))
     if (main && !there) {
       // For a submodule or a separate git folder git names that folder. The working folder is the
       // one we stand in, or the one that core.worktree names.
-      const named = settings.findLast(([key]) => key === 'core.worktree')?.[1]
-      if (gitDir !== common && !named) throw fail('UNSAFE_CONFIG', 'nothing says where the main working folder is', 'separate-git-dir')
-      folder = gitDir === common ? top : realFrom(common, named)
+      const set = settings.findLast(([key]) => key === 'core.worktree')?.[1]
+      if (gitDir !== common && !set) throw fail('UNSAFE_CONFIG', 'nothing says where the main working folder is', 'separate-git-dir')
+      folder = gitDir === common ? top : realFrom(common, set)
       there = folder !== null && gitDirAt(folder) === common
-      if (!there) folder ??= path.resolve(common, named)
+      if (!there) folder ??= path.resolve(common, set)
     }
-    const shown = folder ?? facts.get('worktree')
+    const shown = folder ?? named.path
     const head = facts.get('HEAD')
     // git shows a branch that it cannot read like one without a commit, but without its name.
     if (!facts.has('branch') && !facts.has('detached')) throw fail('UNSAFE_CONFIG', 'a branch cannot be read', 'broken-ref')
@@ -600,8 +625,11 @@ function parseWorktrees(text, { common, top, gitDir, settings }) {
       branch: shortBranch(facts.get('branch') ?? null),
       detached: facts.has('detached'),
       locked: facts.has('locked'),
-      prunable: facts.has('prunable') || !there,
+      prunable: !there,
       main,
+      // Before 2.48 git looks for a relative record from where it runs, and every git trips over white space at the end of
+      // one. `repair` mends the first and leaves the second as it is; `lock` does not find the first.
+      ...(there && facts.has('prunable') && { savedBy: named.isRelative ? 'repair' : 'lock' }),
     })
   })
   return out

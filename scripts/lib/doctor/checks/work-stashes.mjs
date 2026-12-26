@@ -57,7 +57,8 @@ async function onlyHere({ git }, entries, remotes) {
   const wanted = new Set([...versions.values()].flat().map(v => v.oid))
   if (wanted.size) {
     let rest = ''
-    await git(['rev-list', '--objects', '--no-object-names', '--missing=print', '--branches', ...remotes], {
+    // --ignore-missing: before 2.45 a branch whose commit is not there ends git, whatever --missing says.
+    await git(['rev-list', '--ignore-missing', '--objects', '--no-object-names', '--missing=print', '--branches', ...remotes], {
       timeoutMs: Infinity,
       onStdout: piece => {
         const lines = (rest + piece.toString('latin1')).split('\n')
