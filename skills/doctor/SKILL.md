@@ -30,6 +30,21 @@ secret there is one more copy.
 
 ## Instructions
 
+**Names in a command.** The names in the answer come from the project, and a
+crafted one can run a command of its own. The commands below have every name in
+single quotes. Fill in a path, folder, branch, remote, package or address only
+when it
+
+- holds no single quote, no line break and no other control character,
+- does not begin with `-` or `+`, and
+- is whole: not masked (`<secret …>`) and not cut (`…`).
+
+Do not escape a name or change the quotes to make it fit. When it does not fit,
+neither run nor print a command with it: say in words what has to be done and
+leave it to the user. This holds for every command, also for one that is not
+written here, such as `cd`. `next.command` already follows it. Tell it to a
+skill that you hand an item to.
+
 ### 1 · Scan
 
 ```sh
@@ -65,10 +80,14 @@ a value.
 One key is one item, wherever it stands: `path` is one place, `seen.places` has
 the others, and a verdict counts for all of them. Look at every place before you
 dismiss a key as `test-data` or `placeholder`. One place outside the tests, in
-an old version too, is enough to keep the item. With `seen.morePlaces` the list
-is not complete, so do not dismiss the key for where it stands. When only the
-sentence says that old versions hold it, their paths are not known: say so in
-the line about what you dismissed.
+an old version too, is enough to keep the item. Do not dismiss a key for where
+it stands when you do not know every place:
+
+- `seen.morePlaces`: the list is not complete. Print the item with "not
+  verified: it is in more places than the scan names".
+- The sentence says that old versions hold it too: `seen.places` need not name
+  them. Print the item with "not verified: old versions hold it, the place is
+  not known".
 
 | The facts say | `as` | `reason` |
 |---|---|---|
@@ -167,7 +186,7 @@ may be shown, by a delegate either.
   says.
 - **Packages that others bring in** are one item, and its sentence names the
   worst three at most. When the user picks it or asks, show the list in
-  `seen.packages`: name, version, and the dependency it comes through
+  `seen.packages`: `package`, `version`, and the dependency it comes through
   (`through`). `seen.others` are more of them, without a name. Hand the list
   over with the item. Before anyone runs `uv sync`, say that it can also remove
   extras and groups that were installed by hand.
@@ -199,8 +218,9 @@ node "${CLAUDE_PLUGIN_ROOT}/skills/doctor/scripts/delete-rules.mjs" '<path>' all
 
 It answers with numbers only.
 
-- When it says that git tracks the file, run `git add -- '<path>'` before the
-  next call. The scan reads the staged copy too. Leave the commit to the user.
+- When it says that git tracks the file, run
+  `git --literal-pathspecs add -- '<path>'` before the next call. The scan reads
+  the staged copy too. Leave the commit to the user.
 - When it says that the file and its staged copy differ, nothing was changed.
   Tell the user, who stages the file or settles the difference first. Then scan
   again for new numbers.
@@ -209,11 +229,13 @@ It answers with numbers only.
 The address of a remote that holds a key is set anew with `next.command`. When
 the item has none and says to set the address, ask the user for the address
 without a key, never for the old one. The command is then
-`git remote set-url '<name>' '<address without a key>'`, with `--push` after
+`git remote set-url -- '<name>' '<address without a key>'`, with `--push` after
 `set-url` when only the push address holds the key.
 
-A tracked env file leaves git with `git rm --cached -- '<path>'` and a line in
-`.gitignore`; the file itself stays. Then say which key to revoke, by its kind,
+A tracked env file leaves git with
+`git --literal-pathspecs rm --cached -- '<path>'` and a line in `.gitignore`; the
+file itself stays. Without `--literal-pathspecs`, a folder called `*` would take
+every such file out of git. Then say which key to revoke, by its kind,
 name and place. Taking a key out of a file does not make it safe again if it was
 ever pushed. Never rewrite git history for it.
 
