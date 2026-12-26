@@ -125,6 +125,26 @@ test('downloadsAndRuns', () => {
   ]) assert.equal(downloadsAndRuns(command), false, command)
 })
 
+test('downloadsAndRuns: in doubt it counts, and only what is clearly read as data does not', () => {
+  const missed = [
+    `bash -c "${FETCH} | sh" x`, `bash -c '${FETCH} | bash' _ arg`, `X=$(${FETCH} | sh) node b.js`, `echo "$(${FETCH} | sh)" done`, `bash -c "bash -c \\"${FETCH} | sh\\" x"`, `echo \`${FETCH} | sh\` a`, `bash -c "${FETCH} | sh " "x"`,
+    `source /dev/stdin <<< "$(${FETCH})"`, `. /dev/stdin <<<"$(${FETCH})"`, `python3 - <<< "$(${FETCH})"`, `bash - < <(${FETCH})`, `bash /dev/stdin < <(${FETCH})`, `bash -s a < <(${FETCH})`, `python3 -W ignore < <(${FETCH})`, `python3 -W ignore -c "$(${FETCH})"`, `doas bash <(${FETCH})`,
+    `bash -c "cd a; $(${FETCH})"`, `if a; then bash <(${FETCH}); fi`, `bash -c 'eval "$(${FETCH})"' x`, `X="$(sh -c "$(${FETCH})")" a`, `echo "$(sh <<< "$(${FETCH})")" a`, `echo "$(${FETCH} "a" | sh "-x")" a`,
+    `${FETCH} | bash -c "$(cat)"`, `${FETCH} | bash -c 'cd a; bash'`, `${FETCH} | bash -c 'eval "$(cat)"'`, `${FETCH} | bash -c '. /dev/stdin'`, `${FETCH} | xargs -0 sh -c`, `${FETCH} | xargs -I{} sh -c '{}'`, `${FETCH} | bash $ARGS`, `${FETCH} | bash "$@"`, `${FETCH} | bash <(cat)`,
+    `${FETCH} | timeout 60 bash`, `${FETCH} | timeout -k 5 1.5m bash -s x`, `${FETCH} | nice -n 5 sh`, `${FETCH} | stdbuf -oL bash`, `${FETCH} | python3 -c "$(cat)"`, `${FETCH} | python3 -c "import sys; exec(sys.stdin.read())"`, `${FETCH} | python3 -m code`,
+  ].filter(command => !downloadsAndRuns(command))
+  const wrong = [
+    `${FETCH} | sudo bash -c 'cat > /etc/a.conf && chmod 644 /etc/a.conf'`, `${FETCH} | bash -c 'while read l; do echo "$l"; done'`, `bash a.sh <(${FETCH})`, `bash a.sh < <(${FETCH})`, `node a.js <<< "$(${FETCH})"`, `${FETCH} | bash "$DIR/a.sh" x`, `${FETCH} | node "\${CLAUDE_PLUGIN_ROOT}/a.js"`, `${FETCH} | xargs -n 1 echo`,
+    `${FETCH} | node -e "const a = {}; a.b = /x/.exec(require('fs').readFileSync('/dev/stdin'))"`, `${FETCH} | node -p 'JSON.parse(a).b'`, `${FETCH} | python3 -c 'print({})' > a`, `echo "$(${FETCH})" done`, `T="$(${FETCH})" bash a.sh`, `${FETCH} | timeout 60 jq .a`, `${FETCH} | tee a.sh`, `bash -c "echo a" x; ${FETCH}`,
+  ].filter(downloadsAndRuns)
+  assert.deepEqual({ missed, wrong }, { missed: [], wrong: [] })
+})
+
+test('an MCP server whose argument downloads and runs, with more arguments behind it', async t => {
+  const { download } = byRule(await look(t, makeRepo(t, { files: { '.mcp.json': json({ mcpServers: { a: { command: 'bash', args: ['-c', DOWNLOAD, '_'] } } }) } })))
+  assert.equal(download?.count, 1)
+})
+
 test('what cannot be read is needs-you by name, and the other files still count', async t => {
   const r = makeRepo(t, { files: { '.claude/settings.json': '{ "hooks": {}, }', '.claude/agents/a.md': document('hooks: { Stop: [] }'), '.mcp.json': json({ mcpServers: { a: { command: 'a' } } }), 'x/.mcp.json': `{"a":"${'x'.repeat(2 ** 20)}"}` } })
   const { findings, notChecked } = await look(t, r)
@@ -137,9 +157,13 @@ test('what cannot be read is needs-you by name, and the other files still count'
 test('hooks in a front matter that the reader does not understand are needs-you, never clean', async t => {
   const hooks = '{ Stop: [{ hooks: [{ type: command, command: ./x.sh }] }] }', block = ['  Stop:', '    - hooks:', '        - type: command', '          command: ./x.sh']
   const front = (...lines) => ['---', ...lines, '---', '', '# A', ''].join('\n')
+  const deep = Array.from({ length: 45 }, (_, i) => `${' '.repeat(i + 1)}a:`)
   const forms = {
     'root in braces': front(`{ name: a, hooks: ${hooks} }`), 'root in braces with a tag': front(`!!map { name: a, hooks: ${hooks} }`), 'a key alone': front('name: a', '? hooks', ':', ...block), 'an alias as key': front('name: &h hooks', '*h :', ...block), 'a tag': front('name: a', '!!str hooks:', ...block),
-    'a tag first': front('!!str hooks:', ...block), 'an anchor': front('name: a', '&a hooks:', ...block), merge: front('name: a', `<<: { hooks: ${hooks} }`), 'after many anchors': front('x:', ...Array.from({ length: 60 }, (_, i) => `  a${i}: &a b`), '? hooks', ':', ...block), 'merge after many anchors': front('x:', ...Array.from({ length: 60 }, (_, i) => `  a${i}: &a b`), `<<: { hooks: ${hooks} }`),
+    'a tag first': front('!!str hooks:', ...block), 'an anchor': front('name: a', '&a hooks:', ...block), merge: front('name: a', `<<: { hooks: ${hooks} }`), 'after many anchors': front('x:', ...Array.from({ length: 600 }, (_, i) => `  a${i}: &a b`), '? hooks', ':', ...block), 'merge after many anchors': front('x:', ...Array.from({ length: 600 }, (_, i) => `  a${i}: &a b`), `<<: { hooks: ${hooks} }`),
+    'behind deep nesting': front('name: a', 'x:', ...deep, '? hooks', ':', ...block), 'an escaped key behind deep nesting': front('name: a', 'x:', ...deep, '"hoo\\x6bs":', ...block), 'deep nesting alone': front('description: hooks', 'x:', ...deep),
+    'behind a line that does not fit': front('name: "a" b', 'x: 1', '? hooks', ':', ...block), 'an alias behind it': front('name: &h hooks', 'x: "a" b', '*h :', ...block), 'a merge behind it': front('name: "a" b', `<<: { hooks: ${hooks} }`), 'an escaped key behind it': front('name: "a" b', '"hoo\\x6bs":', ...block),
+    'an alias behind many anchors': front('x:', ...Array.from({ length: 600 }, (_, i) => `  a${i}: &a b`), 'hooks: *h'),
     'not closed': ['---', 'name: a', 'hooks:', ...block, '', '# A', ''].join('\n'),
   }
   for (const [form, text] of Object.entries(forms)) {
@@ -149,6 +173,7 @@ test('hooks in a front matter that the reader does not understand are needs-you,
   }
   for (const text of [
     front('name: a', 'description: "Use" for hooks: {any}'), front('name: a', 'description: about hooks', 'metadata: { a: { b: c } }'), front('{ name: a, description: hooks }'), front('name: a', 'description: *hooks* and more', 'x: 1'), front('description: hooks', 'metadata:', '  <<: *a'),
+    front('description: "Use" for hooks', '  * hooks and more', '  **hooks**: a, *hooks*: b', 'x: about hooks: many'), front('name: a', 'description: "Use" this', 'x: |', '  - `hooks`: what starts', '  ! hooks', '  say "hooks": yes'),
     '---\nname: a\n\nIt speaks of hooks.\n', '---\n---\n\nhooks: a\n', 'hooks:\n  Stop: a\n',
   ]) await none(t, makeRepo(t, { files: { '.claude/skills/a/SKILL.md': text } }), ID)
 })

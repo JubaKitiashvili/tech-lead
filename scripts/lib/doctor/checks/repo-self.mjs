@@ -144,7 +144,7 @@ function inFrontMatter(text) {
   if (!isAbout) {
     const lines = own.split(/\r\n|\r|\n/), first = lines.find(line => /^[ \t]*[^ \t#]/.test(line)) ?? ''
     const mayHide = gaps.length > 0 && (gaps.some(gap => ['an escaped character', 'a merge key'].includes(gap.what) && !gap.path.length)
-      || HIDES_KEYS.test(first) || (!root && HIDES_KEYS.test(lines[gaps.at(-1).line - 1])))
+      || /^[ \t]*[?*&!{]/.test(first) || (!root && (gaps.at(-1).what === 'very deep nesting' || lines.slice(gaps.at(-1).line - 1).some(line => MAY_BE_KEY.test(line)))))
     return { things: [], ...(mayHide && { why: UNKNOWN_FORM }) }
   }
   const near = gaps.filter(gap => !root || ['hooks', 'mcpServers', undefined].includes(gap.path[0]))
@@ -152,12 +152,14 @@ function inFrontMatter(text) {
   return { things: linesFor([...hooksIn(hooks), ...listOf(mcpServers).flatMap(serversIn)], () => strings), ...(near.length && { why: UNKNOWN_FORM }) }
 }
 const NAMES_THEM = /^[ \t]*["']?(?:hooks|mcpServers)["']?[ \t]*:/m
-const HIDES_KEYS = /^[ \t]*[?*&!{]/ // a line on which a key can stand in another form
+// A line that the reader did not reach, with a key in another form: ? a, *a :, &a a:, !a a:, {a: b}, <<: a, "\x61": b.
+const MAY_BE_KEY = /^[ \t]*(?:\?(?:[ \t]|$)|\*[^\s*]+[ \t]*:(?:[ \t]|$)|[&!][^\s]*[ \t].*:(?:[ \t]|$)|\{.*(?:hooks|mcpServers)|["']?<<["']?[ \t]*:|"[^"\\]*\\.*"[ \t]*:)/
 const UNKNOWN_FORM = 'its beginning has a form that the scan does not know'
 
 // The line of a command matters only when it is reported by itself.
 function linesFor(things, strings) {
-  const loud = things.filter(({ parts }) => parts.length && downloadsAndRuns(parts.join(' ')))
+  // An argument by itself too: bash -c 'curl ... | sh' has lost its quotes here.
+  const loud = things.filter(({ parts }) => parts.length && [parts.join(' '), ...parts].some(downloadsAndRuns))
   if (!loud.length) return things
   const lines = new Map()
   for (const { value, line } of strings()) if (!lines.has(value)) lines.set(value, line)
@@ -168,60 +170,145 @@ function linesFor(things, strings) {
 // ---------------------------------------------------------------- downloads
 
 const FETCHES = /(?:^|[^\w.-])(?:curl|wget)(?![\w-]|\.\w)/
-const INTERPRETER = '(?:(?:ba|z|da|k|fi)?sh|\\$\\{?SHELL\\}?|python[\\d.]*|node|bun|deno|ruby|perl|php|osascript|source|\\.)'
-// A substitution that is itself the program: bash <(curl ...), sh -c "$(curl ...)", sh <<< "$(curl ...)", eval "$(curl ...)".
-const BEGIN = `(?:^|[^\\w.-])${INTERPRETER}"?(?:\\s{1,20}(?:[-+]\\w{0,10}o\\s{1,20}\\w{1,30}|[-+][\\w=.:-]{1,60})){0,8}`
-const FETCHED = '\\s{0,20}(?:sudo\\s)?(?:curl|wget)(?![\\w-]|\\.\\w)', TEXT = `["']?(?:\\$\\(|\`)${FETCHED}`
-const AS_PROGRAM = [`${BEGIN}\\s{0,20}(?:<\\s{1,20})?<\\(${FETCHED}`, `${BEGIN}\\s{1,20}-(?:\\w{0,10}[ceEr]|-eval)\\s{1,20}${TEXT}`, `${BEGIN}\\s{0,20}<<<\\s{0,20}${TEXT}`, `(?:^|[^\\w.-])eval\\s{1,20}${TEXT}`].map(source => new RegExp(source))
+const FETCHED = '\\s{0,20}(?:sudo\\s{1,20})?(?:[\\w./~-]{0,100}/)?(?:curl|wget)(?![\\w-]|\\.\\w)'
+const FETCHED_TEXT = new RegExp(`(?:^|[;&|\\n])\\s{0,20}(?:\\$\\(|\`)${FETCHED}`), FETCHED_FILE = new RegExp(`^<\\(${FETCHED}`)
+const FETCHED_INPUT = new RegExp(`<\\s{1,20}<\\(${FETCHED}|<<<\\s{0,20}(?:\\$\\(|\`)${FETCHED}`)
+const MARK = '\\\\{0,15}["\'`]' // a quote. One behind backslashes is another one: it belongs to a command inside a text
+const PARTS = new RegExp(`${MARK}|\\\\[^]|[()]|&&|\\|\\||\\|&?|[;\\n]`, 'g')
+const MAX_INSIDE = 50 // quotes and brackets around a command
+const MAX_COMMAND = 4000 // characters
 
+// The rule: what is downloaded and reaches a shell or an interpreter counts. The only excuses are in isData.
 export function downloadsAndRuns(command) {
   if (!FETCHES.test(command)) return false
-  if (AS_PROGRAM.some(re => re.test(command))) return true
-  for (const line of command.replace(/\\\r?\n/g, ' ').split(/&&|\|\||[;\n]/)) {
-    const stages = line.split(/\|&?/), first = stages.findIndex(stage => FETCHES.test(stage))
-    if (first !== -1 && stages.slice(first + 1).some(runsItsInput)) return true
+  const text = command.replace(/\\\r?\n/g, ' '), around = []
+  let start = 0, hasFetched = false
+  if (runsDownload(text, 0, around, false)) return true
+  for (const { 0: part, index } of text.matchAll(PARTS)) {
+    const next = index + part.length
+    let isPiped = false
+    if (part === ')') { if (around.at(-1) === '(') around.pop(); continue }
+    if (/["'`]$/.test(part) || part === '(') {
+      const open = part === '(' ? -1 : closes(part, around)
+      if (open !== -1) { around.length = open; continue }
+      const isText = part === '(' && around.length > 0 && around.at(-1) !== '(' && !/[$<]/.test(text[index - 1])
+      if (isText || around.length >= MAX_INSIDE) continue
+      around.push(part)
+    } else if (part[0] === '\\') continue
+    else {
+      hasFetched ||= FETCHES.test(text.slice(start, index))
+      start = next
+      isPiped = part === '|' || part === '|&'
+      if (!isPiped) hasFetched = false
+    }
+    if (runsDownload(text, next, around, isPiped && hasFetched)) return true
   }
   return false
 }
 
-const MAX_STAGE = 4000 // characters of one command behind a pipe
-// Words in front of the program, and their options that take the next word.
-const WRAPPERS = { sudo: /^-(?:[ABbEeHiKknPSsVv]*[CDghpRrTtUu]|-(?:user|group|host|prompt|chdir|chroot|role|type|other-user|close-from|command-timeout))$/, exec: /^-[cl]*a$/, env: /^-(?:[CPu]|-(?:unset|chdir))$/, command: null, nohup: null, xargs: /^-[0rtpx]*[adEILnPRSs]$/, time: /^-[fo]$/ }
-// code: the program is this option or its value, not the input. value: the next word belongs to the option.
-const SHELLS = { code: /^-[A-Za-z]*c/, value: /^(?:[-+][A-Za-z]*[oO]|--(?:rcfile|init-file))$/ }
-const LANGUAGES = [
-  [/^python[\d.]*$/, { code: /^-[A-Za-z]*?[cm]/, value: /^-[A-Za-z]*[WX]$/ }],
-  [/^(?:node|bun|deno)$/, { code: /^(?:-[pe]+|-c|--(?:eval|print|check)(?:=.*)?)$/, value: /^(?:-[rC]|--(?:require|import|loader|experimental-loader|input-type|conditions|env-file))$/ }],
-  [/^ruby$/, { code: /^-(?![CEIKrTWx])\w*e/, value: /^-[CEIr]$/ }], [/^perl$/, { code: /^-(?![CDIMmx])\w*[eE]/, value: /^-I$/ }],
-  [/^php$/, { code: /^-[BEFRfr]/, value: /^-[cd]$/ }], [/^osascript$/, { code: /^-e/, value: /^-[ls]$/ }], [/^(?:source|\.)$/, { code: /^$/, value: /^$/ }],
-]
-const INPUT = /^(?:-|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)$/
+// The place in around of the quote that this one closes, or -1. In "$(a "b")" the inner ones begin anew.
+function closes(mark, around) {
+  const at = around.lastIndexOf(mark)
+  return mark.endsWith('"') && at < around.lastIndexOf('(') ? -1 : at
+}
 
-// Does this command, behind a pipe, take its program from there? Not when it is given a file or a text to run.
-function runsItsInput(stage) {
-  const [own] = stage.slice(0, MAX_STAGE).split(/(?<![<>])&(?!>)/) // up to a & that sends it to the background
-  const words = (own.match(/(?:"[^"]*"|'[^']*'|[^\s"']|["'])+/g) ?? []).map(word => (/^(?:""|'')$/.test(word) ? word : word.replace(/^["'`({]+|["'`)]+$/g, ''))).filter(Boolean)
-  const nameOf = word => word?.slice(word.lastIndexOf('/') + 1) ?? ''
+// Does the command that begins here run what is downloaded: from its input, or as its text or file?
+function runsDownload(text, from, around, isPiped) {
+  const { words, isCut } = wordsFrom(text, from, around), isFed = FETCHED_INPUT.test(words.join(' ')), first = isPiped ? programAt(words) : -1
+  return words.some((word, at) => {
+    const program = programOf(words, at)
+    if (!program) return false
+    if (FETCHED_TEXT.test(program.text ?? '') || FETCHED_FILE.test(program.file ?? '')) return true
+    return (isFed || at === first) && !isData(program, isCut)
+  })
+}
+
+// The words of one command, without their quotes. It ends at a separator, or where what stands around it ends.
+function wordsFrom(text, from, around) {
+  const words = [], end = Math.min(text.length, from + MAX_COMMAND), mark = new RegExp(MARK, 'y')
+  let word = null, quote = null, depth = 0, at = from
+  const put = more => { word = (word ?? '') + more }
+  const close = () => { if (word !== null) words.push(word); word = null }
+  for (; at < end; at++) {
+    const c = text[at]
+    mark.lastIndex = at
+    const found = /["'`\\]/.test(c) ? mark.exec(text)?.[0] : undefined
+    if (found) {
+      if (closes(found, around) !== -1) break
+      put(found.endsWith('`') ? '`' : quote === null || quote === found ? '' : found)
+      quote = quote === null ? found : quote === found ? null : quote
+      at += found.length - 1
+    } else if (quote !== null) put(c)
+    else if (c === '\\') put(text[++at] ?? '')
+    else if (c === '(') { if (word !== null || words.length) { depth++; put(c) } }
+    else if (c === ')') { if (!depth) break; depth--; put(c) }
+    else if (depth) put(c)
+    else if (/[\n;|]/.test(c) || (c === '&' && !/[<>]/.test(text[at - 1] ?? '') && text[at + 1] !== '>') || (c === '#' && word === null)) break
+    else if (/\s/.test(c)) close()
+    else put(c)
+  }
+  close()
+  return { words, isCut: quote !== null || (at >= end && end < text.length) }
+}
+
+// Words in front of a command, and their options that take the next word.
+const NOTHING = /^(?:\{|!|if|then|else|elif|do|while|until)$/
+const WRAPPERS = {
+  sudo: /^-(?:[ABbEeHiKknPSsVv]*[CDghpRrTtUu]|-(?:user|group|host|prompt|chdir|chroot|role|type|other-user|close-from|command-timeout))$/, exec: /^-[cl]*a$/, env: /^-(?:[CPu]|-(?:unset|chdir))$/, command: null, nohup: null, xargs: /^-[0rtpx]*[adEILnPRSs]$/, time: /^-[fo]$/,
+  timeout: /^-(?:[ks]|-(?:signal|kill-after))$/, nice: /^-(?:n|-adjustment)$/, stdbuf: /^-(?:[ioe]|-(?:input|output|error))$/,
+}
+const nameOf = word => word?.slice(word.lastIndexOf('/') + 1) ?? ''
+
+function programAt(words) {
   let at = 0
   for (let options; at < words.length; at++) {
     const word = words[at], name = nameOf(word)
     if (Object.hasOwn(WRAPPERS, name)) options = WRAPPERS[name]
     else if (options?.test(word)) at++
-    else if (!word.startsWith('-') && !/^\w+=/.test(word)) break
+    else if (!word.startsWith('-') && !/^\w+=/.test(word) && !NOTHING.test(word) && !/^[\d.]+[smhd]?$/.test(word)) break
   }
-  const name = nameOf(words[at]), isShell = /^(?:(?:ba|z|da|k|fi)?sh|\$\{?SHELL\}?)$/.test(name)
-  const { code, value } = isShell ? SHELLS : LANGUAGES.find(([re]) => re.test(name))?.[1] ?? {}
-  if (!code) return false
-  for (at++; at < words.length; at++) {
-    const word = words[at]
-    if (word[0] === '#') return true
-    if (INPUT.test(word) || (isShell && /^-[A-Za-z]*s/.test(word) && !code.test(word))) return true
-    if (code.test(word)) return false
-    if (/^(?:\d*|&)[<>]/.test(word)) { if (/^[\d&]*[<>]+$/.test(word)) at++ } // a file for its output, no argument
-    else if (value.test(word)) at++
-    else if (!/^[-+]/.test(word) && !(word === 'run' && /^(?:bun|deno)$/.test(name))) return false
+  return at
+}
+
+// code: the program is what this option brings with it, or the next word. value: the next word belongs to the option.
+const NEVER = /(?!)/
+const SHELL = { isShell: true, code: /^-[A-Za-z]*c[A-Za-z]*()$/, value: /^(?:[-+][A-Za-z]*[oO]|--(?:rcfile|init-file))$/ }
+const INTERPRETERS = [
+  [/^(?:(?:ba|z|da|k|fi)?sh|\$\{?SHELL\}?)$/, SHELL], [/^(?:source|\.)$/, { isShell: true, code: NEVER, value: NEVER }],
+  [/^python[\d.]*$/, { code: /^-[A-Za-z]*?[cm](.*)$/, module: /^-[ABbdEIiOPqSsuvx]*m/, value: /^-[A-Za-z]*[WX]$/ }],
+  [/^(?:node|bun|deno)$/, { code: /^(?:-p?e|-p|--(?:eval|print))(?:=(.*))?$/, value: /^(?:-[rC]|--(?:require|import|loader|experimental-loader|input-type|conditions|env-file))$/ }],
+  [/^ruby$/, { code: /^-(?![CEIKrTWx])\w*?e(.*)$/, value: /^-[CEIr]$/ }], [/^perl$/, { code: /^-(?![CDIMmx])\w*?[eE](.*)$/, value: /^-I$/ }],
+  [/^php$/, { code: /^-[BEFRfr](.*)$/, value: /^-[cd]$/ }], [/^osascript$/, { code: /^-e(.*)$/, value: /^-[ls]$/ }],
+]
+const INPUT = /^(?:-|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)$/
+
+// What the interpreter at this place runs: {text}, {file}, or neither: its input. null when none stands there.
+function programOf(words, at) {
+  const name = nameOf(words[at])
+  if (name === 'eval') return { isShell: true, text: words.slice(at + 1).join(' ') }
+  const own = INTERPRETERS.find(([re]) => re.test(name))?.[1]
+  if (!own) return null
+  for (let i = at + 1; i < words.length; i++) {
+    const word = words[i], code = own.code.exec(word)
+    if (code) return { isShell: own.isShell, isModule: own.module?.test(word), text: code[1] || words.slice(i + 1).find(next => !/^[-+]/.test(next)) }
+    if (INPUT.test(word) || (own.isShell && /^-[A-Za-z]*s/.test(word))) return {}
+    if (/^(?:\d*|&)[<>](?!\()/.test(word)) { if (/^[\d&]*[<>]+$/.test(word)) i++ } // where its input or output goes, no argument
+    else if (own.value.test(word)) i++
+    else if (!/^[-+]/.test(word) && !(word === 'run' && /^(?:bun|deno)$/.test(name))) return { file: word }
   }
-  return true
+  return {}
+}
+
+// The excuses, a closed list: a script file, a text that does not run its input, and modules that only convert.
+const ONLY_VARIABLE = /^\$(?:\w+|\{[^}]*\}|[@*])$/
+const CONVERTS = /^(?:json|json\.tool|base64|gzip|zipfile|tarfile|quopri)$/
+const RUNS_MORE = /\$\(|`|<\(|\{\}|\/dev\/stdin|\/dev\/fd\/0|(?:^|[^\w.-])(?:(?:ba|z|da|k|fi)?sh|\$\{?SHELL|python[\d.]*|node|bun|deno|ruby|perl|php|osascript|source|eval|\.)(?![\w./=-])/
+
+function isData({ text, file, isShell, isModule }, isCut) {
+  if (file !== undefined) return !ONLY_VARIABLE.test(file) && !/\$\(|`|<\(|\{\}/.test(file)
+  if (!text || ONLY_VARIABLE.test(text)) return false
+  if (isModule) return CONVERTS.test(text)
+  return isShell ? !isCut && !RUNS_MORE.test(text) : !/^\s*(?:\$\(|`|\{\}$)|(?<![.\w])(?:eval|exec)\b/.test(text)
 }
 
 // ---------------------------------------------------------------- findings

@@ -8,7 +8,8 @@
 //   root   a node, or null for an empty text or when the reader had to stop
 //   gaps   the forms that it does not know: what is a fixed phrase, path the keys above it. With a gap and a
 //          root the rest of the file was read, and only the value there is missing. Without a root the last gap is
-//          where the reader stopped. The others are cut off after MAX_GAPS, except those with an empty path
+//          where the reader stopped. After MAX_GAPS only those with an empty path follow, and the first of them
+//          says that the list was cut
 // node = {type: 'map', line, entries: [{key, line, value: node}]} | {type: 'list', line, items: [node]}
 //      | {type: 'text', line, text, isFolded, isExact}
 //   text      with a line break wherever the file has one. isFolded: YAML makes spaces of them. isExact:
@@ -16,7 +17,7 @@
 // valueOf(node, key) -> the node below this key of a map, or undefined
 // plainOf(node, onText?) -> the same as objects without a prototype, arrays and strings. onText(text, line)
 const MAX_DEPTH = 40
-const MAX_GAPS = 50
+const MAX_GAPS = 500
 
 export const valueOf = (node, key) => (node?.type === 'map' ? node.entries.find(e => e.key === key)?.value : undefined)
 
@@ -56,7 +57,10 @@ export function readYaml(text) {
   const lines = text.replace(/^\ufeff/, '').split(/\r\n|\r|\n/), gaps = [], path = []
   let at = 0, depth = 0, isBegun = false
   const add = what => gaps.push({ line: Math.min(at + 1, lines.length), what, path: [...path] })
-  const gap = what => { if (gaps.length < MAX_GAPS || !path.length) add(what) }
+  const gap = what => {
+    if (gaps.length === MAX_GAPS) gaps.push({ line: at + 1, what: 'more of them than the scan lists', path: [] })
+    if (gaps.length < MAX_GAPS || !path.length) add(what)
+  }
   const stop = what => { add(what); throw STOP }
   const textNode = (value, line, more) => ({ type: 'text', line, text: value, isFolded: false, isExact: true, ...more })
 
