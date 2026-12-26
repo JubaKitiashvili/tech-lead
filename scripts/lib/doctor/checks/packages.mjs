@@ -13,8 +13,8 @@ import path from 'node:path'
 import { askNpm, askOsv, SEVERITIES } from '../advisories.mjs'
 import { finding } from '../finding.mjs'
 import { LOCKFILES, lockVersion, readLock } from '../lockfiles.mjs'
-import { placesIn, registriesOf } from '../manifests.mjs'
 import { readInside, statInside } from '../read.mjs'
+import { registriesOf } from '../registries.mjs'
 import { isTestPath } from '../test-paths.mjs'
 import { NPM, PYTHON } from '../versions.mjs'
 import { hereTarget, pause, SECURITY } from './config-common.mjs'
@@ -70,47 +70,16 @@ function* withDependencies(ctx, files) {
 
 // ---------------------------------------------------------------- one lockfile
 
-// Every file in which npm or pnpm of this owner may name a registry. What cannot be followed or read makes
-// isWhole false, and then no name of unknown origin is sent.
+// Every place where npm or pnpm of this owner may name a registry for this folder.
 function registriesFor(ctx, folder) {
-  let isWhole = true
-  const rc = [], yaml = [], seen = new Set()
-  const read = (root, file, into) => {
-    const { ok, text, why } = readInside(root, file)
-    if (ok) into.push(text)
-    else if (why !== 'missing') isWhole = false
-    return ok ? text : ''
-  }
-  for (const at of upwards(folder)) read(ctx.repo.top, join(at, '.npmrc'), rc)
-  read(ctx.repo.top, join(folder, 'pnpm-workspace.yaml'), yaml)
-
-  // A file of the owner, and those that it leads to.
-  const readOwn = (file, into = rc) => {
-    if (seen.has(file)) return
-    seen.add(file)
-    for (const [key, value] of placesIn(read(dirname(file), basename(file), into))) follow(key, value)
-  }
-  const follow = (key, value) => {
-    const place = value.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/)/, () => ctx.home)
-    if (!place.startsWith('/') || /[$\0]/.test(place)) isWhole = false
-    else readOwn(path.posix.normalize(key === 'prefix' ? `${place}/etc/npmrc` : place))
-  }
-  readOwn(join(ctx.home, '.npmrc'))
-  for (const [key, value] of Object.entries(ctx.env)) {
-    const [, name] = /^p?npm_config_(.+)$/i.exec(key) ?? []
-    if (!name) continue
-    if (/^(?:@.+:)?registry$/i.test(name)) rc.push(`${name.toLowerCase()}=${value}`)
-    else for (const [place, to] of placesIn(`${name.replaceAll('_', '')}=${value}`)) follow(place, to)
-  }
-  // npm's global settings lie beside the folder of its program, which is on the PATH.
-  for (const bin of (ctx.env.PATH ?? '').split(':')) if (bin.startsWith('/')) follow('prefix', dirname(path.posix.normalize(bin).replace(/(?<=.)\/$/, '')))
-  if (ctx.env.PREFIX) follow('prefix', ctx.env.PREFIX)
-  const folders = [join(ctx.home, '.config'), join(ctx.home, 'Library/Preferences'), ...(ctx.env.XDG_CONFIG_HOME ? [ctx.env.XDG_CONFIG_HOME] : [])]
-  for (const at of folders) for (const [file, into] of [['rc', rc], ['config.yaml', yaml]]) {
-    if (at.startsWith('/')) readOwn(join(at, 'pnpm', file), into)
-    else isWhole = false
-  }
-  return registriesOf({ rc, yaml, isWhole })
+  const { env, home } = ctx, config = [join(home, '.config'), join(home, 'Library/Preferences'), ...(env.XDG_CONFIG_HOME ? [path.resolve(home, env.XDG_CONFIG_HOME)] : [])]
+  return registriesOf({
+    env, home,
+    project: upwards(folder).flatMap(at => [['rc', join(at, '.npmrc')], ['yaml', join(at, 'pnpm-workspace.yaml')]]),
+    owner: [['rc', join(home, '.npmrc')], ...config.flatMap(at => [['rc', join(at, 'pnpm/rc')], ['yaml', join(at, 'pnpm/config.yaml')]])],
+    // A link in the path of a folder of the owner is in order, one in the place of the file is not followed.
+    read: (file, isOwners) => (isOwners ? readInside(dirname(file), basename(file)) : readInside(ctx.repo.top, file)),
+  })
 }
 
 function readOne(ctx, file) {
@@ -214,11 +183,11 @@ async function adviceFor(parts, services) {
         else advice.set(one.key, step)
       }
       if (!next.length) break
-      const answer = await ask(next.map(({ name, at }) => ({ name, version: at }))), found = hitsByKey(answer)
+      const answer = await ask(next.map(({ name, at }) => ({ name, version: at }))), found = hitsByKey(answer), unread = new Set(answer.unread.map(keyOf))
       open = []
       for (const one of next) {
-        const hits = found.get(keyOf({ name: one.name, version: one.at }))
-        if (!answer.ok || answer.unread.length) advice.set(one.key, { isUnknown: true })
+        const key = keyOf({ name: one.name, version: one.at }), hits = found.get(key)
+        if (!answer.ok || unread.has(key)) advice.set(one.key, { isUnknown: true })
         else if (hits) open.push({ ...one, hits })
         else advice.set(one.key, { to: one.at })
       }

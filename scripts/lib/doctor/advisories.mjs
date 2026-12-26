@@ -80,11 +80,10 @@ export async function askNpm(packages, options) {
     if (Buffer.byteLength(body) > MAX_BODY) throw failed('too-big')
     const said = await jsonFrom(options, NPM_URL, body)
     need(said !== null && typeof said === 'object' && !Array.isArray(said))
-    for (const [name, list] of Object.entries(said)) {
-      need(Object.hasOwn(question, name) && Array.isArray(list))
-      for (const x of list) need(isText(x?.url) && isText(x.vulnerable_versions) && Array.isArray(x.cwe ?? []) && GHSA.test(idIn(x.url)))
-    }
-    for (const { name, version } of asked) hits.push(...hitsOf(name, version, own(said, name) ?? []))
+    const lists = Object.entries(said), isGood = x => isText(x?.url) && isText(x.vulnerable_versions) && Array.isArray(x.cwe ?? []) && GHSA.test(idIn(x.url))
+    need(lists.every(([name, list]) => Object.hasOwn(question, name) && Array.isArray(list)))
+    for (const { name, version } of asked) hits.push(...hitsOf(name, version, (own(said, name) ?? []).filter(isGood)))
+    need(lists.every(([, list]) => list.every(isGood)))
   })
   return { ...answer, partly: packages.filter(p => isRight(p) && isPrerelease(p.version)) }
 }

@@ -3,13 +3,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { LOCKFILES, lockVersion } from '../../scripts/lib/doctor/lockfiles.mjs'
-import { registriesOf } from '../../scripts/lib/doctor/manifests.mjs'
+import { registriesOf } from '../../scripts/lib/doctor/registries.mjs'
 import { endOf, inRange, neighbours, NPM, PYTHON } from '../../scripts/lib/doctor/versions.mjs'
 import { entry, FILE, leads, LOCK, MANIFESTS, npmLock, projectOf, read } from './packages-fixture.mjs'
 
 const clean = lock => assert.deepEqual([lock.ok, lock.reason, lock.unknownLines, lock.missing, lock.older, lock.unread], [true, undefined, [], 0, [], []])
 const namesIn = lock => lock.packages.map(p => `${p.name} ${p.version}`).sort()
-const settings = more => registriesOf({ rc: [], yaml: [], isWhole: true, ...more })
+// Files by path; those below /home are the owner's. A text that is no text is why it cannot be read.
+const settings = (files = {}, env = {}) => {
+  const list = isOwners => Object.keys(files).filter(file => file.startsWith('/home/') === isOwners && !file.includes('/more/')).map(file => [file.endsWith('.yaml') ? 'yaml' : 'rc', file]), asked = []
+  const read = file => { asked.push(file); const text = files[file]; return typeof text === 'string' ? { ok: true, text } : { ok: false, why: text?.why ?? 'missing' } }
+  return { ...registriesOf({ project: list(false), owner: list(true), env, home: '/home', read }), asked }
+}
 
 test('npm: nested versions, a workspace, a link, an alias (npm:other@1), the dev flag', () => {
   const lock = read('npm')
@@ -195,31 +200,47 @@ test('a manifest that cannot be read is said, one that belongs to nobody here is
 // ---------------------------------------------------------------- where a package comes from
 
 test('registries: another one in any file or variable counts, and none lifts it; scopes; token lines are skipped', () => {
-  const token = ['//registry.npmjs.org/:_auth', 'Token=x'].join(''), other = 'registry=https://npm.example.com/', npmjs = 'registry=https://registry.npmjs.org/'
-  const table = [
-    [{}, false, []],
-    [{ rc: [`${token}\n${npmjs}`] }, false, []],
-    [{ rc: ['registry = "https://npm.example.com/"'] }, true, []],
-    [{ rc: ['registry=${NPM_REGISTRY}'] }, true, []],
-    [{ rc: ['registry=https://registry.npmjs.org.example.com/'] }, true, []],
-    [{ rc: ['registry=https://registry.npmjs.org/company/'] }, true, []],
+  const token = ['//registry.npmjs.org/:_auth', 'Token=x'].join(''), other = 'registry=https://npm.example.com/', npmjs = 'registry=https://registry.npmjs.org/', mine = '/home/.npmrc', yaml = 'pnpm-workspace.yaml'
+  for (const [files, isOther, scopes = [], env] of [
+    [{}, false], [{ '.npmrc': `${token}\n; ${other}\n#${other}\n\nsave-exact=true\nregistry-supports-time-field=true\n${npmjs}`, [mine]: `${token.replace('=x', '=${TOKEN}')}\r\n${npmjs}\r\n`, [yaml]: 'packages:\n  - libs/*\n' }, false],
+    [{ '.npmrc': 'registry = "https://npm.example.com/"' }, true], [{ '.npmrc': 'registry=${NPM_REGISTRY}' }, true], [{ '.npmrc': 'registry=https://registry.npmjs.org.example.com/' }, true], [{ '.npmrc': 'registry=https://registry.npmjs.org/company/' }, true],
+    [{ '.npmrc': `${npmjs} ; mine` }, true], [{ '.npmrc': 'registry=' }, true], [{ '.npmrc': 'registry' }, true],
     // The project names npmjs, the owner a private one, and the other way round.
-    [{ rc: [npmjs, other] }, true, []],
-    [{ rc: [other, npmjs] }, true, []],
-    [{ rc: [`${other}\n${npmjs}`] }, true, []],
-    [{ rc: ['@Demo:registry=https://npm.example.com/', `@demo:${npmjs}`] }, false, ['@demo']],
-    [{ rc: [`@demo:${npmjs}`] }, false, []],
-    [{ yaml: ['registries:\n  default: https://npm.example.com/\n  "@demo": https://npm.example.com/\n'] }, true, ['@demo']],
-    [{ yaml: ['registry: https://npm.example.com/\n'], rc: [npmjs] }, true, []],
-    [{ yaml: ['packages: []\n', 'namedRegistries:\n  work: https://npm.example.com/\n'] }, true, []],
-  ]
-  for (const [given, isOther, scopes] of table) {
-    const got = settings(given)
-    assert.deepEqual([got.isOther, [...got.scopes], got.isUnread], [isOther, scopes, false], JSON.stringify(given))
+    [{ '.npmrc': npmjs, [mine]: other }, true], [{ '.npmrc': other, [mine]: npmjs }, true], [{ '.npmrc': `${other}\n${npmjs}` }, true], [{ [mine]: other }, true, [], { npm_config_registry: 'https://registry.npmjs.org/' }],
+    [{ [mine]: '@Demo:registry=https://npm.example.com/', '.npmrc': `@demo:${npmjs}` }, false, ['@demo']], [{ '.npmrc': `@demo:${npmjs}` }, false],
+    [{ [yaml]: 'registries:\n  default: https://npm.example.com/\n  "@demo": https://npm.example.com/\n' }, true, ['@demo']], [{ [yaml]: 'registry: https://npm.example.com/\n', '.npmrc': npmjs }, true], [{ [yaml]: 'registry:\n  url: https://registry.npmjs.org/\n' }, true],
+    [{ '/home/.config/pnpm/config.yaml': '"registry": https://npm.example.com/\n' }, true], [{ [yaml]: 'namedRegistries:\n  work: https://npm.example.com/\n' }, true],
+    [{}, true, [], { NPM_CONFIG_REGISTRY: 'https://npm.example.com/' }], [{}, true, [], { pnpm_config_registry: 'https://npm.example.com/' }], [{}, false, ['@demo'], { 'npm_config_@demo:registry': 'https://npm.example.com/' }],
+    // A place that the owner names is read.
+    [{ [mine]: 'prefix=~/more', '/home/more/etc/npmrc': other }, true], [{ [mine]: 'prefix = "${HOME}/more"', '/home/more/etc/npmrc': other }, true], [{ '/home/more/npmrc': other }, true, [], { npm_config_userconfig: '/home/more/npmrc' }], [{ '/home/more/npmrc': other }, true, [], { NPM_CONFIG_GLOBALCONFIG: '/home/more/npmrc' }],
+    [{ '/home/more/etc/npmrc': other }, true, [], { PATH: '/usr/bin:/home/more/bin/' }], [{ '/home/more/etc/npmrc': other }, true, [], { PREFIX: '/home/more' }], [{ '/home/.config/pnpm/config.yaml': 'npmrcAuthFile:\n  ~/more/npmrc # mine\n', '/home/more/npmrc': other }, true],
+    [{ [mine]: 'prefix=/home/more' }, false],
+  ]) {
+    const got = settings(files, env)
+    assert.deepEqual([got.isOther, [...got.scopes], got.isUnread], [isOther, scopes, false], JSON.stringify([files, env]))
   }
-  assert.equal(settings({ isWhole: false }).isUnread, true)
-  assert.equal(settings({ yaml: ['<<<<<<< HEAD\n'] }).isUnread, true)
-  assert.equal(settings({ rc: [`registry=${'x'.repeat(6000)}`] }).isUnread, true)
+})
+
+test('registries: every doubt says that not all settings are known', () => {
+  const mine = '/home/.npmrc', config = '/home/.config/pnpm/config.yaml', yaml = 'pnpm-workspace.yaml', there = { '/home/more/npmrc': '', '/home/more/etc/npmrc': '' }
+  for (const [files, env] of [
+    // A file that cannot be read, or not all of it.
+    [{ [mine]: { why: 'link' } }], [{ '.npmrc': { why: 'too-big' } }], [{ [yaml]: { why: 'special' } }], [{ [mine]: 'prefix=/home/more', '/home/more/etc/npmrc': { why: 'link' } }], [{ '.npmrc': `registry=${'x'.repeat(6000)}` }],
+    [{ [yaml]: '<<<<<<< HEAD\n' }], [{ [config]: 'registries: &all\n  default: https://registry.npmjs.org/\n' }], [{ [config]: 'registries: https://registry.npmjs.org/\n' }],
+    // A place that is more or less than a path.
+    ...['globalconfig=~/more/npmrc ; mine', 'globalconfig = ~/more/npmrc # mine', 'prefix="~/more" ; mine', 'prefix=', 'prefix', 'globalconfig=""', 'prefix=${SOMEWHERE}', 'globalconfig=more/npmrc', 'prefix[]=/home/more', 'npmrc-auth-file=~other/npmrc'].map(text => [{ ...there, [mine]: text }]),
+    ...['npmrcAuthFile:', 'npmrcAuthFile: >-\n  ~/more/npmrc', 'npmrcAuthFile: [~/more/npmrc]', 'globalconfig: more/npmrc'].map(text => [{ ...there, [config]: `${text}\n` }]),
+    [{}, { npm_config_userconfig: 'more/npmrc' }], [{}, { npm_config_prefix: '' }],
+    // A named file that is missing, also when it was looked for before.
+    [{ [mine]: 'globalconfig=~/more/npmrc' }], [{ [mine]: 'userconfig=~/more/npmrc' }], [{ [config]: 'npmrcAuthFile: ~/more/npmrc\n' }], [{ [mine]: undefined }, { npm_config_userconfig: mine }],
+    // Keys in another form.
+    [{ [mine]: '${KEY}=https://registry.npmjs.org/' }], [{ [mine]: 'registry[]=https://registry.npmjs.org/' }],
+  ]) assert.equal(settings(files, env).isUnread, true, JSON.stringify([files, env]))
+  // What a project names is not opened, whatever it is.
+  for (const files of [{ '.npmrc': 'globalconfig=/home/more/npmrc' }, { 'libs/.npmrc': 'prefix=/home/more' }, { [yaml]: 'npmrcAuthFile: /home/more/npmrc\n' }, { [yaml]: 'userconfig: more/npmrc\n' }]) {
+    const { isUnread, asked } = settings({ ...there, ...files })
+    assert.deepEqual([isUnread, asked], [true, Object.keys(files)])
+  }
 })
 
 test('left out and counted: another registry, a scope with one, git, a file, and an address that only looks like npmjs', () => {
@@ -229,8 +250,8 @@ test('left out and counted: another registry, a scope with one, git, a file, and
   }
   const names = registries => { const lock = read('npm', { lock: npmLock(packages), manifests: {}, registries }); return [lock.packages.map(p => `${p.name}${p.isUnsaid ? '?' : ''}`), lock.leftOut, lock.misplaced] }
   assert.deepEqual(names(), [['a', '@demo/b', 'unsaid?'], 4, 0])
-  assert.deepEqual(names(settings({ rc: ['@demo:registry=https://npm.example.com/'] })), [['a', 'unsaid?'], 5, 0])
-  assert.deepEqual(names(settings({ rc: ['registry=https://npm.example.com/'] })), [['a', '@demo/b'], 5, 0])
+  assert.deepEqual(names(settings({ '.npmrc': '@demo:registry=https://npm.example.com/' })), [['a', 'unsaid?'], 5, 0])
+  assert.deepEqual(names(settings({ '.npmrc': 'registry=https://npm.example.com/' })), [['a', '@demo/b'], 5, 0])
 })
 
 test('an address at npmjs counts only when it is that of this name and version; any other one there is counted by itself', () => {

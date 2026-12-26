@@ -1,0 +1,392 @@
+// tests/doctor/packages.test.mjs
+// The checks `packages` and `other-lockfiles`: what is sent and to whom, what is said about the answer, and that
+// nothing unread is called clean. No test reaches the network.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { askNpm, askOsv } from '../../scripts/lib/doctor/advisories.mjs'
+import { secretHash } from '../../scripts/lib/doctor/secrets.mjs'
+import { FAKE_FETCH } from './fake-fetch.mjs'
+import { fakeHome, makeRepo } from './fixture.mjs'
+import { advisory, entry, FILE, LOCK, MANIFESTS, npmLock, projectOf, service } from './packages-fixture.mjs'
+import { doctor, scanIn } from './scan-fixture.mjs'
+import { look as lookWith, lacks, next } from './work-fixture.mjs'
+
+const NPM = 'https://registry.npmjs.org/-/npm/v1/security/advisories/bulk', OSV = 'https://api.osv.dev/v1/'
+const ID = ['GHSA-2222-3333-4444', 'GHSA-3333-4444-5555', 'GHSA-4444-5555-6666'], YES = 'npm-names'
+const real = globalThis.fetch
+test.afterEach(() => { globalThis.fetch = real })
+
+// Runs both checks with this fake of the services: what they say, and `sent`.
+async function look(t, r, { answers = {}, ids = ['packages', 'other-lockfiles'], ...options } = {}) {
+  globalThis.fetch = service(answers)
+  const said = await lookWith(t, r, ids, options)
+  return { ...said, sent: globalThis.fetch.sent, open: said.notChecked.filter(n => n.kind === 'needs-you'), quiet: said.notChecked.filter(n => n.kind === 'not-available') }
+}
+const allow = async (r, env) => (await scanIn(r.dir, env)).store.allow(YES)
+const reasons = list => list.map(n => n.reason).sort()
+const texts = list => list.map(f => f.text).sort()
+const namesSent = sent => [...new Set(sent.filter(s => s.url === NPM).flatMap(s => Object.keys(JSON.parse(s.body))))].sort()
+const project = (t, packages, { files = {}, manifest = projectOf(Object.fromEntries(Object.entries(packages).map(([name, x]) => [name, x.version ?? x]))), ...more } = {}) =>
+  makeRepo(t, { files: { 'package-lock.json': npmLock(packages, more), 'package.json': manifest, ...files } })
+const shop = (t, kind, files = {}) => makeRepo(t, { files: { [FILE[kind]]: LOCK[kind], ...MANIFESTS[kind], ...files } })
+const lockOf = (root, entries, more) => npmLock(entries, { root, more })
+
+// ---------------------------------------------------------------- what is sent
+
+test('sent names: npm and pnpm only to npmjs, uv only pypi.org ones to OSV; no other registry, scope with a registry, git, link or workspace package; the count of those left out', async t => {
+  const packages = {
+    'plain-one': '1.0.0', '@demo/scoped': '1.0.0', mirrored: { version: '1.0.0', resolved: 'https://npm.example.com/mirrored/-/mirrored-1.0.0.tgz' },
+    'from-git': { version: '1.0.0', resolved: 'git+ssh://git@github.com/example-org/from-git.git#abc' }, linked: { resolved: 'libs/linked', link: true },
+  }
+  const uv = LOCK.uv.replace(/(name = "click"\nversion = "8\.5\.1"\nsource = )\{.*\}/, '$1{ registry = "https://pypi.example.com/simple" }')
+  const files = { '.npmrc': '@demo:registry=https://npm.example.com/\n', 'api/uv.lock': uv, 'web/pnpm-lock.yaml': LOCK.pnpm, 'web/package.json': MANIFESTS.pnpm['package.json'] }
+  for (const [file, text] of Object.entries(MANIFESTS.uv)) files[`api/${file}`] = text
+  const { sent, quiet } = await look(t, project(t, packages, { manifest: projectOf({}), more: { 'libs/linked': { version: '1.0.0' } }, files }))
+  assert.deepEqual(namesSent(sent), ['plain-one'])
+  assert.deepEqual([...new Set(sent.map(s => s.url))].sort(), [`${OSV}querybatch`, NPM].sort())
+  const python = sent.filter(s => s.url !== NPM).flatMap(s => JSON.parse(s.body).queries)
+  assert.deepEqual(python.map(q => q.package.name).sort(), ['anyio', 'cachetools', 'certifi', 'colorama', 'h11', 'httpcore', 'idna', 'typing-extensions'])
+  assert.ok(python.every(q => q.package.ecosystem === 'PyPI'))
+  assert.match(quiet.find(n => n.reason === 'other-place').text, /^4 packages from other places were not checked/)
+})
+
+test('no name of unknown origin is sent before the yes, npm without resolved and pnpm; after it, only this repository sends them', async t => {
+  const { env } = fakeHome(t), files = { 'web/pnpm-lock.yaml': LOCK.pnpm, ...Object.fromEntries(Object.entries(MANIFESTS.pnpm).map(([file, text]) => [`web/${file}`, text])) }
+  const make = () => project(t, { told: '1.0.0', untold: { version: '1.0.0' } }, { files }), r = make()
+  const before = await look(t, r, { env })
+  assert.deepEqual(namesSent(before.sent), ['told'])
+  const { text } = before.open.find(n => n.reason === YES)
+  assert.match(text, /does not say where 10 packages come from .*`scan --allow-npm-names` asks npm about them by name/)
+  before.store.allow(YES)
+  const after = await look(t, r, { env })
+  assert.deepEqual([namesSent(after.sent).length, reasons(after.open)], [10, []])
+  assert.deepEqual(namesSent((await look(t, make(), { env })).sent), ['told'], 'another repository of the same owner')
+})
+
+// The forms of these settings are in lockfiles.test.mjs; here is where the check looks for them.
+test('after the yes: another registry in any setting of the owner or the project still keeps names of unknown origin here', async t => {
+  const other = 'registry=https://npm.example.com/\n', packages = { untold: { version: '1.0.0' }, '@demo/untold': { version: '1.0.0' }, told: '1.0.0' }
+  const r = project(t, packages), both = ['@demo/untold', 'told', 'untold'], put = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text) }
+  const cases = [
+    ['nothing is set', () => {}, both],
+    ['a scope', at => put(`${at.home}/.npmrc`, '@demo:registry=https://npm.example.com/'), ['told', 'untold']],
+    ['~/.npmrc', at => put(`${at.home}/.npmrc`, other)],
+    ['~/.npmrc is a link', at => { put(`${at.home}/dotfiles/npmrc`, ''); fs.symlinkSync('dotfiles/npmrc', `${at.home}/.npmrc`) }],
+    ['a named file that is missing', at => put(`${at.home}/.npmrc`, 'globalconfig=~/gone/npmrc\n')],
+    ['pnpm config.yaml names one that can be read', at => { put(`${at.home}/.config/pnpm/config.yaml`, 'npmrcAuthFile:\n  ~/work/npmrc # mine\n'); put(`${at.home}/work/npmrc`, other) }],
+    ['a variable', () => ({ npm_config_registry: 'https://npm.example.com/' })],
+    ['a variable for the global settings', at => { put(`${at.home}/work/npmrc`, other); return { NPM_CONFIG_GLOBALCONFIG: `${at.home}/work/npmrc` } }],
+    ['the global settings beside npm on the PATH', at => { put(`${at.home}/node/etc/npmrc`, other); return { PATH: `${process.env.PATH}:${at.home}/node/bin` } }],
+    ['XDG_CONFIG_HOME', at => { put(`${at.home}/xdg/pnpm/rc`, other); return { XDG_CONFIG_HOME: `${at.home}/xdg` } }],
+    ['pnpm config.yaml', at => put(`${at.home}/.config/pnpm/config.yaml`, 'registry: https://npm.example.com/\n')],
+    ['pnpm on a Mac', at => put(`${at.home}/Library/Preferences/pnpm/rc`, other)],
+  ]
+  const wrong = []
+  for (const [what, set, want = ['told']] of cases) {
+    const at = fakeHome(t), env = { ...at.env, ...set(at) }
+    await allow(r, env)
+    const { sent, open, quiet } = await look(t, r, { env })
+    if (namesSent(sent).join() !== want.join()) wrong.push(`${what}: ${namesSent(sent)}`)
+    else if (want.length < 3) assert.ok([...open, ...quiet].some(n => ['npm-settings', 'other-place'].includes(n.reason)), `${what}: it is said`)
+  }
+  // In the project: every folder from the lockfile upwards counts, and a place that it names is not opened.
+  const inside = 'libs/shop/', deep = files => makeRepo(t, { files: { [`${inside}package-lock.json`]: npmLock(packages), [`${inside}package.json`]: projectOf({ untold: '1.0.0', '@demo/untold': '1.0.0', told: '1.0.0' }), ...files } })
+  for (const [what, files, want = ['told']] of [
+    ['nothing is set', {}, both],
+    ['.npmrc further up', { 'libs/.npmrc': other }], ['pnpm-workspace.yaml further up', { 'pnpm-workspace.yaml': 'registry: https://npm.example.com/\n' }],
+    ['a scope in pnpm-workspace.yaml further up', { 'pnpm-workspace.yaml': 'registries:\n  "@demo": https://npm.example.com/\n' }, ['told', 'untold']],
+    ['.npmrc names a place', { '.npmrc': 'globalconfig=/tmp/none/npmrc\n' }], ['.npmrc names one in the project', { '.npmrc': 'userconfig=./more\n', more: '' }], ['pnpm-workspace.yaml names a place', { 'pnpm-workspace.yaml': 'npmrcAuthFile: ./more\n', more: '' }],
+  ]) {
+    const { env } = fakeHome(t), r = deep(files)
+    await allow(r, env)
+    const { sent } = await look(t, r, { env })
+    if (namesSent(sent).join() !== want.join()) wrong.push(`project, ${what}: ${namesSent(sent)}`)
+  }
+  assert.deepEqual(wrong, [], 'what was sent')
+  // The project says npmjs, the owner another one: the project lifts nothing.
+  const at = fakeHome(t), mine = project(t, packages, { files: { '.npmrc': 'registry=https://registry.npmjs.org/\n@demo:registry=https://registry.npmjs.org/\n' } })
+  put(`${at.home}/.npmrc`, `${other}@demo:${other}`)
+  await allow(mine, at.env)
+  assert.deepEqual(namesSent((await look(t, mine, { env: at.env })).sent), ['told'])
+})
+
+test('sent requests hold no project name, path or header of ours, and follow no redirect', async t => {
+  for (const kind of ['npm', 'uv']) {
+    const r = shop(t, kind), { sent } = await look(t, r, { answers: { osv: { ids: { 'h11 0.16.0': ['PYSEC-1'] }, records: { 'PYSEC-1': {} } } } }), all = JSON.stringify(sent)
+    assert.ok(sent.length >= 2)
+    for (const word of ['demo', 'local-lib', '"score', 'apps/', r.dir, path.basename(path.dirname(r.dir)), 'example-org']) assert.ok(!all.includes(word), `${kind}: ${word}`)
+    for (const { method, headers, redirect } of sent) assert.deepEqual([headers, redirect], [method === 'POST' ? { 'content-type': 'application/json' } : {}, 'error'])
+  }
+})
+
+test('npm is asked for full versions only, once per package, and Python in one spelling', async () => {
+  const fetch = service({ npm: {} }), odd = [{ name: 'a', version: '1.0' }, { name: 'b', version: 'latest' }, { name: 'bad name', version: '1.0.0' }, { name: 'x'.repeat(300), version: '1.0.0' }]
+  const answer = await askNpm([{ name: 'a', version: '1.0.0+build' }, { name: 'a', version: '1.0.0' }, { name: 'constructor', version: '2.0.0' }, ...odd], { fetch })
+  assert.deepEqual([answer.ok, answer.unread, JSON.parse(fetch.sent[0].body)], [true, odd, { a: ['1.0.0'], constructor: ['2.0.0'] }])
+  const none = service()
+  assert.deepEqual([(await askNpm(odd, { fetch: none })).unread.length, (await askOsv([{ name: 'a', version: 'x' }, { name: 'A_b', version: '1' }], { fetch: none })).unread.length, none.sent.length], [4, 2, 0])
+})
+
+test('a prerelease is asked with its two neighbours, judged here and counted as checked in part', async t => {
+  const answers = { npm: { a: [advisory(ID[0], '<3.0.0'), advisory(ID[1], '>=3.0.0 <3.1.0'), advisory(ID[2], '<2.0.0')] } }
+  const { sent, findings, quiet, open } = await look(t, project(t, { a: '3.0.0-rc1' }), { answers })
+  assert.deepEqual(JSON.parse(sent[0].body), { a: ['2.99999.99999', '3.0.0', '3.0.0-rc1'] })
+  assert.deepEqual(findings.map(f => f.seen.packages[0].advisories), [[ID[0].replaceAll('-', ' ')]])
+  assert.match(quiet.find(n => n.reason === 'prerelease').text, /^1 prerelease version was checked only in part/)
+  assert.deepEqual(open, [])
+})
+
+// ---------------------------------------------------------------- what is said
+
+test('advice: <X, <=X, a fix that has an advisory itself, no fix, a new major version', async t => {
+  const packages = { patch: '1.0.0', last: '1.0.0', again: '1.0.0', never: '1.0.0', major: '1.9.0', minor: '0.1.0', several: '1.0.0', odd: '1.0.0' }
+  const answers = { npm: {
+    patch: [advisory(ID[0], '<1.0.2')], last: [advisory(ID[0], '<=1.4.0')], again: [advisory(ID[0], '<1.1.0'), advisory(ID[1], '>=1.1.0 <1.2.0')], never: [advisory(ID[0], '>=0')],
+    major: [advisory(ID[0], '<2.0.0')], minor: [advisory(ID[0], '<0.2.0')], several: [advisory(ID[0], '<1.0.5'), advisory(ID[1], '<1.0.10')], odd: [advisory(ID[0], '^1.0.0')],
+  } }
+  const { findings, open, sent } = await look(t, project(t, packages), { answers })
+  const step = name => next(findings.find(f => f.seen.direct === name)).text.replace(': /tech-lead, stakes high', '')
+  assert.deepEqual(Object.keys(packages).map(step), [
+    "update 'patch' from 1.0.0 to 1.0.2", "update 'last' from 1.0.0 to a version after 1.4.0", "update 'again' from 1.0.0 to 1.2.0", "'never' 1.0.0: no fixed version yet; look for a replacement",
+    "update 'major' from 1.9.0 to 2.0.0, a new major version", "update 'minor' from 0.1.0 to 0.2.0, a new minor version, which below 1.0 can break things", "update 'several' from 1.0.0 to 1.0.10",
+    "update 'odd' from 1.0.0; which version is safe could not be asked, so scan again first",
+  ])
+  assert.match(findings.find(f => f.seen.direct === 'odd').text, /only perhaps/)
+  assert.deepEqual([open, sent.length], [[], 3])
+  // When the second question fails, no version is named that nobody asked about.
+  const failing = await look(t, project(t, { patch: '1.0.0' }), { answers: { ...answers, fail: (_, n) => n > 1 && { status: 500 } } })
+  assert.match(next(failing.findings[0]).text, /which version is safe could not be asked/)
+  assert.ok(!next(failing.findings[0]).text.includes('1.0.2'))
+})
+
+test('15 vulnerable packages become 4 lines; two importers with the same package stay two items', async t => {
+  const brought = Array.from({ length: 12 }, (_, i) => `deep-${i}`), root = { dependencies: { a: '1.0.0', b: '1.0.0', c: '1.0.0' }, workspaces: ['apps/*'] }, web = { name: 'demo-web', dependencies: { a: '1.0.0' } }
+  const packages = { a: entry('a', '1.0.0', { dependencies: Object.fromEntries(brought.slice(0, 9).map(name => [name, '1'])) }), b: entry('b', '1.0.0', { dependencies: Object.fromEntries(brought.slice(9).map(name => [name, '1'])) }), c: '1.0.0', ...Object.fromEntries(brought.map(name => [name, '1.0.0'])) }
+  const r = makeRepo(t, { files: { 'package-lock.json': lockOf(root, packages, { 'apps/web': web }), 'package.json': JSON.stringify(root), 'apps/web/package.json': JSON.stringify(web) } })
+  const { findings } = await look(t, r, { answers: { npm: Object.fromEntries(Object.keys(packages).map(name => [name, [advisory(ID[0], '<2.0.0', name === 'deep-3' ? 'critical' : 'low')]])) } })
+  assert.deepEqual(texts(findings), [
+    "'a' 1.0.0 and 'deep-3' 1.0.0, 'deep-0' 1.0.0 and 7 more that it brings have 10 known vulnerabilities, worst: critical",
+    "'a' 1.0.0 in 'apps/web' and 'deep-3' 1.0.0, 'deep-0' 1.0.0 and 7 more that it brings have 10 known vulnerabilities, worst: critical",
+    "'b' 1.0.0 and 'deep-10' 1.0.0, 'deep-11' 1.0.0 and 1 more that it brings have 4 known vulnerabilities, worst: low",
+    "'c' 1.0.0 has 1 known vulnerability, worst: low",
+  ].sort())
+  assert.equal(new Set(findings.map(f => f.id)).size, 4)
+  assert.ok(findings.every(f => f.cls === 'important' && f.fix === 'package' && f.path === 'package-lock.json'))
+})
+
+test('an indirect package: update what brings it; its own fixed version is not promised', async t => {
+  const root = { dependencies: { top: '1.0.0' } }, packages = { top: entry('top', '1.0.0', { dependencies: { deep: '1' } }), deep: '1.0.0' }
+  const { findings: [f] } = await look(t, project(t, packages, { root, manifest: JSON.stringify(root) }), { answers: { npm: { deep: [advisory(ID[0], '<1.0.1')] } } })
+  assert.equal(f.text, "'top' brings 'deep' 1.0.0 with 1 known vulnerability, worst: high")
+  assert.match(next(f).text, /^update 'top', which brings 'deep' 1\.0\.0:/)
+})
+
+test('evidence is a hash of the id and the package, in the spelling that GitHub is compared with', async t => {
+  const osv = { ids: { 'typing-extensions 4.16.0': ['PYSEC-1'] }, records: { 'PYSEC-1': { aliases: [ID[0]] } } }
+  const { findings: [f], store } = await look(t, shop(t, 'uv', { 'uv.lock': LOCK.uv.replaceAll('"typing-extensions"', '"Typing_Extensions"') }), { answers: { osv } })
+  assert.equal(f.path, 'uv.lock')
+  assert.deepEqual(f.evidence, [secretHash(store.key, `${ID[0]} typing-extensions`)])
+})
+
+test('malware in a dev dependency is urgent; other dev ones are one collapsed count; a PYSEC record without a GHSA alias', async t => {
+  const root = { dependencies: { top: '1.0.0' }, devDependencies: { tool: '1.0.0', lint: '1.0.0', build: '1.0.0' } }, dev = name => entry(name, '1.0.0', { dev: true })
+  const packages = { top: '1.0.0', tool: { ...dev('tool'), dependencies: { evil: '1' } }, evil: dev('evil'), lint: dev('lint'), build: dev('build') }
+  const answers = { npm: { evil: [advisory(ID[0], '>=0', 'low', ['CWE-506'])], lint: [advisory(ID[1], '<2.0.0', 'critical')], build: [advisory(ID[1], '<2.0.0', 'low')] } }
+  const { findings, collapsed } = await look(t, project(t, packages, { root, manifest: JSON.stringify(root) }), { answers })
+  assert.equal(findings.length, 1)
+  const [f] = findings
+  assert.deepEqual([f.cls, f.text], ['urgent', "'evil' 1.0.0, brought by 'tool', is known malware (GHSA 2222 3333 4444)"])
+  assert.match(next(f).text, /^remove 'evil' 1\.0\.0, brought by 'tool': known malware; then renew every login/)
+  assert.deepEqual([f.seen.direct, f.seen.packages], ['tool', [{ package: 'evil', version: '1.0.0', severity: 'low', advisories: ['GHSA 2222 3333 4444'], malware: true }]])
+  assert.deepEqual(collapsed, [{ text: 'vulnerable packages that only development uses, worst: critical', count: 2 }])
+
+  const osv = { ids: { 'h11 0.16.0': ['PYSEC-2026-1'], 'certifi 2026.11.20': ['MAL-2026-1'], 'colorama 0.4.6': [ID[2]] }, records: { 'PYSEC-2026-1': { aliases: ['CVE-2026-1'] }, 'MAL-2026-1': {}, [ID[2]]: { database_specific: { severity: 'HIGH' } } } }
+  const python = await look(t, shop(t, 'uv'), { answers: { osv } })
+  const [first] = python.findings
+  assert.deepEqual([python.findings.length, first.cls, first.seen.packages.flatMap(p => p.advisories).sort()], [1, 'urgent', ['MAL-2026-1', 'PYSEC-2026-1']])
+  assert.match(first.text, /; and 1 known vulnerability$/)
+  assert.deepEqual(python.collapsed, [{ text: 'vulnerable package that only development uses, worst: high', count: 1 }])
+})
+
+test('OSV: records that share an alias are one, a withdrawn one is none, severity from the one that has it, the fix of the right range', async () => {
+  const range = (...events) => ({ affected: [{ package: { name: 'Demo_Lib', ecosystem: 'PyPI' }, ranges: [{ type: 'ECOSYSTEM', events }] }] })
+  const osv = {
+    ids: { 'demo-lib 2.1': ['PYSEC-1', ID[0], 'PYSEC-2', 'PYSEC-3', 'PYSEC-4'] },
+    records: {
+      'PYSEC-1': { aliases: ['CVE-1', ID[0]], ...range({ introduced: '0' }, { fixed: '1.5' }, { introduced: '2.0' }, { fixed: '2.10' }) }, [ID[0]]: { aliases: ['CVE-1'], database_specific: { severity: 'MODERATE' } },
+      'PYSEC-2': { withdrawn: '2026-01-01T00:00:00Z' }, 'PYSEC-3': range({ introduced: '0' }), 'PYSEC-4': range({ introduced: '0' }, { last_affected: '2.4' }),
+    },
+  }
+  const { ok, hits } = await askOsv([{ name: 'demo-lib', version: '2.1' }], { fetch: service({ osv }) })
+  const base = { package: 'demo-lib', version: '2.1', malware: false }
+  assert.equal(ok, true)
+  assert.deepEqual(hits.sort((a, b) => (a.id < b.id ? -1 : 1)), [
+    { ...base, id: ID[0], severity: 'moderate', fixed: '2.10', lastBad: null }, { ...base, id: 'PYSEC-3', severity: 'not rated', fixed: null, lastBad: null }, { ...base, id: 'PYSEC-4', severity: 'not rated', fixed: null, lastBad: '2.4' },
+  ])
+})
+
+test('older: a changed manifest is said beside the findings, and a package moved to production is an item', async t => {
+  const locked = { devDependencies: { tool: '1.0.0' } }, moved = JSON.stringify({ dependencies: { tool: '1.0.0', fresh: '^2.0.0' } }), answers = { npm: { tool: [advisory(ID[0], '<1.0.1')] } }
+  const packages = { tool: entry('tool', '1.0.0', { dev: true }) }
+  const { findings, open } = await look(t, project(t, packages, { root: locked, manifest: moved }), { answers })
+  assert.deepEqual(texts(findings), ["'tool' 1.0.0 has 1 known vulnerability, worst: high"])
+  assert.deepEqual(reasons(open), ['older'])
+  assert.match(open[0].text, /^the lockfile does not match `package\.json` \(2 names, 'package-lock\.json'\); run the install, then scan again$/)
+  const same = await look(t, project(t, packages, { root: locked, manifest: JSON.stringify(locked) }), { answers })
+  assert.deepEqual([same.findings, same.open, same.collapsed.length], [[], [], 1])
+})
+
+test('long names stay within what a finding takes', async t => {
+  const long = i => `${'wide-name-'.repeat(19)}${i}`, version = `1.0.0-${'rc.'.repeat(60)}1`, direct = `${'top-name-'.repeat(20)}x`, root = { dependencies: { [direct]: '1.0.0' } }
+  const deep = [0, 1, 2, 3].map(long), web = 'apps/quite-a-long-folder-name-for-a-project/and-one-more-below-it/that-has-a-name'
+  const packages = { [direct]: entry(direct, '1.0.0', { dependencies: Object.fromEntries(deep.map(name => [name, '1'])) }), ...Object.fromEntries(deep.map(name => [name, version])) }
+  const r = makeRepo(t, { files: { 'package-lock.json': lockOf({}, packages, { [web]: root }), 'package.json': '{}', [`${web}/package.json`]: JSON.stringify(root) } })
+  for (const cwe of ['CWE-506', 'CWE-79']) {
+    const { findings, notChecked } = await look(t, r, { answers: { npm: Object.fromEntries([direct, ...deep].map(name => [name, [advisory(ID[0], '>=0', 'high', [cwe])]])) } })
+    assert.deepEqual([findings.length, notChecked.filter(n => n.reason === 'error')], [1, []], cwe)
+  }
+})
+
+// ---------------------------------------------------------------- what is not clean
+
+const BAD = [advisory(ID[0], '<1.0.1')]
+// First a scan that finds something, then one that cannot tell: the finding stays open, and something is said.
+async function staysOpen(t, what, { change = () => {}, reason, ...then }) {
+  const { env } = fakeHome(t), r = project(t, { a: '1.0.0' })
+  assert.equal((await look(t, r, { env, answers: { npm: { a: BAD } } })).findings.length, 1)
+  change(r)
+  const { findings, open } = await look(t, r, { env, ...then })
+  assert.deepEqual([reasons(open), findings.filter(f => f.seen.direct === 'a').length], [[reason].flat(), 1], what)
+}
+
+test('not clean: 400, 500, a cut answer, one of another shape, no network, not in time', async t => {
+  const answering = answer => ({ answers: { npm: {}, fail: () => answer } }), { env } = fakeHome(t), r = project(t, { a: '1.0.0' })
+  assert.equal((await look(t, r, { env, answers: { npm: { a: BAD } } })).findings.length, 1)
+  for (const [what, answer] of [
+    ['400', { status: 400 }], ['500', { status: 500 }], ['another good status', { status: 201, body: {} }], ['cut', { body: '{"a": [' }], ['a list', { body: [] }], ['null', { body: 'null' }], ['an advisory without a range', { body: { a: [{ url: BAD[0].url }] } }],
+    ['about something else', { body: { other: BAD } }], ['an address without an id', { body: { a: [{ ...BAD[0], url: 'https://example.com/' }] } }], ['no network', 'fails'],
+  ]) {
+    const { findings, open } = await look(t, r, { env, ...answering(answer) })
+    assert.deepEqual([findings.length, reasons(open)], [1, ['no-answer']], what)
+  }
+  assert.equal((await look(t, r, { env, answers: { npm: {} } })).findings.length, 0, 'a whole answer closes it')
+  const said = await look(t, project(t, { a: '1.0.0' }), answering({ status: 503 }))
+  assert.match(said.open[0].text, /^npm did not say which packages in 'package-lock\.json' are vulnerable: it answered with status 503; scan again$/)
+  // What is well said counts, also beside something that is not.
+  const half = await askNpm([{ name: 'a', version: '1.0.0' }], { fetch: service({ npm: { a: [{ ...BAD[0], url: 'https://example.com/' }, ...BAD] } }) })
+  assert.deepEqual([half.ok, half.reason, half.hits.map(hit => hit.id)], [false, 'answer', [ID[0]]])
+  for (const ask of [askNpm, askOsv]) {
+    const late = await ask([{ name: 'a', version: '1.0.0' }], { fetch: service({ fail: () => 'never' }), deadline: Date.now() + 100 })
+    assert.deepEqual([late.ok, late.reason, late.hits], [false, 'timeout', []])
+  }
+})
+
+test('OSV is not clean: fewer results than questions, a second page that fails, a record that does not come', async t => {
+  const packages = [{ name: 'a', version: '1.0' }, { name: 'b', version: '1.0' }], ask = async fail => { const { ok, reason, hits } = await askOsv(packages, { fetch: service({ fail }) }); return [ok, reason, hits.map(hit => hit.id)] }
+  const page = results => ({ body: { results } }), isQuery = s => s.url.endsWith('querybatch')
+  assert.deepEqual(await ask(() => page([{}])), [false, 'answer', []])
+  assert.deepEqual(await ask(() => page([{ vulns: 'x' }, {}])), [false, 'answer', []])
+  assert.deepEqual(await ask((s, n) => (n === 1 ? page([{ vulns: [{ id: ID[0] }], next_page_token: 'two' }, {}]) : { status: 500 })), [false, 'status', [ID[0]]])
+  assert.deepEqual(await ask(s => (isQuery(s) ? page([{ vulns: [{ id: ID[0] }] }, {}]) : { status: 404 })), [false, 'status', [ID[0]]])
+  assert.deepEqual(await ask(s => (isQuery(s) ? page([{ vulns: [{ id: ID[0] }] }, {}]) : { body: { id: ID[1] } })), [false, 'answer', [ID[0]]])
+  // Both pages, and the token goes back with its own question.
+  const both = service({ fail: (s, n) => (n === 1 ? page([{}, { vulns: [{ id: ID[0] }], next_page_token: 'two' }]) : n === 2 ? page([{ vulns: [{ id: ID[1] }] }]) : { body: { id: s.url.split('/').at(-1) } }) })
+  assert.deepEqual((await askOsv(packages, { fetch: both })).hits.map(hit => `${hit.package} ${hit.id}`).sort(), [`b ${ID[0]}`, `b ${ID[1]}`])
+  assert.deepEqual(JSON.parse(both.sent[1].body).queries, [{ package: { name: 'b', ecosystem: 'PyPI' }, version: '1.0', page_token: 'two' }])
+  assert.deepEqual(await ask(() => page([{ next_page_token: 'more' }, {}].slice(0, 2))), [false, 'answer', []], 'pages without an end')
+  // More than a thousand go in several calls, and at most twelve records are read at once.
+  let now = 0, most = 0
+  const many = Array.from({ length: 1500 }, (_, i) => ({ name: `p${i}`, version: '1' })), inner = service({ osv: { ids: Object.fromEntries(many.slice(0, 40).map((p, i) => [`${p.name} 1`, [`PYSEC-${i}`]])), records: Object.fromEntries(many.slice(0, 40).map((_, i) => [`PYSEC-${i}`, {}])) } })
+  const counted = async (...args) => { most = Math.max(most, ++now); try { await new Promise(resolve => { setImmediate(resolve) }); return await inner(...args) } finally { now-- } }
+  const { ok, hits } = await askOsv(many, { fetch: counted })
+  assert.deepEqual([ok, hits.length, inner.sent.filter(isQuery).map(s => JSON.parse(s.body).queries.length), most], [true, 40, [1000, 500], 12])
+})
+
+test('not clean: what the lockfile does not let us read', async t => {
+  const write = (text, file = 'package-lock.json') => r => r.write(file, text), none = { answers: { npm: {} } }
+  const lock = (packages, more) => write(npmLock(packages, more)), manifest = names => r => r.write('package.json', projectOf(names))
+  const both = (...all) => r => all.forEach(one => one(r))
+  await staysOpen(t, 'conflict markers', { ...none, change: write(`<<<<<<< HEAD\n${npmLock({ a: '1.0.0' })}`), reason: 'format' })
+  await staysOpen(t, 'over 32 MB', { ...none, change: write(`${npmLock({ a: '1.0.0' })}${' '.repeat(33 * 1024 * 1024)}`), reason: 'not-read' })
+  await staysOpen(t, 'a link', { ...none, change: r => { fs.renameSync(`${r.dir}/package-lock.json`, `${r.dir}/real.json`); fs.symlinkSync('real.json', `${r.dir}/package-lock.json`) }, reason: 'not-read' })
+  await staysOpen(t, 'a version that is not x.y.z', { ...none, change: both(lock({ a: entry('a', '1.0') }), manifest({ a: '1.0' })), reason: 'odd-version' })
+  await staysOpen(t, 'an address of another version', { ...none, change: lock({ a: { ...entry('a', '1.0.0'), version: '1.0.0', resolved: entry('a', '0.9.0').resolved } }), reason: 'misplaced' })
+  await staysOpen(t, 'a dependency that is not there', { ...none, change: lock({ a: entry('a', '1.0.0', { dependencies: { gone: '1' } }) }), reason: 'missing' })
+  await staysOpen(t, 'a package without an address', { ...none, change: lock({ a: { version: '1.0.0' } }), reason: YES })
+  // A format of another version is named once, and what was found stays.
+  await staysOpen(t, 'version 1', { ...none, change: write(JSON.stringify({ lockfileVersion: 1, dependencies: { a: { version: '1.0.0' } } })), reason: [] })
+})
+
+test('the time runs out: said, and what was found stays', async t => {
+  const { env } = fakeHome(t), r = project(t, { a: '1.0.0' })
+  await look(t, r, { env, answers: { npm: { a: BAD } } })
+  const { findings, open } = await look(t, r, { env, limitMs: 5000, answers: { fail: () => 'never' } })
+  assert.equal(findings.length, 1)
+  assert.ok(open.some(n => ['no-answer', 'timeout'].includes(n.reason)))
+})
+
+test('one lockfile fails, the other succeeds: only the second closes its old findings', async t => {
+  const { env } = fakeHome(t), files = Object.fromEntries(Object.entries(MANIFESTS.uv).map(([file, text]) => [`api/${file}`, text])), osv = { ids: { 'click 8.5.1': ['PYSEC-1'] }, records: { 'PYSEC-1': {} } }
+  const r = project(t, { a: '1.0.0' }, { files: { ...files, 'api/uv.lock': LOCK.uv, 'web/package-lock.json': npmLock({ b: '1.0.0' }), 'web/package.json': projectOf({ b: '1.0.0' }) } }), directs = said => said.findings.map(f => f.seen.direct).sort()
+  assert.deepEqual(directs(await look(t, r, { env, answers: { npm: { a: BAD, b: BAD }, osv } })), ['a', 'b', 'click'])
+  // One service fails.
+  const service = await look(t, r, { env, answers: { npm: {}, fail: s => s.url === NPM && { status: 500 } } })
+  assert.deepEqual([directs(service), reasons(service.open)], [['a', 'b'], ['no-answer']])
+  // One file fails; the other one of the same kind does not.
+  r.write('web/package-lock.json', '{')
+  const file = await look(t, r, { env, answers: { npm: {} } })
+  assert.deepEqual([directs(file), reasons(file.open)], [['b'], ['format']])
+  // A lockfile that is gone takes its findings along.
+  fs.rmSync(`${r.dir}/web/package-lock.json`)
+  assert.deepEqual(directs(await look(t, r, { env, answers: { npm: {} } })), [])
+})
+
+// ---------------------------------------------------------------- which files there are
+
+test('yarn.lock is named as not available', async t => {
+  const others = ['yarn.lock', 'bun.lock', 'deno.lock', 'poetry.lock', 'pdm.lock', 'Pipfile.lock', 'requirements-dev.txt', 'Cargo.lock', 'go.sum', 'Gemfile.lock', 'composer.lock', 'ios/Podfile.lock', 'Package.resolved', 'build.gradle.kts', 'pubspec.lock', 'packages.lock.json']
+  const all = await look(t, makeRepo(t, { files: Object.fromEntries(others.map(file => [file, 'x\n'])) }))
+  assert.deepEqual([all.findings, all.open, all.sent, all.quiet.length], [[], [], [], others.length])
+  for (const file of others) assert.ok(all.quiet.some(n => n.check === 'other-lockfiles' && n.text.includes(`'${file}'`)), file)
+  for (const [file, text] of [['package-lock.json', '{"lockfileVersion": 1}'], ['pnpm-lock.yaml', "lockfileVersion: '6.0'\n"], ['uv.lock', 'version = 2\n']]) {
+    const { open, quiet, sent } = await look(t, makeRepo(t, { files: { [file]: text } }))
+    assert.deepEqual([open, sent, quiet.length], [[], [], 1], file)
+    assert.match(quiet[0].text, /does not read version/)
+  }
+})
+
+test('a lockfile that git ignores is read; a manifest without a lockfile, or outside it, is named; packages and an empty project are not', async t => {
+  const answers = { npm: { a: BAD } }
+  const ignored = await look(t, project(t, { a: '1.0.0' }, { files: { '.gitignore': 'package-lock.json\n' } }), { answers })
+  assert.equal(ignored.findings.length, 1)
+  const without = await look(t, makeRepo(t, { files: { 'package.json': projectOf({ a: '1.0.0' }), 'tests/demo/package.json': projectOf({ b: '1.0.0' }) } }))
+  assert.deepEqual([without.sent.length, reasons(without.quiet)], [0, ['no-lockfile']])
+  lacks(without.quiet[0], 'tests/demo')
+  const beside = await look(t, project(t, { a: '1.0.0' }, { files: { 'tools/package.json': projectOf({ b: '1.0.0' }) } }), { answers })
+  assert.ok(beside.quiet.some(n => n.reason === 'not-in-lockfile' && n.text.includes("'tools/package.json'")))
+  const inside = await look(t, makeRepo(t, { files: { 'package.json': '{ "name": "demo" }', 'node_modules/a/package-lock.json': npmLock({ b: '1.0.0' }) } }), { answers })
+  assert.deepEqual([inside.findings, inside.notChecked, inside.sent], [[], [], []])
+})
+
+// ---------------------------------------------------------------- the whole command
+
+test('the whole command: all checks together, --allow-npm-names, --offline', t => {
+  const { env, home } = fakeHome(t), r = makeRepo(t, { files: { 'package-lock.json': npmLock({ a: '1.0.0', untold: { version: '1.0.0' } }), 'package.json': projectOf({ a: '1.0.0', untold: '1.0.0' }) } })
+  const file = path.join(home, 'answers.json'), run = (...args) => doctor({ ...env, DOCTOR_FAKE_FETCH: file }, ['scan', '--dir', r.dir, ...args], { node: FAKE_FETCH })
+  const sent = () => (fs.existsSync(`${file}.sent`) ? fs.readFileSync(`${file}.sent`, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [])
+  fs.writeFileSync(file, JSON.stringify({ [`POST ${NPM}`]: { body: { a: [BAD[0]] } } }))
+  const items = json => (json.items ?? json.findings).filter(f => f.check === 'packages')
+  const offline = run('--offline')
+  assert.equal(offline.status, 0, offline.stdout + offline.stderr)
+  assert.deepEqual([sent(), JSON.stringify(offline.json).includes('packages needs the network')], [[], true])
+  const quick = run('--quick')
+  assert.deepEqual([quick.status, sent()], [0, []])
+  const first = run()
+  assert.equal(first.status, 0, first.stdout + first.stderr)
+  assert.ok(JSON.stringify(items(first.json)).includes("'a' 1.0.0 has 1 known vulnerability"), first.stdout)
+  assert.deepEqual(namesSent(sent()), ['a'])
+  assert.equal(run('--allow-npm-names').status, 0)
+  assert.deepEqual(namesSent(sent()), ['a', 'untold'])
+})

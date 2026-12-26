@@ -5,7 +5,7 @@
 // LOCKFILES: {file name: kind}, kind = 'npm' | 'pnpm' | 'uv'
 // lockVersion(kind, text) -> {version: string | null, isRead}: the version of the format, and if this reader knows it:
 //   npm 2 and 3, pnpm 9, uv 1
-// readLock(kind, text, {manifests, registries}?) -> Lock. manifests and registries: see manifests.mjs
+// readLock(kind, text, {manifests, registries}?) -> Lock. manifests: see manifests.mjs, registries: registries.mjs
 //   Lock = {
 //     ok            every line was understood. false: something in it may be missing below
 //     reason        'version' (then nothing is read), 'format' (not JSON, or something has another shape), 'lines'
@@ -23,7 +23,8 @@
 //     importers     [path]
 //   }
 // Dependencies that are another project of the same workspace, or a link, end there: that one has its own manifest.
-import { entriesOf, isTable, NO_SETTINGS, olderThan, own, pythonName } from './manifests.mjs'
+import { entriesOf, isTable, olderThan, own, pythonName } from './manifests.mjs'
+import { NO_SETTINGS } from './registries.mjs'
 import { lineOf, readToml, readYaml } from './yaml-toml.mjs'
 
 export const LOCKFILES = Object.freeze({ 'package-lock.json': 'npm', 'npm-shrinkwrap.json': 'npm', 'pnpm-lock.yaml': 'pnpm', 'uv.lock': 'uv' })
