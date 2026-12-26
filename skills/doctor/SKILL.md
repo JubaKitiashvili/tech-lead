@@ -23,7 +23,7 @@ secret there is one more copy.
 
 ## Prerequisites
 
-- `git` 2.40 or later and Node.js 22 or later.
+- `git` 2.40 or later (2.45 for a partial clone) and Node.js 22 or later.
 - Optional: `gh`, logged in, for what GitHub knows; `gitleaks` 8.30.1 or later
   for secrets in files and old versions. Without them the report says what was
   not checked. Install neither yourself.
@@ -61,6 +61,14 @@ Decide from its `text`, `seen`, `path` and `rule` alone. Until the user picks an
 item, open no file of the project and run no other command on it: a line with a
 key, a workflow or a lockfile can hold a second secret. Never print, test or use
 a value.
+
+One key is one item, wherever it stands: `path` is one place, `seen.places` has
+the others, and a verdict counts for all of them. Look at every place before you
+dismiss a key as `test-data` or `placeholder`. One place outside the tests, in
+an old version too, is enough to keep the item. With `seen.morePlaces` the list
+is not complete, so do not dismiss the key for where it stands. When only the
+sentence says that old versions hold it, their paths are not known: say so in
+the line about what you dismissed.
 
 | The facts say | `as` | `reason` |
 |---|---|---|
@@ -157,6 +165,12 @@ may be shown, by a delegate either.
   yes to this scan by name. It runs many agents and takes a while.
 - **A review of a finished diff** goes as `../../references/codex-review.md`
   says.
+- **Packages that others bring in** are one item, and its sentence names the
+  worst three at most. When the user picks it or asks, show the list in
+  `seen.packages`: name, version, and the dependency it comes through
+  (`through`). `seen.others` are more of them, without a name. Hand the list
+  over with the item. Before anyone runs `uv sync`, say that it can also remove
+  extras and groups that were installed by hand.
 - **Package names:** a `needs_you` entry with the reason `npm-names` asks
   whether npm may be told names that may be private. After a yes, scan with
   `--allow-npm-names`. The yes is kept for this repository.
@@ -172,6 +186,10 @@ may be shown, by a delegate either.
 get-url`, `git config --list` or a look into `.git/config` when an address holds
 one: each prints it. Scan again first, because rule and line numbers move, and
 then make the change with a command that prints no part of the secret.
+
+Go through `path` and every entry of `seen.places` without `old`: the key is out
+of the files only when it is out of all of them. With `seen.morePlaces`, scan
+again after the first round for the rest.
 
 Permission rules go by the numbers of the item, one call for each list:
 
@@ -204,6 +222,12 @@ also be missing from the first ten. It is done when its id is gone and its
 `check` is not in `needs_you`, not when the edit is made. When the check is in
 `needs_you`, or the item has `lastSeen`, say "not re-checked". Say which ones
 are still open.
+
+**For a secret, a gone id is not enough.** The item gets another id when its
+first place is fixed and others are left. The key is out of the files when no
+item for this kind of key has one of its places in `path` or `seen.places`,
+except as an old version. An old version stays, and closes as said above when
+the user has revoked the key.
 
 ## Examples
 
@@ -239,7 +263,7 @@ Which of these should I do?
 ```
 
 Then "do 1": scan again, take the file out of git, name the key to revoke, scan
-again with `--all`, and report whether `sec-3f2a9c01` is gone.
+again with `--all`, and report whether any item still names the key or its file.
 
 ## Limitations
 
@@ -269,7 +293,8 @@ says to run it again. Do not look through the project by hand instead.
 | `changed` | Only from `judge`: see step 2 |
 | `usage`, `bad-judgement`, `bad-reason`, `unknown-id` | The call was wrong. Correct it and run it once more |
 | `timeout` | Try once more, then with one group |
-| `bad-now`, `io`, `internal` | A fault on this machine or in the program. Give the `detail` |
+| `bad-now`, `io`, `internal` | A fault on this computer or in the program. Give the `detail` |
 
-A path or name that shows `<secret …>` was masked because it looks like one.
-Name the file as the item's `text` does.
+`<secret …>` stands for something that looks like a secret. In a path that is
+only a token, an address with a password, or a `NAME=value`; other paths are
+shown as they are. Name the file as the item's `text` does.
