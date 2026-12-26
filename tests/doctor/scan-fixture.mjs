@@ -9,6 +9,10 @@
 // doctor(env, args, {node = [], ...options of spawnSync}?) -> {status, signal, stdout, stderr,
 //   json}: the command line in a process of its own, never longer than 30 s. json is null when
 //   stdout is not exactly one JSON line. node: arguments for node in front of the script.
+// noSlower(input, harmless, prepare, {times = 20, isWall = false}?): prepare(input) gives the work to measure. It may take
+//   `times` as long as the same work with a harmless input of the same size, so a busy Mac changes nothing.
+//   Measured is the time of the processor; isWall: that of the clock, for work that other programs do
+import assert from 'node:assert/strict'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { ROOT } from '../helpers.mjs'
@@ -21,6 +25,19 @@ export const NOT_LOOKED = Object.freeze({ done: [], targets: null })
 export const fakeCheck = (id, run, more = {}) => ({
   id, group: 'security', when: 'quick', runsProjectCode: false, needsNetwork: false, needsDatabase: false, timeoutMs: 10000, applies: () => true, run, ...more,
 })
+
+const LEAST_MS = 150 // below that it is chance
+export async function noSlower(input, harmless, prepare, { times = 20, isWall = false } = {}) {
+  const clock = isWall ? () => performance.now() : () => { const { user, system } = process.cpuUsage(); return (user + system) / 1000 }
+  const taken = []
+  for (const each of [harmless, input]) {
+    const work = await prepare(each), begun = clock()
+    await work()
+    taken.push(Math.round(clock() - begun))
+  }
+  const [usual, ms] = taken
+  assert.ok(ms < times * Math.max(usual, LEAST_MS), `${ms} ms, and ${usual} ms with a harmless input`)
+}
 
 export const scanIn = (dir, env, options = {}) => openScan(dir, { env, limitMs: 20000, ...options })
 

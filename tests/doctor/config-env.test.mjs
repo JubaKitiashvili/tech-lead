@@ -7,7 +7,7 @@ import path from 'node:path'
 import { ENV_FILE } from '../../scripts/lib/doctor/checks/config-common.mjs'
 import { anthropic, certainties, home, kinds, made, noLeak, password, privateKey, publicKey, serviceJwt, token } from './config-fixture.mjs'
 import { makeRepo, pushed } from './fixture.mjs'
-import { scanIn } from './scan-fixture.mjs'
+import { noSlower, scanIn } from './scan-fixture.mjs'
 import { CHECKS } from '../../scripts/lib/doctor/checks/index.mjs'
 import { look as lookFor, next, none, one, URL } from './work-fixture.mjs'
 
@@ -149,9 +149,14 @@ test('.env that is a tracked link is no gap, a binary or huge one is', async t =
   r.write('c/.env', 'A=1\n'.repeat(300000))
   r.commit('more')
   assert.deepEqual((await look(t, r)).notChecked.map(n => n.reason), ['not-read', 'not-read'])
-  const at = home(t), hostile = makeRepo(t, { files: { '.env': 'A="\n'.repeat(250000), 'x/.env': 'A_TOKEN=b\n'.repeat(100000) } }), begun = Date.now()
-  await none(t, hostile, ID, { env: at.env })
-  assert.ok(Date.now() - begun < 6000)
+})
+
+test('a hostile .env file is read in time', async t => {
+  const hostile = ['A="\n'.repeat(250000), 'A_TOKEN=b\n'.repeat(100000)]
+  await noSlower(hostile, hostile.map(text => `# ${'a'.repeat(98)}\n`.repeat(text.length / 101)), async ([one, two]) => {
+    const r = makeRepo(t, { files: { '.env': one, 'x/.env': two } }), at = home(t)
+    return () => none(t, r, ID, { env: at.env })
+  })
 })
 
 test('which files are env files', () => {

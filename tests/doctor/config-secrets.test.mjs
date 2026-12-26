@@ -9,7 +9,8 @@ import { configFiles, jsonStrings, pathOf } from '../../scripts/lib/doctor/check
 import { isTestPath } from '../../scripts/lib/doctor/test-paths.mjs'
 import { anthropic, certainties, home, json, kinds, made, MARK, noLeak, password, privateKey, token } from './config-fixture.mjs'
 import { makeRepo, pushed, tempDir } from './fixture.mjs'
-import { doctor, scanIn } from './scan-fixture.mjs'
+import { NEEDS } from './leaks-fixture.mjs'
+import { doctor, noSlower, scanIn } from './scan-fixture.mjs'
 import { look as lookFor, next, none, one, URL } from './work-fixture.mjs'
 
 const ID = 'permission-rules', LOCAL = '.claude/settings.local.json'
@@ -227,11 +228,13 @@ test('paths with spaces, quotes, a line break and other letters', async t => {
 })
 
 test('large and hostile settings are read in time', async t => {
-  const r = makeRepo(t, { files: { a: 'a\n' } }), begun = Date.now(), n = 1000000
+  const n = 1000000
   const texts = [`${'['.repeat(n / 2)}${']'.repeat(n / 2)}`, `[${'"aaaaaaaaaaaa",'.repeat(n / 16)}"b"]`, `{"a":"${'\\\\'.repeat(n / 2 - 10)}"}`, `["${MARK('BEGIN')}",${'"AAAA",'.repeat(n / 8)}"b"]`]
-  for (const [i, text] of texts.entries()) r.write(`${i}/.claude/settings.json`, text)
-  await none(t, r, ID)
-  assert.ok(Date.now() - begun < 8000)
+  await noSlower(texts, texts.map(text => json({ a: 'a b '.repeat(text.length / 4) })), async all => {
+    const r = makeRepo(t, { files: { a: 'a\n' } })
+    for (const [i, text] of all.entries()) r.write(`${i}/.claude/settings.json`, text)
+    return () => none(t, r, ID)
+  })
 })
 
 test('without time nothing is called done', async t => {
@@ -268,8 +271,8 @@ test('no planted value is in stdout, stderr or any state file', t => {
   r.write('.env.local', `${publicOne}=${anthropic('pub')}\n`)
   const out = doctor(at.env, ['scan', 'security', '--all', '--dir', r.dir])
   assert.equal(out.status, 0, out.stdout + out.stderr)
-  // With gitleaks installed `leaks` adds the key in the file that is no JSON.
-  assert.deepEqual(new Set(out.json.items.map(item => item.check).filter(check => check !== 'leaks')), new Set(['permission-rules', 'mcp-config', 'tracked-secrets', 'public-names']))
+  // `leaks` finds the key in the file that is no JSON, when gitleaks is there.
+  assert.deepEqual(new Set(out.json.items.map(item => item.check)), new Set(['permission-rules', 'mcp-config', 'tracked-secrets', 'public-names', ...(NEEDS.skip ? [] : ['leaks'])]))
   const state = fs.readdirSync(at.state, { recursive: true, withFileTypes: true }).filter(e => e.isFile() && e.name !== 'key').map(e => `${e.name}\n${fs.readFileSync(path.join(e.parentPath, e.name), 'utf8')}`)
   assert.ok(state.length > 5)
   for (const value of values) noLeak(value.replace(/^(?:gh.{2}|sk-ant-api03-)/, ''), out.stdout, out.stderr, ...state)
