@@ -61,15 +61,18 @@ async function gitleaksIsMissing(ctx) {
 
 // ---------------------------------------------------------------- searching
 
-// {state, hits, healthy, isWhole, isCurrent, oids: Set of the versions that were read, versionsOf, isListed}
+// {state, hits, healthy, isWhole, isCurrent, oids: Set of the versions that were read,
+// cut: Set of the paths of env files with more hits in one version than are looked at, versionsOf, isListed}
 async function searched(ctx, from, { deadline, isCurrent = false, envJudge }) {
-  const own = new Map(), oids = new Set(), cores = os.availableParallelism(), inTime = { ...ctx, left: () => deadline - Date.now() }
+  const own = new Map(), oids = new Set(), cut = new Set(), cores = os.availableParallelism(), inTime = { ...ctx, left: () => deadline - Date.now() }
   // A password without a known form is only told by its name. In an env file every name counts, as in one of now, which
   // `tracked-secrets` reads.
   const envLinesOf = async (path, text) => {
     if (!envJudge || !ENV_FILE.test(path)) return []
     const { hits } = await envJudge(inTime, text), lines = hits.length ? text.split('\n') : []
-    return hits.slice(0, MAX_IN_TEXT + 1).map(hit => ({ ...hit, rule: ENV_LINE, allowComment: Boolean(lines[hit.line - 1]?.includes('gitleaks:allow')) }))
+    // Known ones count too: which values of this version are left out is not known.
+    if (hits.length > MAX_IN_TEXT) cut.add(path)
+    return hits.slice(0, MAX_IN_TEXT).map(hit => ({ ...hit, rule: ENV_LINE, allowComment: Boolean(lines[hit.line - 1]?.includes('gitleaks:allow')) }))
   }
   async function* all() {
     for await (const { text, ...source } of from.texts) {
@@ -89,7 +92,7 @@ async function searched(ctx, from, { deadline, isCurrent = false, envJudge }) {
   }
   const run = (args, { vars, ...options }) => ctx.tool('gitleaks', args, { ...options, env: { ...childEnv(ctx.env, ctx.repo.roots), ...vars } })
   const { hits, healthy, finished } = await searchTexts(all(), { run, processes: cores < 7 ? Math.max(1, cores - 2) : 5, deadline, endMs: ANSWER_MS, generic: isCurrent })
-  return { ...from, isCurrent, oids, healthy, isWhole: finished && from.state.isWhole !== false, hits: [...own.values(), ...hits] }
+  return { ...from, isCurrent, oids, cut, healthy, isWhole: finished && from.state.isWhole !== false, hits: [...own.values(), ...hits] }
 }
 
 // ---------------------------------------------------------------- judging
@@ -99,7 +102,7 @@ async function searched(ctx, from, { deadline, isCurrent = false, envJudge }) {
 // judge failed, and `unjudged`: {why, sources, of}, or nothing. Found = {hash, hit, line, oid?, needle, allowComment, oids: Set}
 async function judgeAll(ctx, { judge, endMs }, ...searches) {
   for (const search of searches) {
-    Object.assign(search, { found: new Map(), unclear: new Map(), crowded: new Set(), odd: new Set() })
+    Object.assign(search, { found: new Map(), unclear: new Map(), crowded: new Set(search.cut), odd: new Set() })
     const bySource = Map.groupBy(search.hits, hit => hit.source)
     let judgedSoFar = 0, isJudged = 0
     const lines = await linesOf(ctx, [...bySource].filter(([, hits]) => hits.some(hit => NEEDS_TEXT.has(hit.rule))).map(([source]) => source))
@@ -117,7 +120,7 @@ async function judgeAll(ctx, { judge, endMs }, ...searches) {
         let judged
         // Anything can be in a text. One hit must not cost all others.
         try { judged = hit.rule === ENV_LINE ? [{ ...hit, needle: hit.value }] : hit.rule === 'private-key' ? [{ kind: 'private-key', certainty: 'certain', value: hit.value, needle: hit.value }] : judge(hit, { lines: lines.get(source), now: ctx.now, budget }) } catch { search.odd.add(source.path); continue }
-        for (const one of judged) (isFit ? fits : others).push({ hash: ctx.hash(one.value), hit: { ...one, line: hit.line }, needle: one.needle, line: hit.line, oid: source.oid, allowComment: Boolean(hit.allowComment), oids: new Set(hit.oids ?? (source.oid ? [source.oid] : [])), isCounted: hit.rule === ENV_LINE })
+        for (const one of judged) (isFit ? fits : others).push({ hash: ctx.hash(one.value), hit: { ...one, line: hit.line }, needle: one.needle, line: hit.line, oid: source.oid, allowComment: Boolean(hit.allowComment), oids: new Set(hit.oids ?? (source.oid ? [source.oid] : [])), isCounted: hit.rule === ENV_LINE && !search.cut.has(source.path) })
       }
       for (const one of withoutParts(fits)) add(search.found, source.path, one)
       for (const one of others) add(search.unclear, source.path, one)

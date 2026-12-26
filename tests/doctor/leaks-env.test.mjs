@@ -78,6 +78,16 @@ test('more than there is time or room for is told, and what was found stays', NE
   const { findings, notChecked } = await found(t, r)
   assert.deepEqual([findings.map(f => f.count), notChecked.map(entry => entry.reason)], [[1000], ['too-many']])
   assert.match(notChecked[0].text, /^'\.env' has more than 1,000 places/)
+  // A later version that is cut: nobody knows all that it holds, though most of it is known already.
+  const known = many.slice(0, 1000), s = makeRepo(t, { files: { a: 'a\n', '.env': `A_PASSWORD="a\\"${password('quote')}"\n` } })
+  pushed(s, URL)
+  for (const lines of [known, [...known, ...many.slice(1000, 1005)]]) { s.write('.env', `${env(...lines)}A_PASSWORD="a\\"${password('quote')}"\n`); s.commit('more') }
+  gone(s, '.env')
+  const third = await found(t, s)
+  assert.deepEqual(third.notChecked.map(entry => entry.reason), ['too-many'])
+  assert.match(third.notChecked[0].text, /^'\.env' has more than 1,000 places/)
+  const quoted = third.findings.flatMap(f => f.values).find(v => v.seen.name === 'A_PASSWORD')
+  assert.equal(quoted.unsure, true, 'not each version was judged')
   // The time ends while the lines of one version are judged.
   const { ctx } = await scanIn(r.dir, fakeHome(t).env)
   let kept = 0
