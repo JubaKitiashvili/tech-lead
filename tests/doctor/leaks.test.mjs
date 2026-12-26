@@ -218,8 +218,21 @@ test('a password in an address with options behind it or with escaped slashes, a
 test('a secret access key of AWS and a token of a Telegram bot in old versions', NEEDS, async t => {
   const aws = made(40, 'aws'), bot = REAL['telegram-bot-token']
   for (const text of [`aws_secret_access_key = ${aws}`, `AWS_SECRET_ACCESS_KEY="${aws}"`, `  secretAccessKey: '${aws}',`, `{"secretAccessKey": "${aws}"}`, JSON.stringify(`{"SecretAccessKey": "${aws}"}`), `os.environ["AWS_SECRET_ACCESS_KEY"] = "${aws}"`, `aws configure --secret-access-key ${aws}`, `x --secret-access-key="${aws}"`, `<secretAccessKey>${aws}</secretAccessKey>`,
-    `const secretAccessKey: string = "${aws}"`, `var secretAccessKey string = "${aws}"`, `export K="\${AWS_SECRET_ACCESS_KEY:-${aws}}"`, `define('AWS_SECRET_ACCESS_KEY', '${aws}');`, `url = "https://api.telegram.org/bot${bot}/getMe"`]) assert.deepEqual(await linesIn(t, `a\n${text}\n`, 'x\n'), ['x.sh old 2 1'], text)
+    `const secretAccessKey: string = "${aws}"`, `var secretAccessKey string = "${aws}"`, `export K="\${AWS_SECRET_ACCESS_KEY:-${aws}}"`, `define('AWS_SECRET_ACCESS_KEY', '${aws}');`, `url = "https://api.telegram.org/bot${bot}/getMe"`,
+    `const AWS_SECRET_ACCESS_KEY: &str = "${aws}";`, `static AWS_SECRET_ACCESS_KEY: &'static str = "${aws}";`, `string AwsSecretAccessKey = @"${aws}";`, `ENV['AWS_SECRET_ACCESS_KEY'] ||= '${aws}'`]) assert.deepEqual(await linesIn(t, `a\n${text}\n`, 'x\n'), ['x.sh old 2 1'], text)
   for (const text of ['aws_secret_access_key = $(op read op://a/b/c/ddddddddddddddddddddddddddddd)', `n = 1${bot}`, `n = ${bot}x`]) assert.deepEqual(await linesIn(t, `${text}\n`, 'x\n'), [], text)
+})
+
+test('a name and its value in two entries, as in Kubernetes and in JSON, are read together', NEEDS, async t => {
+  const aws = made(40, 'aws pair'), pw = password('pair')
+  const texts = (name, value) => [`- name: ${name}\n  value: ${value}`, `- name: "${name}"\n  value: '${value}'`, `{\n"name": "${name}",\n"value": "${value}"\n}`, `a\n{ "name": "${name}", "value": "${value}" }`, `a\n{ name = "${name}", value = "${value}" }`]
+  for (const [name, value] of [['AWS_SECRET_ACCESS_KEY', aws], ['DB_PASSWORD', pw], ['stripe.apiKey', pw]]) for (const text of texts(name, value)) {
+    const line = text.split('\n').findIndex(x => x.includes(value)) + 1
+    assert.deepEqual(await linesIn(t, `${text}\n`), [`x.sh now ${line} 1`], text)
+    assert.deepEqual(await linesIn(t, `${text}\n`, 'x\n'), [`x.sh old ${line} 1`], text)
+  }
+  for (const [name, value] of [['LOG_LEVEL', pw], ['PUBLIC_KEY', pw], ['PASSWORD_MIN_LENGTH', pw], ['DB_PASSWORD', '$(cat /run/x)'], ['DB_PASSWORD', 'changeme'], ['API_TOKEN', '${API_TOKEN}']]) for (const text of texts(name, value)) assert.deepEqual(await linesIn(t, `${text}\n`, 'x\n'), [], text)
+  assert.deepEqual(await linesIn(t, `- name: DB_PASSWORD\n  valueFrom:\n    secretKeyRef: { name: ${pw} }\n- name: DB_PASSWORD\n- name: A\n  value: ${pw}\n`, 'x\n'), [])
 })
 
 test('the key of a Firebase client is one line, a key in a test file is an item, a private key there one line', NEEDS, async t => {

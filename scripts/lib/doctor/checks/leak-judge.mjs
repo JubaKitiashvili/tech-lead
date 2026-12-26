@@ -39,6 +39,10 @@ export function judgeHit(hit, { lines, now, budget = budgetOf() }) {
   }
   // Whatever quotes stand there: only the name and the value count.
   if (rule === 'tl-aws-secret-key') return withNeedle(live(scanString(`${match.match(/^[\w-]+/)[0]}="${value}"`, { now })))
+  if (rule === 'tl-named-value') {
+    const [, name] = match.match(/^\w+["']?\s*[:=]\s*["']?([\w.-]+)/)
+    return secretName(name) ? withNeedle(live([judgeValue(value, { name, now })])) : []
+  }
   if (rule === CURL) return withNeedle(curlHits(hit, { lines, now, budget }))
   if (rule === 'kubernetes-secret-yaml') return kubernetesHits(value, now)
   if (rule === OWN_FORMAT && lines && !isFree(value, lines[hit.line - 1] ?? '', budget)) return []

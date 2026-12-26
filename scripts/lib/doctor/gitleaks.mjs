@@ -61,8 +61,11 @@ const rule = (id, regex, words) => `[[rules]]\nid = "${id}"\ndescription = "${id
 // or ends in `null`. Slashes can be escaped, as in JSON of PHP.
 const ADDRESS = `:\\\\{0,8}/\\\\{0,8}/([^\\s:/@"'\\x60<>]{0,128}:[^\\s"'\\x60<>]{4,200}?@)[^\\s"'\\x60<>]{1,200}`
 // Behind the name of a secret access key: an end of quotes and brackets, then a sign, a space, or a type and its sign.
-const SPACE = `[ \\t"'\\x60\\\\\\])]{0,20}`, SIGN = `(?:=>|:-|:=|[:=,>]|[ \\t]|:?[ \\t]{0,4}[A-Za-z][\\w.<>\\[\\] |&]{0,40}=)`
-const AWS = `(?i:(?:aws[_-]?)?secret[_-]?access[_-]?key)${SPACE}${SIGN}${SPACE}([A-Za-z0-9/+=]{40,200})`
+const SPACE = `[ \\t"'\\x60\\\\\\])]{0,20}`, SIGN = `(?:=>|:-|:=|\\|\\|=|[:=,>]|[ \\t]|:?[ \\t]{0,4}(?:&(?:'[a-z]{1,20} )?)?[A-Za-z][\\w.<>\\[\\] |&]{0,40}=)`
+const AWS = `(?i:(?:aws[_-]?)?secret[_-]?access[_-]?key)${SPACE}${SIGN}${SPACE}@?["]?([A-Za-z0-9/+=]{40,200})`
+// The name of a variable in one entry and what it is set to in the next, on one line or two. These words are in every name
+// that secretName (secrets.mjs) takes for that of a secret.
+const PAIR = `(?i:\\b(?:name|key)["']?[ \\t]{0,8}[:=][ \\t]{0,8}["']?[\\w.-]{0,80}(?:secret|token|bearer|pw|pass|key|credential|auth)[\\w.-]{0,80}["']?[ \\t]{0,8},?\\s{0,80}["']?value["']?[ \\t]{0,8}[:=][ \\t]{0,8})(?:"([^"\\n]{4,500})"|'([^'\\n]{4,500})'|([^\\s"',{}]{4,500}))`
 
 export const gitleaksConfig = ({ word, generic = false }) => [
   `[extend]\nuseDefault = true\ndisabledRules = ${JSON.stringify([...OFF, ...(generic ? [] : [GENERIC])])}\n`,
@@ -72,6 +75,7 @@ export const gitleaksConfig = ({ word, generic = false }) => [
   ...TOKEN_FORMATS.map(({ kind, prefix, rest }, i) => rule(`${OWN_FORMAT}-${i}`, `${prefix}${forGo(rest)}`, prefix ? wordsOf(prefix) : NO_PREFIX[kind])),
   rule('tl-password-in-url', ADDRESS, ['://', ':\\']),
   rule('tl-aws-secret-key', AWS, ['secret_access_key', 'secretaccesskey', 'secret-access-key']),
+  rule('tl-named-value', PAIR, ['value']),
   rule('alive', word, [word]),
 ].join('')
 
