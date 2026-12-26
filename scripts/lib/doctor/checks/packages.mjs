@@ -6,7 +6,8 @@
 //
 // What is sent: names and versions, by advisories.mjs, and only of packages that the lockfile says come from npmjs or PyPI.
 // Of the others that it says nothing about the owner has to say yes first (--allow-npm-names).
-// A finding stands for one direct dependency of one importer: that is what the owner can update. Its
+// Findings of one importer: one for each vulnerable package that it names itself, one for each package that is malware, and ONE for
+// all others together, because many direct dependencies bring the same few packages. The
 // path is the lockfile, so its folderId is the folder of the lockfile, and its evidence is
 // ctx.hash('<advisory id> <package>') for each advisory: GitHub's alerts are compared with both.
 import path from 'node:path'
@@ -25,10 +26,12 @@ const MAX_LOCK = 32 * 1024 * 1024
 const REST_MS = 1500 // for the findings, after the last answer
 const MAX_ROUNDS = 5
 const MAX_SEEN = 10
+const MAX_LISTED = 200 // of the joined item
+const MAX_WORST = 3
 const MAX_IDS = 5
 const PER_TURN = 200
 const MAX_VERSION = 40 // shown
-const MAX_STEPS = 480 // finding() takes 500
+const MAX_TEXT = 480 // finding() takes 500
 const YES = 'npm-names'
 
 const { dirname, basename, join } = path.posix
@@ -160,8 +163,9 @@ async function askAbout(ctx, locks) {
 }
 const hitsByKey = ({ hits }) => Map.groupBy(hits, hit => keyOf({ name: hit.package, version: hit.version }))
 
-// items: [{importer, name, parts: [{name, version, hits, isItself, isLost}]}]. quiet: packages that only development uses, in none
-// of the items.
+// items: [{kind, importer, name?, parts: [{name, version, hits, isItself, through?}]}]. kind: 'own', a direct dependency called `name`;
+// 'malware', a package called that which others bring; 'joined', all else. through: the direct dependency with the shortest
+// way to it, absent when none leads there. quiet: packages that only development uses, in none of the items.
 async function vulnerableIn(ctx, lock, service) {
   const items = new Map(), quiet = []
   for (const p of lock.asked) {
@@ -169,14 +173,19 @@ async function vulnerableIn(ctx, lock, service) {
     if (!hits) continue
     const direct = await inTime(ctx, () => p.direct)
     if (!direct) return { items: [...items.values()], quiet, isLate: true }
-    const lines = direct.length ? direct : [{ name: p.name, importer: '.', dev: p.isDev, isLost: true }], malware = hits.filter(hit => hit.malware)
+    const lines = direct.length ? direct : [{ importer: '.', dev: p.isDev }], malware = hits.filter(hit => hit.malware)
     let isShown = false
-    for (const { name, importer, dev, isItself = false, isLost = false } of lines) {
-      const shown = dev ? malware : hits
+    for (const [importer, own] of Map.groupBy(lines, line => line.importer)) {
+      const inUse = own.find(line => !line.dev), shown = inUse ? hits : malware
       if (!shown.length) continue
-      const key = `${importer}\0${name}`
-      if (!items.has(key)) items.set(key, { importer, name, parts: [] })
-      items.get(key).parts.push({ name: p.name, version: p.version, hits: shown, isItself, isLost })
+      const add = (kind, name, part) => {
+        const key = `${importer}\0${kind}\0${name}`
+        if (!items.has(key)) items.set(key, { kind, importer, name, parts: [] })
+        items.get(key).parts.push({ name: p.name, version: p.version, hits: shown, ...part })
+      }
+      const itself = own.filter(line => line.isItself), through = (inUse ?? own[0]).name
+      for (const { name } of itself) add('own', name, { isItself: true })
+      if (!itself.length) add(...(malware.length ? ['malware', p.name] : ['joined', undefined]), { isItself: false, through })
       isShown = true
     }
     if (!isShown) quiet.push({ hits })
@@ -231,39 +240,61 @@ const label = ({ name, version }) => `${named(name)} ${short(version)}`
 // An alias has the name that the project gave it.
 const itself = (item, p) => (p.name === item.name ? label(p) : `${named(item.name)}, which is ${label(p)},`)
 
+const RULE = { own: item => item.name, malware: item => `malware ${item.name}`, joined: () => '(brought by others)' }
+const isMild = ({ severity }) => severity === 'low' || severity === 'moderate'
+
 function findingOf(ctx, lock, item, advice) {
-  const order = (a, b) => Number(b.isItself) - Number(a.isItself) || SEVERITIES.indexOf(worst(b.hits)) - SEVERITIES.indexOf(worst(a.hits)) || (keyOf(a) < keyOf(b) ? -1 : 1)
+  const order = (a, b) => SEVERITIES.indexOf(worst(b.hits)) - SEVERITIES.indexOf(worst(a.hits)) || (keyOf(a) < keyOf(b) ? -1 : 1)
   const parts = item.parts.sort(order), bad = parts.filter(p => p.hits.some(hit => hit.malware)), hits = parts.flatMap(p => p.hits)
   const evidence = [...new Set(hits.map(hit => ctx.hash(`${hit.id} ${hit.package}`)))]
-  const versions = lock.kind === 'uv' ? PYTHON : NPM
+  const text = bad.length ? textOfMalware(item, evidence.length, bad) : item.kind === 'own' ? textOfOwn(item, parts, evidence.length) : textOfJoined(item, parts, evidence.length)
+  const steps = bad.length ? stepsOfMalware(item, bad) : item.kind === 'own' ? stepsOfOwn(item, parts, p => advice.get(`${FAMILY[lock.kind]}\0${keyOf(p)}`), lock.kind === 'uv' ? PYTHON : NPM) : stepsOfJoined(lock, parts)
   return finding({
-    check: 'packages', group: 'security', family: 'package', fix: 'package', rule: `${item.importer} ${item.name}`, path: lock.file, target: lock.target,
-    evidence, count: evidence.length, cls: bad.length ? 'urgent' : 'important', text: (bad.length ? textOfMalware : textOf)(item, parts, evidence.length, bad),
-    fixFacts: { steps: bad.length ? stepsOfMalware(item, bad) : stepsOf(item, parts, p => advice.get(`${FAMILY[lock.kind]}\0${keyOf(p)}`), versions) },
-    seen: {
-      direct: item.name, importer: item.importer,
+    check: 'packages', group: 'security', family: 'package', fix: 'package', rule: `${item.importer} ${RULE[item.kind](item)}`, path: lock.file, target: lock.target,
+    evidence, count: evidence.length, cls: bad.length ? 'urgent' : hits.every(isMild) ? 'convenient' : 'important', text, fixFacts: { steps },
+    seen: item.kind === 'joined' ? seenOfJoined(ctx, item, parts) : {
+      ...(item.kind === 'own' && { direct: item.name }), importer: item.importer,
       packages: parts.slice(0, MAX_SEEN).map(p => ({
-        package: p.name, version: p.version, severity: worst(p.hits), advisories: [...new Set(p.hits.map(idOf))].slice(0, MAX_IDS), malware: p.hits.some(hit => hit.malware),
+        package: p.name, version: p.version, severity: worst(p.hits), advisories: idsOf(p).slice(0, MAX_IDS), malware: p.hits.some(hit => hit.malware), through: p.through,
       })),
       ...(parts.length > MAX_SEEN && { others: parts.slice(MAX_SEEN).map(p => markOf(ctx, p)) }),
     },
   })
 }
 
+const idsOf = p => [...new Set(p.hits.map(idOf))]
+
+// The sentence names three of them. The next step cannot be followed without the names of the others.
+const seenOfJoined = (ctx, { importer }, parts) => ({
+  importer, packages: parts.slice(0, MAX_LISTED).map(p => ({ package: p.name, version: p.version, severity: worst(p.hits), advisories: idsOf(p), through: p.through })),
+  ...(parts.length > MAX_LISTED && { others: parts.slice(MAX_LISTED).map(p => markOf(ctx, p)) }),
+})
+
 const known = n => `${count(n, 'known vulnerability', 'known vulnerabilities')}`
 
-function textOf(item, parts, n) {
-  const [first] = parts, others = parts.filter(p => !p.isItself), hits = parts.flatMap(p => p.hits), unsure = hits.filter(hit => hit.isPossible).length
-  const brought = some(others.map(label), { max: 2 }), verb = plural(parts.length, 'has', 'have')
-  const who = first.isLost ? `${label(first)}${inImporter(item)}, which no direct dependency leads to, ${verb}`
-    : !first.isItself ? `${named(item.name)}${inImporter(item)} brings ${brought} with`
-      : `${itself(item, first)}${inImporter(item)}${others.length ? ` and ${brought} that it brings` : ''} ${verb}`
-  return `${who} ${known(n)}, worst: ${worst(hits)}${unsure ? `; ${unsure} of them only perhaps, because the advisory gives its versions in another form` : ''}`
+function have(parts, n) {
+  const hits = parts.flatMap(p => p.hits), unsure = hits.filter(hit => hit.isPossible).length
+  return `${plural(parts.length, 'has', 'have')} ${known(n)}, worst: ${worst(hits)}${unsure ? `; ${unsure} of them only perhaps, because the advisory gives its versions in another form` : ''}`
 }
 
-const bringer = (item, p) => (p.isLost ? '' : p.isItself ? inImporter(item) : `, brought by ${named(item.name)}${inImporter(item)}`)
+const textOfOwn = (item, parts, n) => `${itself(item, parts[0])}${inImporter(item)}${parts.length > 1 ? ` and ${count(parts.length - 1, 'other version')} of it` : ''} ${have(parts, n)}`
 
-function textOfMalware(item, parts, n, bad) {
+function textOfJoined(item, parts, n) {
+  const [first] = parts
+  if (parts.length === 1) return `${label(first)}${first.through === undefined ? ', which no direct dependency leads to' : bringer(item, first)}, ${have(parts, n)}`
+  const names = parts.slice(0, MAX_WORST).map(p => `${label(p)} (${p.through === undefined ? 'no direct dependency leads to it' : `through ${named(p.through)}`})`)
+  const unnamed = parts.length - MAX_LISTED, whose = `your dependencies${inImporter(item)} bring in`
+  const rest = `; the rest are in the list of this item${unnamed > 0 ? `, ${unnamed} are not named` : ''}`
+  const textWith = shown => `${count(parts.length, 'package')} that ${whose} ${have(parts, n)}; ${shown === parts.length ? 'they are' : shown > 1 ? 'the worst are' : 'the worst is'} ${some(names.slice(0, shown))}${shown < parts.length ? rest : ''}`
+  // Fewer names when they are long, and none is cut.
+  let shown = names.length
+  while (shown > 1 && textWith(shown).length > MAX_TEXT) shown--
+  return textWith(shown)
+}
+
+const bringer = (item, p) => (p.isItself ? inImporter(item) : p.through === undefined ? '' : `, brought by ${named(p.through)}${inImporter(item)}`)
+
+function textOfMalware(item, n, bad) {
   const more = n - new Set(bad.flatMap(p => p.hits).filter(hit => hit.malware).map(hit => `${hit.id} ${hit.package}`)).size
   return `${some(bad.map(label), { max: 2 })}${bringer(item, bad[0])}, ${plural(bad.length, 'is', 'are')} known malware (${idOf(bad[0].hits.find(hit => hit.malware))})${more ? `; and ${known(more)}` : ''}`
 }
@@ -271,13 +302,20 @@ function textOfMalware(item, parts, n, bad) {
 const stepsOfMalware = (item, bad) =>
   `remove ${some(bad.map(label), { max: 2 })}${bringer(item, bad[0])}: known malware; then renew every login and key that was on this Mac while it was installed`
 
-function stepsOf(item, parts, adviceOf, { isNewMajor }) {
-  const own = parts.filter(p => p.isItself), others = parts.filter(p => !p.isItself), brought = some(others.map(label), { max: 2 })
-  if (parts[0].isLost) return `find out what brings ${label(parts[0])}, and update that`
-  if (!own.length) return `update ${named(item.name)}${inImporter(item)}, which brings ${brought}`
-  const step = `${stepOf(item, own[0], adviceOf(own[0]) ?? { isUnknown: true }, isNewMajor)}${own.length > 1 ? `; ${count(own.length - 1, 'other version')} of it too` : ''}`
-  const whole = others.length ? `${step}; it also brings ${brought}` : step
-  return whole.length > MAX_STEPS ? step : whole
+const stepsOfOwn = (item, parts, adviceOf, { isNewMajor }) =>
+  `${stepOf(item, parts[0], adviceOf(parts[0]) ?? { isUnknown: true }, isNewMajor)}${parts.length > 1 ? `; ${count(parts.length - 1, 'other version')} of it too` : ''}`
+
+// Each takes the newest versions that the manifests and the packages allow, indirect ones too, and leaves the manifests as they are.
+// docs.npmjs.com/cli/commands/npm-update, pnpm.io/cli/update, docs.astral.sh/uv/concepts/projects/sync
+const UPDATE = {
+  npm: () => '`npm update`',
+  pnpm: ({ importers }) => `\`pnpm ${importers.some(at => at !== '.') ? '--recursive ' : ''}update --no-save\``,
+  uv: () => '`uv lock --upgrade` and then `uv sync`', // the first changes the lockfile alone
+}
+
+function stepsOfJoined({ kind, folder, read }, parts) {
+  const rest = parts.some(p => p.through !== undefined) ? 'what that does not fix needs a new version of the direct dependency that brings it' : 'find out what brings the rest, and update that'
+  return `bring the lockfile up to date within the allowed versions: ${UPDATE[kind](read)}${folder === '.' ? '' : ` in ${fileNamed(folder)}`}; ${rest}; then scan again to see what is left`
 }
 
 function stepOf(item, p, { to, after, none }, isNewMajor) {

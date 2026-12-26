@@ -221,9 +221,12 @@ Where a secret is decides its class:
 | Never left this machine | When convenient, and said so |
 | Test data, known public client files (Firebase) | One collapsed line |
 
-A vulnerable package is **important** by default, one line per direct
-dependency. It is **urgent** only when it is known malware or the session
-confirms the code is reachable at runtime. Development-only ones are
+A vulnerable package that the project names itself is one item; all that
+other packages bring in are ONE item per lockfile and importer, and malware is
+always an item of its own. The worst severity decides: low or moderate is
+**convenient**; high, critical or unknown is **important**. It is **urgent** only
+when it is known malware or the session confirms the code is reachable at
+runtime. Development-only ones are
 collapsed.
 
 ### Connections
