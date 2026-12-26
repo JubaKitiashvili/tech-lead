@@ -15,7 +15,7 @@ import { isRecent, OLDEST, searchTexts } from '../gitleaks.mjs'
 import { readInside, statInside } from '../read.mjs'
 import { facts } from '../secrets.mjs'
 import { appOf, installedIn, isTestPath, packagesIn } from '../test-paths.mjs'
-import { ENV_FILE, hereTarget, pause, SECURITY, shownName, told } from './config-common.mjs'
+import { ENV_FILE, hereTarget, isNamed, pause, SECURITY, shownName, told } from './config-common.mjs'
 import { budgetOf, fitsPath, judgeHit, NEEDS_TEXT, ownHits } from './leak-judge.mjs'
 import * as texts from './leak-texts.mjs'
 import { count, fileNamed, some } from './work-common.mjs'
@@ -33,7 +33,7 @@ const FIREBASE = /(?:^|\/)(?:google-services\.json|GoogleService-Info\.plist|fir
 const PUBLIC = [
   { isOne: (path, { kind, value }) => FIREBASE.test(path) && kind === 'google-key' && value.startsWith('AIza'), told: n => `${count(n, 'Google key')} in files of a Firebase client, which are made to be public` },
   // Only what was judged by this name: a value that has the form of another key is that one.
-  { isOne: (_, { kind, certainty, name }) => kind === 'named-secret' && certainty !== 'certain' && /\bjwplayer\.key$/i.test(name ?? ''), told: n => `${count(n, 'licence key')} of JW Player, which ${n === 1 ? 'is' : 'are'} made for the browser` },
+  { isOne: (_, hit) => isNamed(hit) && /\bjwplayer\.key$/i.test(hit.name ?? ''), told: n => `${count(n, 'licence key')} of JW Player, which ${n === 1 ? 'is' : 'are'} made for the browser` },
 ]
 
 export const LEAKS = {
@@ -204,10 +204,10 @@ async function resultOf(ctx, files, history) {
   // What was found earlier in a file that could not be searched now stays open. In one line without an id it is nothing to ask for.
   const unread = files.state.unread.map(pathIdOf), asked = new Set(ctx.saved('leaks').filter(f => f.target.wt !== null && f.cls !== 'collapsed').map(f => f.pathId))
   // The same goes for a text with too many hits: what the rest of it holds is not known, and says nothing about other files.
-  const isTracked = new Set(tracked.map(entry => entry.path)), installed = (path, search) => (search === history || isTracked.has(path) ? installedIn(path, { isEnv: ENV_FILE.test(path) }) : '')
+  const isTracked = new Set(tracked.map(entry => entry.path)), isInGit = (path, search) => search === history || isTracked.has(path)
   const results = [[here, files], [HISTORY, history]].map(([target, search]) => ({
     target, isDone: search.healthy && search.isWhole && !search.odd.size && !search.unjudged && !search.state.missing && !search.state.gaps?.length, unread: [...(search === files ? unread : []), ...[...search.crowded].map(pathIdOf)],
-    findings: [...search.found].flatMap(([path, values]) => findingsOf(target, path, { test: isTestPath(path, appOf(packages, path)), installed: installed(path, search) }, [...values.values()])),
+    findings: [...search.found].flatMap(([path, values]) => findingsOf(target, path, { test: isTestPath(path, appOf(packages, path)), isInGit: isInGit(path, search) }, [...values.values()])),
   }))
   const given = isDone => results.filter(result => result.isDone === isDone).map(({ isDone: _, ...result }) => result)
   return {
@@ -231,12 +231,13 @@ function takePublic(searches) {
 const WORDS = { 'named-secret': 'value under a secret name', jwt: 'login token (JWT)' }
 
 // One for each file and kind.
-function findingsOf(target, path, about, values) {
+function findingsOf(target, path, { test, isInGit }, values) {
   return [...Map.groupBy(values, one => one.hit.kind)].map(([kind, list]) => {
     const isOld = target === HISTORY, isSure = list.some(one => one.hit.certainty === 'certain')
     const secrets = list.sort((a, b) => a.line - b.line).map(one => ({ hit: one.hit, value: valueOf(one, isOld) }))
+    const installed = isInGit ? installedIn(path, { isEnv: ENV_FILE.test(path), isNamed: list.every(one => isNamed(one.hit)) }) : ''
     return finding({
-      check: 'leaks', group: 'security', family: 'secret', rule: kind, path, target, ...about, line: list[0].line, count: list.length, values: secrets.map(({ value }) => value), fix: isOld ? 'revoke' : 'key-in-code',
+      check: 'leaks', group: 'security', family: 'secret', rule: kind, path, target, test, installed, line: list[0].line, count: list.length, values: secrets.map(({ value }) => value), fix: isOld ? 'revoke' : 'key-in-code',
       // {count}: values can be taken out later. No colon after `secret`: cleaning takes what follows for one.
       text: isOld ? `Old versions of ${fileNamed(path)} hold ${isSure ? 'a secret' : 'what looks like a secret'}, ${WORDS[kind] ?? kind.replaceAll('-', ' ')} ({count} in all)` : `${fileNamed(path)} holds ${told(secrets)}`,
     })

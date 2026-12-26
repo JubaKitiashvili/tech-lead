@@ -422,19 +422,36 @@ test('one key in two files and in old versions is one item, and the text tells o
 test('installed packages and machine-made folders that git tracks: one line for all of them, the .env of the owner in one counts', NEEDS, async t => {
   const installed = {
     'venv/lib/python3.12/site-packages/lib_a/docs.py': holds(token('doc')), 'venv/lib/python3.12/site-packages/lib_a/tests/key.pem': privateKey(), 'web/node_modules/pkg/index.js': holds(token('js')),
-    'node_modules/pkg/.env': `A_TOKEN=${token('env')}\n`, 'web/bower_components/x/x.js': holds(token('bower')), '.vs/app/config.json': holds(token('vs')), 'obj/Release/PubTmp/Out/appsettings.json': holds(token('pub')), '.venv/bin/run.py': holds(token('doc')),
+    'node_modules/pkg/.env': `A_TOKEN=${token('env')}\n`, 'web/bower_components/x/x.js': holds(token('bower')), '.vs/app/config.json': `{"clientSecret": "${password('vs')}"}\n`, '.venv/lib/python3.12/site-packages/lib_a/docs.py': holds(token('doc')),
   }
   const own = { 'venv/.env': `DB_PASSWORD=${password('own')}\n`, 'PubTmp/Out/.env.local': `B_TOKEN=${token('own 2')}\n`, 'my-venv/a.js': holds(token('own 3')) }
-  const line = n => `${n} possible secrets in installed packages that git tracks ('.venv', '.vs', 'node_modules' and 4 more); such a folder does not belong in git`
+  const line = n => `${n} possible secrets in installed packages that git tracks ('.venv', '.vs', 'node_modules' and 3 more); such a folder does not belong in git`
   const r = makeRepo(t, { files: { ...installed, ...own } }), { env } = fakeHome(t), ids = ['tracked-secrets', 'leaks'], options = { env, limitMs: 90000 }
   pushed(r, URL)
   const first = await lookFor(t, r, ids, options)
   assert.deepEqual([first.notChecked, [...new Set(first.findings.map(f => f.path))].sort()], [[], Object.keys(own).sort()])
-  assert.deepEqual(first.collapsed, [{ text: line(7), count: 7 }])
-  // Out of git and away: old versions still hold them.
+  assert.deepEqual(first.collapsed, [{ text: line(6), count: 6 }])
+  // Out of git and away: old versions still hold them. A name alone counts in the files of now.
   for (const file of Object.keys(installed)) r.git('rm', '-q', file)
   r.commit('gone')
   const { findings, collapsed } = await lookFor(t, r, ids, options)
   assert.deepEqual([...new Set(findings.map(f => f.path))].sort(), Object.keys(own).sort())
-  assert.deepEqual(collapsed, [{ text: line(7).replace('that git tracks', 'that old versions hold'), count: 7 }])
+  assert.deepEqual(collapsed, [{ text: "5 possible secrets in installed packages that old versions hold ('.venv', 'node_modules', 'venv' and 2 more); such a folder does not belong in git", count: 5 }])
+})
+
+test('a known token in a folder that a tool filled: a line in packages of other people, an item in all others', NEEDS, async t => {
+  const inside = (folder, file = 'x/a.js') => [`${folder}/${file}`, holds(token(folder))]
+  for (const folder of ['node_modules', 'site-packages', 'bower_components', 'venv/lib/python3.12/site-packages', '.venv/lib/python3.12/site-packages']) {
+    const { findings, collapsed } = await open(t, makeRepo(t, { files: Object.fromEntries([inside(folder)]) }))
+    assert.deepEqual([findings, collapsed.map(line => line.count)], [[], [1]], folder)
+  }
+  for (const folder of ['PubTmp', '.vs', 'venv', '.venv']) {
+    const [name, text] = inside(folder), r = makeRepo(t, { files: { [name]: text, [`${folder}/url.txt`]: `postgres://me:${password('url')}@db.acme.dev/x\n`, [`${folder}/named.js`]: `const clientSecret = "${password('named')}"\n` } })
+    const { findings, collapsed } = await open(t, r), isOwn = folder === 'PubTmp'
+    assert.deepEqual(findings.map(f => f.path).sort(), [name, `${folder}/url.txt`, ...(isOwn ? [`${folder}/named.js`] : [])].sort(), folder)
+    assert.deepEqual(collapsed.map(line => line.count), isOwn ? [] : [1], folder)
+  }
+  // What was published and its source: one key.
+  const { findings } = await open(t, makeRepo(t, { files: { 'app/appsettings.json': holds(token()), 'app/obj/PubTmp/Out/appsettings.json': `\n${holds(token())}` } }))
+  assert.deepEqual(findings.map(f => [f.path, f.seen.places.map(place => place.path)]), [['app/appsettings.json', ['app/obj/PubTmp/Out/appsettings.json']]])
 })

@@ -308,7 +308,9 @@ test('test data by its path', () => {
 })
 
 test('the folder of a tool on the way to a file; an env file in one is the owner\'s, unless a package brought it', () => {
-  for (const [file, folder] of [['a/venv/x.py', 'a/venv'], ['.vs/a/b.json', '.vs'], ['venv/lib/site-packages/a/b.py', 'venv'], ['web/bower_components/a.js', 'web/bower_components']]) assert.equal(installedIn(file), folder, file)
-  for (const file of ['venv', 'src/venv.py', 'my-venv/a', 'node_modules.js', 'src/PubTmp2/a', 'a.js']) assert.equal(installedIn(file), '', file)
-  for (const [file, folder] of [['venv/.env', ''], ['node_modules/.env', ''], ['PubTmp/Out/.env', ''], ['node_modules/a/.env', 'node_modules'], ['venv/lib/site-packages/a/.env', 'venv']]) assert.equal(installedIn(file, { isEnv: true }), folder, file)
+  for (const [file, folder] of [['a/venv/x.py', 'a/venv'], ['.vs/a/b.json', '.vs'], ['venv/lib/site-packages/a/b.py', 'venv'], ['web/bower_components/a.js', 'web/bower_components']]) assert.equal(installedIn(file, { isNamed: true }), folder, file)
+  for (const file of ['venv', 'src/venv.py', 'my-venv/a', 'node_modules.js', 'PubTmp/a', 'a.js']) assert.equal(installedIn(file), '', file)
+  for (const [file, folder] of [['venv/.env', ''], ['node_modules/.env', ''], ['.vs/x/.env', ''], ['node_modules/a/.env', 'node_modules'], ['venv/lib/site-packages/a/.env', 'venv']]) assert.equal(installedIn(file, { isEnv: true, isNamed: true }), folder, file)
+  // What is known by its form is the owner's in a folder that no package brought.
+  for (const [file, folder] of [['.vs/a/b.json', ''], ['venv/x.py', ''], ['venv/lib/site-packages/a/b.py', 'venv'], ['node_modules/a.js', 'node_modules']]) assert.equal(installedIn(file), folder, file)
 })
