@@ -92,7 +92,8 @@ function readWith(kind, text, { manifests = () => ({ ok: false, why: 'outside' }
 // from: 'registry' (npmjs or PyPI, says the lockfile), 'unsaid', 'mirror' (another registry, or any other address), 'elsewhere' (git, a
 // file), 'misplaced', 'workspace'
 class Graph {
-  nodes = [] // {name, version, from, isDev, hard: [index], soft: [index]}. soft: an optional peer, which installs nothing by itself
+  nodes = [] // {name, version, from, isDev, holder?: node, hard: [index], soft: [index]}. soft: an optional peer, which installs nothing by itself.
+  // holder: the package in whose archive it came
   directs = [] // {name, importer, isDev, to: index}
   importers = []
   unknown = []
@@ -128,11 +129,14 @@ class Graph {
 
   packages({ isOther, scopes }, production) {
     const byVersion = new Map(), elsewhere = new Set(), byRegistry = new Set(), misplaced = new Set()
-    this.nodes.forEach(({ name, version, from }, i) => {
+    const isOfOther = ({ name, from }) => from === 'mirror' || (from !== 'elsewhere' && ((name.startsWith('@') && scopes.has(name.split('/')[0].toLowerCase())) || (from === 'unsaid' && isOther)))
+    this.nodes.forEach((node, i) => {
+      const { name, version, from } = node, key = `${name}\0${version}`
       if (from === 'workspace') return
-      const key = `${name}\0${version}`, scope = name.startsWith('@') ? name.split('/')[0].toLowerCase() : null
       if (from === 'misplaced') { misplaced.add(key); return }
-      const isByRegistry = from === 'mirror' || (from !== 'elsewhere' && (scopes.has(scope) || (from === 'unsaid' && isOther)))
+      // What came in the archive of a private package may be private too.
+      let isByRegistry = false
+      for (let at = node; at && !isByRegistry; at = at.holder) isByRegistry = isOfOther(at)
       if (isByRegistry) byRegistry.add(name)
       if (isByRegistry || from === 'elsewhere') { elsewhere.add(key); return }
       if (!byVersion.has(key)) byVersion.set(key, [])
@@ -218,14 +222,17 @@ function readNpm(text, graph) {
     if (entry.link === true) continue
     const name = graph.text(entry.name) || place.slice(place.lastIndexOf('node_modules/') + 13), version = graph.text(entry.version), resolved = graph.text(entry.resolved)
     at.set(place, graph.nodes.length)
-    if (entry.inBundle === true && resolved === '') bundled.push(place)
+    if (entry.inBundle === true) bundled.push(place)
     graph.nodes.push({ name, version, from: resolved === '' ? 'unsaid' : placeOfTarball(resolved, name, version), isDev: entry.dev === true, hard: [], soft: [] })
   }
 
   // A bundled package came in the archive of the package that holds it. That one has the shorter place, so it is known by then.
   for (const place of bundled.sort((a, b) => a.length - b.length)) {
-    const holder = graph.nodes[at.get(place.slice(0, Math.max(0, place.lastIndexOf('/node_modules/'))))]
-    if (holder) graph.nodes[at.get(place)].from = holder.from
+    let above = place
+    do above = above.slice(0, Math.max(0, above.lastIndexOf('/node_modules/'))); while (above && !at.has(above))
+    if (!above) continue
+    const node = graph.nodes[at.get(place)], holder = node.holder = graph.nodes[at.get(above)]
+    if (node.from === 'unsaid' || node.from === 'registry') node.from = holder.from
   }
 
   // As node looks: from the folder of the package upwards.

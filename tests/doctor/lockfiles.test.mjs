@@ -119,6 +119,22 @@ test('npm: a bundled package comes from where the package that holds it comes fr
   assert.deepEqual(read('npm', { lock: npmLock({ alone: bundled }), manifests: {} }).packages.map(p => p.isUnsaid), [true])
 })
 
+test('npm: a bundled package is sent only when every package that holds it is', () => {
+  const ui = 'node_modules/@acme/ui', one = `${ui}/node_modules/one`, two = `${one}/node_modules/two`, inBundle = { version: '1.0.0', inBundle: true }, told = name => entry(name, '1.0.0', { inBundle: true })
+  const from = (more, files, holder = '1.0.0') => { const { packages, leftOut, byRegistry } = read('npm', { lock: npmLock({ '@acme/ui': holder }, { more }), manifests: {}, registries: settings(files) }); return [packages.map(p => `${p.name}${p.isUnsaid ? '?' : ''}`), leftOut, byRegistry.sort()] }
+  const acme = { '.npmrc': '@acme:registry=https://npm.example.com/' }, out = [[], 3, ['@acme/ui', 'one', 'two']]
+  assert.deepEqual(from({ [one]: inBundle, [two]: inBundle }, {}), [['@acme/ui', 'one', 'two'], 0, []])
+  assert.deepEqual(from({ [one]: inBundle, [two]: inBundle }, acme), out)
+  assert.deepEqual(from({ [two]: inBundle }, acme), [[], 2, ['@acme/ui', 'two']], 'one in the middle is missing')
+  // The address of a bundled package itself does not help it, and what it says against it still counts.
+  assert.deepEqual(from({ [one]: told('one'), [two]: told('two') }, acme), out)
+  assert.deepEqual(from({ [one]: told('one') }, {}, { version: '1.0.0' }), [['@acme/ui?', 'one?'], 0, []])
+  assert.deepEqual(from({ [one]: { ...inBundle, resolved: 'git+ssh://git@github.com/example-org/one.git#abc' } }, {}, { version: '1.0.0' }), [['@acme/ui?'], 1, []])
+  // In the middle of the chain.
+  const middle = `${ui}/node_modules/@demo/b`
+  assert.deepEqual(from({ [middle]: inBundle, [`${middle}/node_modules/two`]: inBundle }, { '.npmrc': '@demo:registry=https://npm.example.com/' }), [['@acme/ui'], 2, ['@demo/b', 'two']])
+})
+
 test('what a registry leaves out is told by name, git and file dependencies are not', () => {
   const packages = { a: '1.0.0', '@demo/b': '1.0.0', mirror: { version: '1.0.0', resolved: 'https://npm.example.com/mirror/-/mirror-1.0.0.tgz' }, git: { version: '1.0.0', resolved: 'git+ssh://git@github.com/example-org/git.git#abc' }, file: { version: '1.0.0', resolved: 'file:file.tgz' }, unsaid: { version: '1.0.0' } }
   const names = files => read('npm', { lock: npmLock(packages), manifests: {}, registries: settings(files) }).byRegistry.sort()

@@ -114,6 +114,12 @@ test('after the yes: another registry in any setting of the owner or the project
   assert.deepEqual(namesSent((await look(t, mine, { env: at.env })).sent), ['told'])
 })
 
+test('what a package of another registry bundles is not sent either', async t => {
+  const r = project(t, { '@acme/ui': '1.0.0', told: '1.0.0' }, { more: { 'node_modules/@acme/ui/node_modules/inner': { version: '1.0.0', inBundle: true } }, files: { '.npmrc': '@acme:registry=https://npm.example.com/\n' } }), { env } = fakeHome(t)
+  await allow(r, env)
+  assert.deepEqual(namesSent((await look(t, r, { env })).sent), ['told'])
+})
+
 test('sent requests hold no project name, path or header of ours, and follow no redirect', async t => {
   for (const kind of ['npm', 'uv']) {
     const r = shop(t, kind), { sent } = await look(t, r, { answers: { osv: { ids: { 'h11 0.16.0': ['PYSEC-1'] }, records: { 'PYSEC-1': {} } } } }), all = JSON.stringify(sent)
