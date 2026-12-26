@@ -748,7 +748,107 @@ It does not look for vulnerabilities in your code, and it does not check your
 Claude Code setup: `/security-review`, Claude Security and the built-in
 `/doctor` do that.
 
-<!-- Measured times and known limits of /tech-lead:doctor go here. -->
+#### Known limits
+
+A clean report means that none of the checks found anything, not that nothing
+is there. Where the doctor knows that it could not look, it says so: in a "not
+checked" line each time, or once per project when you can do nothing about it.
+**The limits marked "silent" show nothing at all.**
+
+**Secrets**
+
+- Texts over 512 KB and in UTF-16 are not searched. One line gives their
+  number. Other binary files are skipped (silent).
+- Not searched, silent: commit messages, files that git ignores (except Claude
+  settings, `.mcp.json`, and variables with a public prefix in env files), and
+  versions that no branch, tag, stash or reflog holds any more.
+- In old versions, a password without a known form is found only in a few
+  places, such as an address or a `name` with its `value` behind it. A
+  `DB_PASSWORD=...` in a deleted `.env` is not (silent). Keys with a known form
+  are found in old versions too.
+- A private key wrapped in base64 or written with `\u` escapes is not found, nor
+  is a value that stands before its name in a list of names and values (silent).
+- An app password of Google (four groups of four letters) is recognised only
+  next to a name that says password. About 3 in 100 are missed (silent), and a
+  few groups of ordinary words are taken for one.
+- A private key in a folder for tests, fixtures, examples or docs is counted in
+  one line and is not an item.
+- Only the first 1,000 places in one text, and about 20,000 in one search, are
+  judged. When there were more, a "not checked" line says so.
+- Whether a key was pushed is known only from this clone. git forgets its own
+  notes after 30 to 90 days, and a branch that was pushed without `-u` and then
+  deleted on the remote leaves no trace. Such a key is still an item, but it is
+  rated as if it had never left your machine. After `git remote set-url`, the
+  old records count for the new address.
+
+**Work at risk**
+
+- Nothing is fetched. "On no remote" means as of the last fetch, and the item
+  says how old that is, or that it is not known.
+- Silent: changes, branches, stashes and plans younger than 7 days, files that
+  git ignores, deletions, a file that was added and removed again on the same
+  unpushed branch, and commits that only a reflog holds.
+- Two versions that differ only in white space or in the executable bit count as
+  the same work (silent).
+- In stacked branches, a lower branch counts as carried on when the merged one
+  above it keeps about half of its lines, or rewrote them itself. What was
+  dropped is then not named (silent). A wrong clock on another computer, or two
+  files that begin with the same licence and imports, can mislead this rule.
+- At most 25 branches get the slow comparison with a remote that has moved on.
+  The others are named in a "not checked" line.
+- An ssh name that leads back to this machine counts as another place (silent).
+
+**What the repository runs by itself, and what a branch changes**
+
+- A hook that downloads a program and runs it is raised as important in its
+  usual forms, such as `curl ... | sh`. A disguised one is not: a loop or a
+  group in braces piped into a shell, a shell behind `ssh` or `doas`, wildcards
+  in the command's name, or a file that is saved first and started afterwards.
+  You still see that hook, counted in the line "This repository can run ... by
+  itself", but nothing says that it downloads. Read hooks you did not write.
+- Only files that git tracks are looked at here (silent).
+- GitHub workflows are read one file at a time. Silent: what a composite action
+  or a called workflow does, the trigger `issue_comment`, text from outside that
+  goes through a step's output or a matrix, and `git checkout $GITHUB_HEAD_REF`.
+- Supabase tables are read from the migration files, never from the database,
+  and the item says so. Silent: tables in other schemas than `public`, and
+  tables that a function creates.
+- Sensitive files are recognised by their names, and only when a commit of this
+  branch changed them. A review that you confirmed holds until one of these
+  files changes, and a renamed branch is asked about once more.
+
+**Packages and GitHub**
+
+- Only the lockfiles of npm, pnpm and uv are read. Others, and dependencies
+  without a lockfile, are named once as not checked.
+- npm says little about prereleases, and the report says so once. Packages that
+  only development uses are counted in one line, except malware.
+- A private registry that is set only in npm's built-in `npmrc`, inside npm's
+  own folder, is not seen (silent). If you have one, do not say yes when the
+  doctor asks to send names of unknown origin.
+- Alerts are read for one repository on GitHub: `origin`, or the only one there
+  is. Other hosts are not asked, which is said once.
+- Some kinds of leaked secret GitHub lists only when asked by name. The doctor
+  has a fixed list of them, so a kind that GitHub adds later is missed (silent).
+- When GitHub names the `package.json` of a workspace and the doctor the
+  lockfile above it, one vulnerability can appear twice.
+
+**Large repositories**
+
+- A quick scan ends after 10 seconds and a full one after 60. What was not
+  finished is a "not checked" line, for example how many old versions were
+  searched, and earlier items stay open.
+- A very long history can need several hundred megabytes of memory for a short
+  time.
+- In a shallow clone only the downloaded history is searched, which is said once.
+- A git folder with more than 50,000 folders, or one that takes over 3 seconds to
+  look through, is refused with a message, and nothing is scanned. The same
+  holds for git before 2.40 (2.45 for a partial clone), and for a git folder
+  with links to other places.
+- In a repository with a split index, git itself renews the date of its
+  `sharedindex` file when anything reads it. The content stays the same.
+
+<!-- MEASURED-TIMES: the measured times of quick and full scans go here. -->
 
 ## Loop mode
 
