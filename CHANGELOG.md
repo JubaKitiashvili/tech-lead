@@ -38,9 +38,9 @@ higher minimum Claude Code version is a minor release, named in its entry.
   GitHub Actions workflows; Supabase tables without row-level security;
   vulnerable packages; open GitHub alerts; and work that exists only on this
   computer. A key is one item wherever it stands, and so are all vulnerable
-  packages that others bring into one lockfile. Then it stops, and the item you
-  pick goes to the skill that fits. It starts no agent by itself, never prints
-  a secret, and says what it could not check.
+  packages that others bring in, for each lockfile and workspace project. Then it
+  stops, and the item you pick goes to the skill that fits. It starts no agent by
+  itself, never prints a secret, and says what it could not check.
 - The doctor needs git 2.40 or later, 2.45 for a partial clone. It is tested on
   macOS and Ubuntu.
 - `gitleaks` 8.30.1 or later is a new optional tool, and `gh` is used where it is

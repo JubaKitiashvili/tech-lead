@@ -194,16 +194,16 @@ test('a linked .claude.json is read', async t => {
 
 test('user-level servers are scope machine and appear once for two repositories; those of a project belong to it', async t => {
   const repos = [start(t), makeRepo(t, { files: { b: 'b\n' } })]
-  const at = home(t, { claude: { history: [token('typed')], mcpServers: { u: { command: 'npx', args: ['x'], env: { KEY: token('u') } } }, projects: { [repos[0].dir]: { mcpServers: { p: { command: 'node', env: { KEY: anthropic('p') } } } }, '/somewhere/else': { mcpServers: { z: { command: 'uvx', args: ['z'], env: { KEY: token('z') } } } } } } })
+  const at = home(t, { claude: { history: [token('typed')], mcpServers: { u: { command: 'npx', args: ['x'], env: { KEY: token('u') } } }, projects: { [repos[0].dir]: { mcpServers: { p: { command: 'npx', args: ['y'], env: { KEY: anthropic('p') } } } }, '/somewhere/else': { mcpServers: { z: { command: 'uvx', args: ['z'], env: { KEY: token('z') } } } } } } })
   const seen = []
   for (const r of repos) {
     const { findings, notChecked } = await look(t, r, { env: at.env })
     assert.deepEqual(notChecked, [])
     seen.push(findings.map(f => [f.scope, f.rule]).sort())
-    assert.ok(findings.every(f => f.path === '~/.claude.json'))
+    assert.ok(findings.every(f => f.path === '~/.claude.json' && !f.inexact))
   }
   const machine = [['machine', 'literal'], ['machine', 'unpinned']]
-  assert.deepEqual(seen, [[...machine, ['repo', 'project-literal']], machine])
+  assert.deepEqual(seen, [[...machine, ['repo', 'project-literal'], ['repo', 'project-unpinned']], machine])
   assert.equal(fs.readdirSync(path.join(at.state, 'tech-lead/doctor/machine/checks')).length, 1)
 })
 

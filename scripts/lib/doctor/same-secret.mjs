@@ -8,7 +8,8 @@
 //   order     the ids of the checks; isAll: keep also what is dismissed
 //   Findings of secrets that share a value are one, also over a third one. It has the loudest class, the path, line, text and
 //   next step of the first current place, the count and the values of all, seen.places with the other places, and `members`,
-//   the findings that it stands for.
+//   the findings that it stands for. lastSeen is that of the first place, whose text and next step are shown: one that was seen
+//   now comes before the others, but an old version never comes before a current file.
 //   It is dismissed only when each of them is.
 //   What is worth a collapsed line alone joins nothing and has no part in the rev. It is a place of an item that has all its values.
 // judgedTogether(findings, {id, rev}) -> [{id, rev}]: the saved findings that a judgement of a shown item is about. findings:
@@ -74,12 +75,12 @@ function oneOf(loud, quiet, order) {
   if (!others.length) return text === lead.text ? lead : { ...lead, text }
   const open = sorted.filter(f => f.status !== 'dismissed'), saved = sorted.filter(f => !f.partial), values = new Map(sorted.flatMap(f => f.values.map(v => [v.hash, v])))
   const { partial: _, rev: __, stale: ___, lastSeen: ____, ...rest } = lead
-  const isSeen = sorted.some(f => !f.lastSeen), places = placesOf(lead, others)
+  const isSeen = !lead.lastSeen, places = placesOf(lead, others)
   return {
     ...rest, text, count: values.size, evidence: [...values.keys()].sort(), values: [...values.values()], members: sorted,
     id: saved[0]?.id ?? lead.id, ...(saved.length ? { rev: revOf(saved) } : { partial: true }),
     cls: CLASSES.find(cls => (open.length ? open : sorted).some(f => f.cls === cls)), status: (open.find(f => f.status === 'open') ?? open[0] ?? lead).status,
-    stale: !isSeen && sorted.some(f => f.stale), ...(!isSeen && { lastSeen: sorted.map(f => f.lastSeen).sort().at(-1) }),
+    stale: !isSeen && sorted.some(f => f.stale), ...(!isSeen && { lastSeen: lead.lastSeen }),
     seen: { ...lead.seen, ...(places.length && { places: places.slice(0, MAX_PLACES) }), ...(places.length > MAX_PLACES && { morePlaces: places.length - MAX_PLACES }) },
   }
 }
@@ -87,7 +88,7 @@ function oneOf(loud, quiet, order) {
 const revOf = saved => (saved.length === 1 ? saved[0].rev : sha256Hex(canonicalJson(saved.map(f => [f.id, f.rev]).sort((a, b) => compared(a.join(), b.join())))).slice(0, 8))
 
 const placesOf = (lead, others) => [...new Map(others.filter(f => placeOf(f) !== placeOf(lead) || isBeside(f, lead)).map(f => [`${placeOf(f)} ${placeOf(f) === placeOf(lead) ? f.line : ''}`, {
-  path: f.path, ...(f.line && { line: f.line }), ...(isHistory(f) && { old: true }), ...(f.lastSeen && { lastSeen: f.lastSeen.slice(0, 10) }),
+  path: f.path, ...(f.inexact && { inexact: true }), ...(f.line && { line: f.line }), ...(isHistory(f) && { old: true }), ...(f.lastSeen && { lastSeen: f.lastSeen.slice(0, 10) }),
 }]).reverse()).values()].reverse()
 
 // ---------------------------------------------------------------- the words

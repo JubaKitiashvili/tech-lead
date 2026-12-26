@@ -10,11 +10,10 @@
 //             null when git did not say
 //   unread    reports that could not be read
 // isSensitive(path) -> boolean: its name says that it has to do with logins, rights, money or secrets
-import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { childEnv, findTool } from '../exec.mjs'
 import { finding } from '../finding.mjs'
-import { listInside, readInside, statInside } from '../read.mjs'
+import { listInside, readInside } from '../read.mjs'
 import { isTestPath } from '../test-paths.mjs'
 import { hereTarget, parsed, pause, SECURITY } from './config-common.mjs'
 import { placesOf } from './github.mjs'
@@ -82,30 +81,24 @@ async function changesOnBranch(ctx) {
   if (!bases.length) return open('no-merge-base', 'this branch and the default branch of origin have no common commit in this clone, so its sensitive changes were not looked for', repo.shallow ? 'run `git fetch --unshallow origin`' : undefined)
   const versions = await changedSince(repo, bases), files = [...versions.keys()].filter(file => isSensitive(textOf(file))).sort()
   if (!files.length) return done([])
-  const changes = await changesIfKnown(ctx), isChanged = new Set(changes), evidence = []
-  for (const file of files) {
-    if (isChanged.has(file)) await pause(ctx)
-    // With the content: what was reviewed says nothing about what came later.
-    evidence.push(hereHash(ctx, 'changed', file, isChanged.has(file) ? versionHere(repo, textOf(file)) : versions.get(file)))
-  }
+  const uncommitted = uncommittedWords(files, await changesIfKnown(ctx))
   const findings = [finding({
     // The branch is in the rule: what was reviewed on one says nothing about the next.
-    check: 'sensitive-branch', group: 'security', rule: `branch ${repo.branch ?? ''}`, target, evidence, count: files.length, cls: 'important', fix: 'review',
-    text: `${count(files.length, 'file')} for logins, rights, money or secrets changed on this branch since the default branch: ${some(files.map(file => fileNamed(textOf(file))))}; only committed changes were looked at`,
+    check: 'sensitive-branch', group: 'security', rule: `branch ${repo.branch ?? ''}`, target, count: files.length, cls: 'important', fix: 'review',
+    // With the committed content, which is what the review reads. A change that is not committed brings the item back once it is.
+    evidence: files.map(file => hereHash(ctx, 'changed', file, versions.get(file))),
+    text: `${count(files.length, 'file')} for logins, rights, money or secrets changed on this branch since the default branch: ${some(files.map(file => fileNamed(textOf(file))))}; only committed changes were looked at${uncommitted}`,
   })]
-  if (changes) return done(findings)
-  return { done: [], partial: [{ target, findings }], targets: [target], notChecked: [{ reason: 'not-listed', kind: 'needs-you', text: 'git could not list the uncommitted changes, so it is not known whether the sensitive files of this branch have changed since they were reviewed' }] }
+  return done(findings)
 }
 
-// The id that git gives the file as it is now, so that committing it changes nothing. What is no text, or too big, is
-// known by its size and date.
-function versionHere({ top, head }, file) {
-  const { ok, text, why } = readInside(top, file, { exact: true })
-  if (why === 'missing') return GONE_HERE
-  if (!ok) { const { size, mtimeMs } = statInside(top, file) ?? {}; return `${why} ${size} ${mtimeMs}` }
-  return createHash(head.length === 40 ? 'sha1' : 'sha256').update(`blob ${Buffer.byteLength(text)}\0`).update(text).digest('hex')
+// A folder that is new for git is one entry, with a slash at its end.
+function uncommittedWords(files, changes) {
+  if (!changes) return ', and whether these files have uncommitted changes is not known'
+  const all = new Set(changes), folders = changes.filter(change => change.endsWith('/'))
+  const n = files.filter(file => all.has(file) || folders.some(folder => file.startsWith(folder))).length
+  return n ? `, and ${n} of these files ${n === 1 ? 'has' : 'have'} uncommitted changes` : ''
 }
-const GONE_HERE = 'gone'
 
 async function commitAt({ git }, ref) {
   // 1: no such ref, or one that leads to no commit.
@@ -126,7 +119,7 @@ async function changedSince({ git, head }, bases) {
     const was = await filesOf(git, base), isChanged = file => now.get(file) !== was.get(file)
     changed = (changed ?? [...new Set([...now.keys(), ...was.keys()])]).filter(isChanged)
   }
-  return new Map(changed.map(file => [file, now.get(file)?.split(' ')[2] ?? GONE_HERE]))
+  return new Map(changed.map(file => [file, now.get(file)?.split(' ')[2] ?? 'gone']))
 }
 
 async function filesOf(git, commit) {

@@ -17,10 +17,11 @@
 //           command?}], deep_scan}
 //        stack: [] also when the manifests could not be read in time
 //        items: every urgent one, and others up to ten in all; ranked. {id, rev, cls, status, check,
-//           rule, path, line?, count, text, next:{kind, text, skill?, command?}, seen?, partial?, lastSeen?}.
+//           rule, path, inexact?, line?, count, text, next:{kind, text, skill?, command?}, seen?, partial?, lastSeen?}.
+//           inexact: true when path is not exactly the real one (masked, cut, cleaned); then there is no command
 //           partial: found, but the check did not come to its end; it has no rev and cannot be judged
 //        One key is one item, wherever it stands: its text names up to three other places, and seen.places has them:
-//           [{path, line?, old?, lastSeen?}], old: in old versions; morePlaces: how many more there are
+//           [{path, inexact?, line?, old?, lastSeen?}], old: in old versions; morePlaces: how many more there are
 //        more: how many items of each class are open and not in items
 //        lastSeen: the day (yyyy-mm-dd, UTC) of the last look, for every item that this scan did not look
 //           at: its check does not run with --quick, or could not look. Nobody knows if it still holds
@@ -151,9 +152,9 @@ function report({ findings, collapsed, notChecked, offers, checksRun, facts }, {
   }
 }
 
-function item({ id, rev, cls, status, check, rule, path: file, line, count, text, fix, fixFacts, seen, partial, lastSeen }, facts) {
+function item({ id, rev, cls, status, check, rule, path: file, inexact, line, count, text, fix, fixFacts, seen, partial, lastSeen }, facts) {
   const next = nextFor(fix, { ...fixFacts, path: file }, { quickReady: Boolean(facts.quickReady) })
-  const all = { id, rev, cls, status, check, rule, path: file, line, count, text, next, seen, partial, lastSeen: lastSeen?.slice(0, 10) }
+  const all = { id, rev, cls, status, check, rule, path: file, inexact, line, count, text, next, seen, partial, lastSeen: lastSeen?.slice(0, 10) }
   return Object.fromEntries(Object.entries(all).filter(([, v]) => v !== undefined))
 }
 

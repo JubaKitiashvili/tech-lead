@@ -82,37 +82,38 @@ test('sensitive-branch: a judged item returns when more such files change or one
   assert.equal(await count(), 1)
 })
 
-test('sensitive-branch: the content of a file decides, committed or not', async t => {
-  const s = onBranch(t, { 'src/login.ts': 'a', 'src/oauth.ts': 'a' }), { r } = s, file = path.join(r.dir, 'src/login.ts')
-  const shown = async () => (await s.run('sensitive-branch')).findings.length
+test('sensitive-branch: the committed content of a file decides; what is not committed is said, and comes back once it is', async t => {
+  const s = onBranch(t, { 'src/login.ts': 'a', 'src/oauth.ts': 'a', 'src/token/session.ts': 'a' }, { files: { 'src/login.ts': 'main', 'src/token/session.ts': 'main' } }), { r } = s, file = path.join(r.dir, 'src/login.ts')
+  const look = async () => (await s.run('sensitive-branch')).findings
   const verify = async () => {
     const { findings: [{ id, rev }], store } = await s.run('sensitive-branch')
     store.judge([{ id, rev, as: 'dismissed', reason: 'verified' }])
-    assert.equal(await shown(), 0)
+    assert.deepEqual(await look(), [])
   }
+  // The review of what is committed says nothing about the change that lies beside it.
+  r.write('src/login.ts', 'b')
+  assert.match((await look())[0].text, /; only committed changes were looked at, and 1 of these files has uncommitted changes$/)
   await verify()
-  add(r, { 'src/login.ts': 'b' }); assert.equal(await shown(), 1, 'committed')
+  r.commit('b')
+  assert.equal((await look()).length, 1, 'committed after the review')
   await verify()
-  r.write('src/login.ts', 'c'); assert.equal(await shown(), 1, 'not committed')
+  for (const change of [() => r.write('src/login.ts', 'c'), () => r.git('add', '-A'), () => fs.writeFileSync(file, Buffer.from([1, 0, 2])), () => fs.rmSync(file)]) { change(); assert.deepEqual(await look(), []) }
+  r.commit('deleted')
+  assert.equal((await look()).length, 1, 'the deletion is committed')
+  // A folder that is new for git is one entry of its list.
+  fs.rmSync(path.join(r.dir, 'src/token'), { recursive: true }); r.commit('gone')
+  r.write('src/token/session.ts', 'again'); r.write('src/oauth.ts', 'x')
+  assert.match((await look())[0].text, /, and 2 of these files have uncommitted changes$/)
   await verify()
-  fs.utimesSync(file, 1e9, 1e9); assert.equal(await shown(), 0, 'only its date is new')
-  r.git('add', '-A'); assert.equal(await shown(), 0, 'staged as it was reviewed')
-  r.commit('c'); assert.equal(await shown(), 0, 'committed as it was reviewed')
-  // What is no text is known by its size and date.
-  fs.writeFileSync(file, Buffer.from([1, 0, 2])); assert.equal(await shown(), 1, 'binary')
-  await verify()
-  fs.writeFileSync(file, Buffer.from([1, 0, 2, 3])); assert.equal(await shown(), 1, 'binary, changed again')
-  await verify()
-  fs.rmSync(file); assert.equal(await shown(), 1, 'deleted')
-  await verify()
-  r.write('src/other.ts', 'x'); r.write('src/session.ts', 'x'); assert.equal(await shown(), 0, 'a file that is not on the branch yet')
+  r.write('src/other.ts', 'x'); r.write('src/password.ts', 'x'); assert.deepEqual(await look(), [], 'a file that is not on the branch yet')
 })
 
-test('sensitive-branch: when git cannot list the changes, the item is shown and it is said', async t => {
+test('sensitive-branch: when git cannot list the changes, the item says so', async t => {
   const s = onBranch(t, { 'src/login.ts': 'a' }), check = CHECKS.find(c => c.id === 'sensitive-branch'), { ctx } = await scanIn(s.r.dir, s.env)
   const git = async (args, options) => { if (args[0] === 'status') throw Object.assign(new Error(), { code: 128 }); return ctx.repo.git(args, options) }
-  const { done, partial, notChecked } = await check.run({ ...ctx, repo: { ...ctx.repo, git } })
-  assert.deepEqual([done, partial.map(p => p.findings.length), notChecked.map(n => [n.reason, n.kind])], [[], [1], [['not-listed', 'needs-you']]])
+  const { done: [{ findings: [f] }], partial } = await check.run({ ...ctx, repo: { ...ctx.repo, git } })
+  assert.deepEqual(partial, undefined)
+  assert.match(f.text, /; only committed changes were looked at, and whether these files have uncommitted changes is not known$/)
 })
 
 test('sensitive-branch: no origin/HEAD, a dangling one, no origin/main either, no origin', async t => {

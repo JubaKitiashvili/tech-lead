@@ -3,12 +3,15 @@
 // no file, no process, no clock.
 //
 // finding({check, group, rule, path?, target, evidence, count, text, fix, line?, seen?, fixFacts?,
-//   scope?, family?, values?, saved?, test?, installed?, cls?, clsPublic?, parts?}) -> Finding, with an id. A
-//   mistake of the check is a TypeError.
+//   scope?, family?, values?, saved?, test?, installed?, cls?, clsPublic?, parts?, isUsers?}) -> Finding, with an id.
+//   A mistake of the check is a TypeError.
 //   group     'security' or 'work'
 //   rule      tells findings of one file apart. The id is made from check, raw path and raw rule
 //   path      '' when there is none. Everything kept or printed is cleaned here (secrets.mjs), which
-//             also masks a full commit id
+//             also masks a full commit id. A long path is cut, with `…` at its end. `inexact: true` in the finding: the
+//             path that is shown is not the real one, so no command may use it, and there is none in fixFacts
+//   isUsers   path begins with `~/` for the home folder of the owner; so it is with scope 'machine'. In the project a
+//             folder called ~ is meant, which nobody can tell from the shown path: `inexact` too
 //   target    {wt, name, scope?}: what the check looked at, and what a later clean result closes. wt
 //             is the id of a worktree, or null for the whole repository and for scope 'machine'.
 //             name is an id, a hash or a fixed word: it is saved as it is. checkedTarget(target) ->
@@ -63,6 +66,7 @@ const SLUG = /^[\w.-]{1,100}\/[\w.-]{1,100}$/
 const PLAIN_WORDS = /^(?=.{1,40}$)[A-Za-z][a-z]*(?:(?:_|(?=[A-Z]))[A-Za-z][a-z]*)*$/
 export const NO_COPY = 'no copy found outside this computer, as far as this clone knows'
 const MAX_TEXT = 500
+const MAX_PATH = 200
 
 const higher = (scale, a, b) => (scale.indexOf(a) >= scale.indexOf(b) ? a : b)
 const hash16 = text => sha256Hex(text).slice(0, 16)
@@ -75,7 +79,7 @@ const unique = list => [...new Set(list)].sort()
 
 export function finding({
   check, group, rule, path: raw = '', target, evidence, count, text, fix, line, seen, fixFacts, scope, family, values, saved = false,
-  test = false, installed = '', cls, clsPublic, parts, ...rest
+  test = false, installed = '', cls, clsPublic, parts, isUsers, ...rest
 }) {
   nothingElse(rest)
   need(/^[a-z][a-z0-9-]*$/.test(check), 'check')
@@ -101,14 +105,20 @@ export function finding({
   const proof = (kept ?? bits)?.map(x => x.hash) ?? evidence
   need(Array.isArray(proof) && proof.every(x => HASH.test(x)), 'evidence is a list of hashes')
   // Names from a file can hold half a character, which has no canonical form.
+  const shown = shownPath(raw), inexact = shown !== raw || (raw.startsWith('~/') && !(isUsers ?? where.scope === 'machine'))
   const id = sha256Hex(canonicalJson([check, raw, rule].map(s => s.toWellFormed()))).slice(0, 8)
   return withoutUndefined({
-    id: `${group === 'work' ? 'work' : 'sec'}-${id}`, check, group, rule: strict(rule), path: cleanPath(raw),
+    id: `${group === 'work' ? 'work' : 'sec'}-${id}`, check, group, rule: strict(rule), path: shown, inexact: inexact || undefined,
     // Two paths can look the same once they are cleaned; repeats are found with these.
     pathId: hash16(raw), folderId: hash16(path.posix.dirname(path.posix.normalize(raw.replace(/^\/+/, '')))),
     line, target: where, scope: where.scope ?? 'repo', family, evidence: unique(proof), count: bits?.length ?? count, text: cleanSentence(text, MAX_TEXT), fix,
-    fixFacts: factsForFix(fixFacts), seen: cleaned(seen), values: kept, saved: saved || undefined, test: test || undefined, installed: cleanPath(installed) || undefined, cls, clsPublic, parts: bits,
+    fixFacts: factsForFix(fixFacts, inexact), seen: cleaned(seen), values: kept, saved: saved || undefined, test: test || undefined, installed: cleanPath(installed) || undefined, cls, clsPublic, parts: bits,
   })
+}
+
+function shownPath(raw) {
+  const all = cleanPath(raw, Infinity)
+  return all.length > MAX_PATH ? `${cleanPath(all, MAX_PATH - 1)}…` : all
 }
 
 const withoutUndefined = o => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined))
@@ -163,7 +173,7 @@ function cleaned(x) {
 }
 
 // What the owner acts on is whole or not there. A command quotes names as they are, so it is read as any text.
-function factsForFix(facts) {
+function factsForFix(facts, inexact) {
   if (!facts) return undefined
   const { command, ...rest } = facts, out = cleaned(rest)
   for (const key of ['rules', 'steps']) {
@@ -171,7 +181,7 @@ function factsForFix(facts) {
     out[key] = cleanSentence(rest[key], Infinity)
     need(out[key].length <= MAX_TEXT, `${key} is too long`)
   }
-  return typeof command === 'string' && strict(command, MAX_TEXT) === command ? { ...out, command } : out
+  return typeof command === 'string' && !inexact && strict(command, MAX_TEXT) === command ? { ...out, command } : out
 }
 
 // ---------------------------------------------------------------- how severe
