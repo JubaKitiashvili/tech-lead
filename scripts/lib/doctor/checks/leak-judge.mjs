@@ -14,7 +14,7 @@
 //   name tells: one line of random text, or a key store, of which value is empty and hash that of the version.
 //   `tracked-secrets` says the same of the files that git tracks now, with the same hash. text: none when it is binary
 import { OWN_FORMAT } from '../gitleaks.mjs'
-import { isKeyFile, isKeyStore, pemBlocks, puttyKind } from '../private-keys.mjs'
+import { isKeyFile, isKeyStore, LARGEST_KEY, LONGEST_RAW, pemBlocks, puttyKind } from '../private-keys.mjs'
 import { joinedKeys, judgeValue, scanString, secretName, TOKEN_FORMATS } from '../secrets.mjs'
 import { judged } from './config-common.mjs'
 import { isRandom } from './key-names.mjs'
@@ -161,8 +161,6 @@ function stringOf(line) {
   try { const value = JSON.parse(text); return typeof value === 'string' ? value : null } catch { return null }
 }
 
-const LARGEST_KEY = 64 * 1024 // a larger binary file with the ending .key is a presentation
-const LONGEST_RAW = 200
 export function oldKeyFile(ctx, { oid, path, text, size }) {
   const own = { line: 1, allowComment: false, certainty: 'look' }
   if (text === undefined) return isKeyStore(path) || (isKeyFile(path) && size <= LARGEST_KEY) ? { ...own, rule: 'key-file', kind: 'key-file', value: '', hash: ctx.hash(`file ${oid}`) } : null

@@ -9,6 +9,7 @@
 //   Stops with the code TIMEOUT when ctx.left() is over
 import path from 'node:path'
 import { finding } from '../finding.mjs'
+import { isKeyFile, isKeyStore, LARGEST_KEY, LONGEST_RAW, puttyKind } from '../private-keys.mjs'
 import { statInside } from '../read.mjs'
 import { envLines, joinedKeys } from '../secrets.mjs'
 import { appOf, installedIn, isSamplePath, isTestPath, packagesIn } from '../test-paths.mjs'
@@ -131,20 +132,11 @@ const settingFinding = (file, secrets) => finding({
 
 // ---------------------------------------------------------------- tracked-secrets
 
-const KEY_FILE = /(?:^|\/)(?:id_[\w-]+|[^/]+\.(?:pem|key|p8|ppk))$/i
-// These are locked with a password, so what is in them is not known.
-const KEY_STORE = /(?:^|\/)[^/]+\.(?:p12|pfx|jks|keystore)$/i
-// The key of debug builds is the same everywhere; a trust store holds certificates.
-const HARMLESS_STORE = /(?:^|\/)(?:debug\.(?:keystore|jks)|cacerts[^/]*|[^/]*trust[-_]?store[^/]*)$/i
-const LARGEST_KEY = 64 * 1024 // a larger binary file with the ending .key is a presentation
-const LONGEST_RAW = 200
-const PUTTY = /^PuTTY-User-Key-File-\d+:/, PUTTY_OPEN = /^Encryption: none\s*$/m
-
 const trackedSecrets = {
   ...SECURITY, id: 'tracked-secrets',
   async run(ctx) {
     const { tracked } = await ctx.files(), packages = packagesIn(tracked.map(({ path: file }) => file))
-    const isWanted = file => !(file.includes('node_modules/') && installedIn(file, { isEnv: ENV_FILE.test(file) })) && (ENV_FILE.test(file) || KEY_FILE.test(file) || (KEY_STORE.test(file) && !HARMLESS_STORE.test(file)))
+    const isWanted = file => !(file.includes('node_modules/') && installedIn(file, { isEnv: ENV_FILE.test(file) })) && (ENV_FILE.test(file) || isKeyFile(file) || isKeyStore(file))
     const files = tracked.filter(entry => isWanted(entry.path)).map(entry => ({ ...fileOf(ctx, entry.path, entry), kind: kindOf(entry.path), isTest: isTestData(packages, entry.path) }))
     // What is in a key store is not read.
     const read = files.map(file => (file.kind === 'store' ? { ...file, read: async () => ({ texts: [] }) } : file))
@@ -153,7 +145,7 @@ const trackedSecrets = {
   },
 }
 
-const kindOf = file => (ENV_FILE.test(file) ? 'env' : KEY_STORE.test(file) ? 'store' : 'key')
+const kindOf = file => (ENV_FILE.test(file) ? 'env' : isKeyStore(file) ? 'store' : 'key')
 // A file with this ending is in use wherever it is; the name of a sample says that it is one.
 const isTestData = (packages, file) => (/\.local$/i.test(file) ? isSamplePath(file) : isTestPath(file, appOf(packages, file)))
 
@@ -208,7 +200,8 @@ function commentedOut(text) {
 }
 
 function keyHits(ctx, file, text) {
-  if (PUTTY.test(text)) return { hits: PUTTY_OPEN.test(text) ? [{ kind: 'private-key', certainty: 'certain', value: text }] : [] }
+  const putty = puttyKind(text)
+  if (putty !== 'none') return { hits: putty === 'real' ? [{ kind: 'private-key', certainty: 'certain', value: text }] : [] }
   const hits = certainIn(text, ctx.now), value = text.trim()
   // config/master.key of Rails: one line, and nothing says what it is.
   if (!hits.length && /\.key$/i.test(file) && value.length <= LONGEST_RAW && isRandom(value)) hits.push({ kind: 'raw-key', certainty: 'look', value, line: 1 })

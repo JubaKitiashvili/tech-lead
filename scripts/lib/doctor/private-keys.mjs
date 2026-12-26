@@ -7,6 +7,7 @@
 // compactKeys(text) -> text with each private key in one line without white space, to compare keys
 // puttyKind(text) -> 'real'|'encrypted'|'none': whether text is a key file of PuTTY
 // isKeyFile(path), isKeyStore(path) -> boolean: named like a file with a private key; like one that is locked with a password
+// LARGEST_KEY  bytes of a binary file with a key; LONGEST_RAW: characters of a key that is one line of random text
 // pemKind(text) -> 'real'|'encrypted'|'not-a-key'|'none': the worst private key in text
 // joinedKeys(strings) -> [{from, to, value}]: private keys cut into neighbouring strings, from and
 //   to included
@@ -98,9 +99,10 @@ export function pemKind(text) {
 
 export const puttyKind = text => (!/^PuTTY-User-Key-File-\d+:/.test(text) ? 'none' : /^Encryption: none\s*$/m.test(text) ? 'real' : 'encrypted')
 
-// As in checks/config-secrets.mjs, which looks at the files that git tracks now. The key of debug builds is the same
-// everywhere; a trust store holds certificates.
+// The key of debug builds is the same everywhere; a trust store holds certificates.
 const HARMLESS_STORE = /(?:^|\/)(?:debug\.(?:keystore|jks)|cacerts[^/]*|[^/]*trust[-_]?store[^/]*)$/i
+export const LARGEST_KEY = 64 * 1024 // a larger binary file with the ending .key is a presentation
+export const LONGEST_RAW = 200
 export const isKeyFile = file => /(?:^|\/)(?:id_[\w-]+|[^/]+\.(?:pem|key|p8|ppk))$/i.test(file)
 export const isKeyStore = file => /(?:^|\/)[^/]+\.(?:p12|pfx|jks|keystore)$/i.test(file) && !HARMLESS_STORE.test(file)
 
