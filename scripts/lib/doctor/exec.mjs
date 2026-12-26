@@ -27,8 +27,9 @@
 //   when more than 64 MB would have to be kept. Nothing a child prints is logged.
 // stopTools(): kills every program that `tool` has started and that still runs, with its group. For
 //   the end of a scan, so that nothing outlives it, whatever a check left behind.
-// withTempFolder(fn) -> Promise: calls fn(folder) with a new empty folder (0700) and removes it
-//   afterwards, also when fn throws.
+// withTempFolder(fn, {roots = []}) -> Promise: calls fn(folder) with a new empty folder (0700) and removes it
+//   afterwards, also when fn throws. It never lies in one of roots, the folders of the scanned project; when every
+//   place for such folders does, it rejects with code NO_TEMP.
 import { isUtf8 } from 'node:buffer'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -221,8 +222,10 @@ async function feed(stdin, input, ended) {
   Promise.resolve(pieces.return?.()).catch(() => {})
 }
 
-export async function withTempFolder(fn) {
-  const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tl-doctor-')))
+export async function withTempFolder(fn, { roots = [] } = {}) {
+  const place = [os.tmpdir(), '/tmp', '/var/tmp'].find(dir => !isInside(dir, roots))
+  if (!place) throw Object.assign(new Error('no place for temporary files outside the project'), { code: 'NO_TEMP' })
+  const folder = fs.realpathSync(fs.mkdtempSync(path.join(place, 'tl-doctor-')))
   try {
     return await fn(folder)
   } finally {

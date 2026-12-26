@@ -4,8 +4,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { beside, makeRepo, pushed } from './fixture.mjs'
-import { DAY, NOW, URL, ago, branch, cloned, gitAt, lacks, lines, look, losesNothing, names, next, none, one, pushMain, save } from './work-fixture.mjs'
+import { beside, fakeHome, makeRepo } from './fixture.mjs'
+import { DAY, NOW, URL, ago, branch, cloned, commitIn, gitAt, lacks, lines, look, losesNothing, names, next, none, one, pushMain, save } from './work-fixture.mjs'
 import { CHECKS } from '../../scripts/lib/doctor/checks/index.mjs'
 
 // ---------------------------------------------------------------- no-remote
@@ -57,7 +57,7 @@ test('unpushed: a branch with a commit of 7 days or more, and its clean twin', a
   names(f, 'feature'); lacks(f, 'young')
   assert.match(f.text, /2 commits/); assert.match(f.text, /30 days/)
   assert.deepEqual([f.path, f.evidence.length], ['', 1])
-  assert.equal(next(f).command, "git push -u 'origin' 'feature'")
+  assert.equal(next(f).command, "git push -u 'origin' 'refs/heads/feature:refs/heads/feature'")
   assert.equal(next(f).kind, 'owner')
 
   r.git('remote', 'set-url', 'origin', r.remote); r.git('push', '-q', 'origin', 'feature'); r.away()
@@ -123,7 +123,7 @@ test('commits that only a tag holds', async t => {
   const f = await one(t, r, 'unpushed')
   assert.equal(f.cls, 'convenient'); names(f, 'light', 'full'); lacks(f, 'new', 'known')
   assert.match(f.text, /^2 tags hold commits that no branch has, the oldest from 40 days ago: .*; git does not record whether a tag was pushed$/)
-  assert.equal(next(f).command, "git push 'origin' 'refs/tags/light' 'refs/tags/full'")
+  assert.equal(next(f).command, "git push 'origin' 'refs/tags/light:refs/tags/light' 'refs/tags/full:refs/tags/full'")
   losesNothing(r, f, { onRemote: true })
   assert.match(r.git('-C', r.remote, 'tag'), /full\nlight/)
   // One line for the branch, one for the tags; a tag on a branch says nothing new.
@@ -133,6 +133,69 @@ test('commits that only a tag holds', async t => {
   // Merged by squash: the work is there.
   r.away(r.remote); save(r, 10, { 'one.txt': '1\n', 'two.txt': '2\n', 'four.txt': '4\n' }); pushMain(r); r.away()
   await none(t, r, 'unpushed')
+})
+
+test('without a remote, or a record of one, a commit that no branch has gets a branch first', async t => {
+  const make = (t, remote) => {
+    const r = makeRepo(t, { commit: false, remote }), side = beside(r, 'side'); save(r, 60, { a: '1' }); r.git('worktree', 'add', '-q', '--detach', side)
+    return { r, side }
+  }
+  for (const [id, remote, last] of [['no-remote', undefined, /then make a private repository .* push every branch and every tag to it$/], ['unpushed', URL, /if it is empty, first .* push every branch and every tag to it$/]]) {
+    await t.test(id, async t => {
+      const { r, side } = make(t, remote), before = await one(t, r, id)
+      lacks(before, 'no branch'); assert.ok(!next(before).text.includes('make a branch'))
+      commitIn(r, side, { b: '2' }); const oid = r.git('-C', side, 'rev-parse', 'HEAD')
+      const f = await one(t, r, id), [command] = next(f).text.match(/git branch <new name> '[0-9a-f]+'/) ?? assert.fail(next(f).text)
+      assert.match(f.text, /2 commits/); assert.match(f.text, /; no branch and no tag has the commits on which the worktree '[^']*side' stands$/); assert.match(next(f).text, last)
+      r.git('tag', oid.slice(0, 10), 'main'); r.shell(command.replace('<new name>', 'rescue')); assert.equal(r.git('rev-parse', 'rescue'), oid)
+      lacks(await one(t, r, id), 'no branch')
+    })
+  }
+  await t.test('more than there is room for', async t => {
+    for (const format of ['sha1', 'sha256']) {
+      const r = makeRepo(t, { commit: false }); fs.rmSync(path.join(r.dir, '.git'), { recursive: true }); r.git('init', '-q', '-b', 'main', `--object-format=${format}`); save(r, 60, { a: '1' })
+      const { env } = fakeHome(t), add = name => { r.git('worktree', 'add', '-q', '--detach', beside(r, name)); commitIn(r, beside(r, name), { [name]: '1' }) }
+      const before = await one(t, r, 'no-remote', { env }); for (const name of ['a', 'b', 'c', 'd']) add(name)
+      const f = await one(t, r, 'no-remote', { env })
+      assert.notEqual(f.rev, before.rev); assert.equal(f.evidence.length, 5)
+      assert.equal(next(f).text.match(/git branch <new name> '/g).length, 2); assert.match(next(f).text, /\), then scan again before any push, because 2 more commits need one; after that, make a private repository .* every tag to it$/)
+    }
+  })
+  await t.test('only tags', async t => {
+    const r = makeRepo(t, { commit: false, remote: URL }); save(r, 60, { a: '1' }); r.git('tag', 'v1'); r.git('checkout', '-q', '--orphan', 'new'); r.git('branch', '-q', '-D', 'main')
+    assert.match(next(await one(t, r, 'unpushed')).text, /push every branch and every tag to it$/)
+  })
+})
+
+test('the fetch for a remote without a record takes no tag away', async t => {
+  const r = cloned(t); r.git('update-ref', '-d', 'refs/remotes/origin/main'); r.git('tag', 'only-here'); r.git('config', 'fetch.prune', 'true'); r.git('config', 'fetch.pruneTags', 'true'); r.away()
+  const f = await one(t, r, 'unpushed'); assert.equal(next(f).command, "git fetch --no-prune 'origin'")
+  r.git('remote', 'set-url', 'origin', r.remote); r.shell(next(f).command); assert.equal(r.git('tag'), 'only-here')
+})
+
+// Before 2.45 git looks into one tag only.
+test('a tag on a tag on commits that nothing else has', async t => {
+  const r = branch(cloned(t), 'dropped', [[40, { 'one.txt': '1\n' }]])
+  r.git('tag', '-a', '-m', 'x', 'inner', 'dropped'); r.git('tag', '-a', '-m', 'x', 'outer', 'inner'); r.git('tag', '-d', 'inner'); r.git('tag', 'of-a-file', 'main:base.txt'); r.git('tag', '-a', '-m', 'x', 'in-a-tag', 'of-a-file')
+  r.git('branch', '-q', '-D', 'dropped'); r.away()
+  const f = await one(t, r, 'unpushed')
+  assert.equal(f.rule, 'tags'); names(f, 'outer'); assert.match(f.text, /^1 tag holds/)
+})
+
+test('a push that the settings would send to another branch', async t => {
+  const r = branch(cloned(t), 'topic', [[30, { 'x.txt': 'x\n' }]]), main = r.git('-C', r.remote, 'rev-parse', 'main')
+  r.git('config', 'remote.origin.push', '+refs/heads/topic:refs/heads/main'); r.away()
+  losesNothing(r, await one(t, r, 'unpushed'), { onRemote: true })
+  assert.deepEqual(['main', 'topic'].map(name => r.git('-C', r.remote, 'rev-parse', name)), [main, r.git('rev-parse', 'topic')])
+})
+
+test('a folder for temporary files that lies in the project is not used', async t => {
+  const r = branch(cloned(t), 'work', [[60, { 'base.txt': lines(60, { 5: 'work' }) }]]), inside = path.join(r.dir, 'tmp'), before = process.env.TMPDIR
+  save(r, 25, { 'base.txt': lines(60, { 40: 'main' }) }); r.git('merge', '-q', '--squash', 'work'); r.commit('work (#1)', { date: ago(20) }); pushMain(r); r.away()
+  const { env } = fakeHome(t); fs.mkdirSync(inside); const made = fs.statSync(inside, { bigint: true }).ctimeNs
+  process.env.TMPDIR = inside
+  try { await none(t, r, 'unpushed', { env }) } finally { process.env.TMPDIR = before }
+  assert.equal(fs.statSync(inside, { bigint: true }).ctimeNs, made, 'nothing came and went there')
 })
 
 test('no-remote: a tag counts, and is to be pushed too', async t => {

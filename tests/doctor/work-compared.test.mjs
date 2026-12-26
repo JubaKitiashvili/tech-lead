@@ -12,7 +12,7 @@ import { CHECKS } from '../../scripts/lib/doctor/checks/index.mjs'
 test('the commands for branches and for a remote without a record lose nothing', async t => {
   const r = branch(branch(cloned(t), 'one', [[30, { 'x.txt': 'x\n' }]]), 'two', [[40, { 'y.txt': 'y\n' }]])
   const f = await one(t, r.away(), 'unpushed')
-  assert.equal(next(f).command, "git push -u 'origin' 'two' 'one'", 'the oldest first')
+  assert.equal(next(f).command, "git push -u 'origin' 'refs/heads/two:refs/heads/two' 'refs/heads/one:refs/heads/one'", 'the oldest first')
   losesNothing(r, f, { onRemote: true })
   await none(t, r.away(), 'unpushed')
 
@@ -30,7 +30,7 @@ test('a remote whose refs prove nothing: cannot tell, unless all of it is on ano
     if (id === 'stashes') { r.write('base.txt', 'stashed\n'); gitAt(r, 30, 'stash', 'push', '-q') }
     const { findings, notChecked } = await look(t, r, id, { env })
     assert.deepEqual(findings, [])
-    assert.deepEqual(notChecked.map(n => [n.check, n.kind, n.text.includes("cannot tell what is on 'upstream'") && n.text.includes('look at git remote -v')]), [[id, 'needs-you', true]])
+    assert.deepEqual(notChecked.map(n => [n.check, n.kind, n.text.includes("cannot tell what is on 'upstream'") && n.text.includes('(git remote lists the remotes') && !n.text.includes('-v')]), [[id, 'needs-you', true]])
   }
   // Everything is on origin: whatever upstream holds, nothing is only here.
   r.git('remote', 'set-url', 'origin', r.remote); r.git('push', '-q', 'origin', 'work'); r.git('stash', 'drop', '-q'); r.away()
@@ -79,7 +79,7 @@ test('a remote of which this clone has no record', async t => {
   const f = await one(t, r, 'unpushed')
   assert.equal(f.cls, 'convenient')
   assert.match(f.text, /this clone has no record of what is on the remote/i)
-  assert.equal(next(f).command, "git fetch 'origin'")
+  assert.equal(next(f).command, "git fetch --no-prune 'origin'")
 })
 
 test('over the limit, or unreadable: not compared, and never called safe', async t => {
@@ -114,7 +114,7 @@ test('300 branches finish in under 5 s', { timeout: 60000 }, async t => {
 })
 
 test('names of branches are shown clean, and a command holds only names that git cannot take for more', async t => {
-  const odd = { "it's": undefined, '+main': undefined, '-f': undefined, 'ფუნქცია/ა': "git push -u 'origin' 'ფუნქცია/ა'", 'a$(id)': "git push -u 'origin' 'a$(id)'", 'x\u202ey': undefined }
+  const pushOf = name => `git push -u 'origin' 'refs/heads/${name}:refs/heads/${name}'`, odd = { "it's": undefined, '+main': pushOf('+main'), '-f': pushOf('-f'), 'ფუნქცია/ა': pushOf('ფუნქცია/ა'), 'a$(id)': pushOf('a$(id)'), 'x\u202ey': undefined }
   for (const [name, command] of Object.entries(odd)) {
     const r = branch(cloned(t), 'work', [[30, { 'x.txt': 'x\n' }]])
     r.git('update-ref', `refs/heads/${name}`, 'work'); r.git('branch', '-D', 'work'); r.away()

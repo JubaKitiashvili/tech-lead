@@ -2,6 +2,8 @@
 // The check `unpushed`: a branch below a merged one is reported when that one dropped a part of its work.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import { beside } from './fixture.mjs'
 import { REWRITE, stack } from './stack-fixture.mjs'
 import { cloned, gitAt, lacks, lines, look, losesNothing, names, none, one, pushMain, rest, save, worktree } from './work-fixture.mjs'
@@ -54,6 +56,22 @@ test('a branch below a merged one is reported when that one dropped a part of it
     save(r, 15, { 'try.js': 'second\n' }); pushMain(r)
     await none(t, r.away(), 'unpushed')
   })
+})
+
+test('a branch below a merged one is not compared when a version cannot be read, and never called there', async t => {
+  const big = n => `line ${n}\n`.repeat(600000), picture = n => `\0PNG${String(n).repeat(200)}`
+  const kinds = {
+    'a picture, emptied': [picture(1), ''], 'a picture, drawn again': [picture(1), picture(2)], 'too big': [big(1), big(2)],
+    'an empty file that was filled': ['', 'x\n'], 'a version that is not here': ['mine\n', 'mine, and more\n'],
+  }
+  for (const [what, [mine, after]] of Object.entries(kinds)) {
+    await t.test(what, async t => {
+      const r = stack(t, { 'a.dat': mine, 'good.js': 'good\n' }, { 'a.dat': after })
+      if (what.endsWith('not here')) { const oid = r.git('rev-parse', 'feature:a.dat'); fs.rmSync(path.join(r.dir, '.git/objects', oid.slice(0, 2), oid.slice(2)), { force: true }) }
+      const { findings, notChecked } = await look(t, r.away(), 'unpushed')
+      assert.deepEqual([findings, notChecked.map(n => n.reason)], [[], ['not-compared']]); assert.match(notChecked[0].text, /'feature'$/)
+    })
+  }
 })
 
 test('a rename that cannot be told from a new file names the file', async t => {

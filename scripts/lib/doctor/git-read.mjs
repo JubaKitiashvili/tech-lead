@@ -44,12 +44,11 @@
 //   'separate-git-dir' also when nothing says where the main working folder is.
 //   Repo = {top, common, head, branch, shallow, partial, roots, git(args, opts?),
 //     gitIn(cwd, args, opts?),
-//     worktrees: [{path, id, head, branch, detached, locked, prunable, main, savedBy?}],
+//     worktrees: [{path, id, head, branch, detached, locked, prunable, main}],
 //     remotes: [{name, url, pushUrls, offsite, refs, holds, ownRefs}]}
 //   git and gitIn take the options of readGit except env, and end at the deadline in any case. A
 //   branch is named without refs/heads/. A worktree whose folder is gone, or now belongs to
-//   another repository, is prunable. savedBy: the folder is there, but git takes it for gone, and `git worktree prune`
-//   would remove its record; `git worktree <savedBy> <path>` prevents that. refs is 'refs/remotes/<name>/', or null when a ref below it
+//   another repository, is prunable. refs is 'refs/remotes/<name>/', or null when a ref below it
 //   does not prove that a commit is at url. holds is the same folder of refs, or null when one below it
 //   does not even prove that a commit is at some place outside this computer. ownRefs is the same folder, or null when
 //   more than a fetch from this remote and a push to it can write there.
@@ -593,17 +592,17 @@ const isPartial = settings => settings.some(([key, value]) =>
   key === 'extensions.partialclone' || /^remote\..*\.partialclonefilter$/s.test(key)
   || (/^remote\..*\.promisor$/s.test(key) && !/^(?:false|no|off|0|)$/i.test(value ?? 'true')))
 
-// {folder, path, isRelative}: the folder that `worktree list` names, null when it is gone, and its path. Before 2.48 git
+// {folder, path}: the folder that `worktree list` names, null when it is gone, and its path. Before 2.48 git
 // gives the text of the record as it is. A relative one leads from the record, but which record it was, git does not say.
 function placeNamed(common, named) {
-  if (path.isAbsolute(named)) return { folder: realPath(named), path: named, isRelative: false }
+  if (path.isAbsolute(named)) return { folder: realPath(named), path: named }
   const { folder: records, names } = recordsOf(common)
   const places = new Map(names.map(name => path.join(records, name))
     .filter(record => recordText(record) === named)
     .map(record => [recordedFolder(record) ?? path.resolve(record, named), recordedFolder(record)]))
   if (places.size !== 1) throw fail('UNSAFE_CONFIG', 'git names a worktree by a path that no record explains')
   const [[place, folder]] = places
-  return { folder, path: place, isRelative: true }
+  return { folder, path: place }
 }
 
 function parseWorktrees(text, { common, top, gitDir, settings }) {
@@ -641,9 +640,6 @@ function parseWorktrees(text, { common, top, gitDir, settings }) {
       locked: facts.has('locked'),
       prunable: !there,
       main,
-      // Before 2.48 git looks for a relative record from where it runs, and every git trips over white space at the end of
-      // one. `repair` mends the first and leaves the second as it is; `lock` does not find the first.
-      ...(there && facts.has('prunable') && { savedBy: named.isRelative ? 'repair' : 'lock' }),
     })
   })
   return out
