@@ -9,7 +9,7 @@ import { anthropic, certainties, home, kinds, made, noLeak, password, privateKey
 import { makeRepo, pushed } from './fixture.mjs'
 import { noSlower, scanIn } from './scan-fixture.mjs'
 import { CHECKS } from '../../scripts/lib/doctor/checks/index.mjs'
-import { look as lookFor, next, none, one, URL } from './work-fixture.mjs'
+import { eachPlace, look as lookFor, next, none, one, URL } from './work-fixture.mjs'
 
 const ID = 'tracked-secrets'
 const look = (t, r, options) => lookFor(t, r, ID, options)
@@ -54,7 +54,7 @@ test('key files: by content, key stores by name; certificates, public keys and d
   } })
   const { findings, notChecked } = await look(t, r)
   assert.deepEqual(notChecked, [])
-  assert.deepEqual(findings.map(f => [f.path, certainties(f)[0]]).sort(), [['AuthKey.p8', 'certain'], ['both.pem', 'certain'], ['der.key', 'look'], ['id_deploy', 'certain'], ['id_rsa', 'certain'], ['k/a.key', 'certain'], ['p.ppk', 'certain'], ['release.keystore', 'look'], ['x.p12', 'look']])
+  assert.deepEqual(eachPlace(findings).map(f => [f.path, certainties(f)[0]]).sort(), [['AuthKey.p8', 'certain'], ['both.pem', 'certain'], ['der.key', 'look'], ['id_deploy', 'certain'], ['id_rsa', 'certain'], ['k/a.key', 'certain'], ['p.ppk', 'certain'], ['release.keystore', 'look'], ['x.p12', 'look']])
 })
 
 test('sample files and test folders: doubtful values and private keys collapse, a token of a provider stays an item', async t => {
