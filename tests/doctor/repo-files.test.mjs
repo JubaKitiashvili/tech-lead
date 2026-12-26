@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { CHECKS } from '../../scripts/lib/doctor/checks/index.mjs'
-import { downloadsAndRuns } from '../../scripts/lib/doctor/checks/repo-self.mjs'
+import { downloadsAndRuns } from '../../scripts/lib/doctor/checks/repo-download.mjs'
 import { json, made, noLeak, token } from './config-fixture.mjs'
 import { fakeHome, makeRepo } from './fixture.mjs'
 import { doctor, scanIn } from './scan-fixture.mjs'
@@ -136,8 +136,37 @@ test('downloadsAndRuns: in doubt it counts, and only what is clearly read as dat
   const wrong = [
     `${FETCH} | sudo bash -c 'cat > /etc/a.conf && chmod 644 /etc/a.conf'`, `${FETCH} | bash -c 'while read l; do echo "$l"; done'`, `bash a.sh <(${FETCH})`, `bash a.sh < <(${FETCH})`, `node a.js <<< "$(${FETCH})"`, `${FETCH} | bash "$DIR/a.sh" x`, `${FETCH} | node "\${CLAUDE_PLUGIN_ROOT}/a.js"`, `${FETCH} | xargs -n 1 echo`,
     `${FETCH} | node -e "const a = {}; a.b = /x/.exec(require('fs').readFileSync('/dev/stdin'))"`, `${FETCH} | node -p 'JSON.parse(a).b'`, `${FETCH} | python3 -c 'print({})' > a`, `echo "$(${FETCH})" done`, `T="$(${FETCH})" bash a.sh`, `${FETCH} | timeout 60 jq .a`, `${FETCH} | tee a.sh`, `bash -c "echo a" x; ${FETCH}`,
-  ].filter(downloadsAndRuns)
+  ].filter(command => downloadsAndRuns(command))
   assert.deepEqual({ missed, wrong }, { missed: [], wrong: [] })
+})
+
+test('downloadsAndRuns: a script file whose folder a command names is no download, unless that command reads one', () => {
+  for (const file of ['"$(git rev-parse --show-toplevel)/scripts/a.js"', '"$(dirname "$0")/a.py"', '"$(dirname "${BASH_SOURCE[0]}")/a.sh" x', '"$(cd "$(dirname "$0")" && pwd)/a.sh"', '`dirname $0`/a.sh', '$(npm root -g)/a/b.js']) for (const run of ['node', 'python3', 'sudo bash']) assert.equal(downloadsAndRuns(`${FETCH} | ${run} ${file}`), false, `${run} ${file}`)
+  for (const file of ['"$(git rev-parse --show-toplevel)"', '"$(mktemp)"', '"$(cat)/a.sh"', '$(dirname "$(cat)")/a.sh', '"$(head -1 /dev/stdin)/a.sh"', '"$(jq -r .a)/a.sh"', `"$(${FETCH})/a.sh"`, '"$(dirname a)/"', '<(cat)/a.sh', '`cat`/a.sh', '"$(dirname {})/a.sh"']) assert.equal(downloadsAndRuns(`${FETCH} | bash ${file}`), true, file)
+})
+
+// Nested brackets and quotes make the same characters be read many times. Compared with a harmless text of the same size and the same number of hooks.
+test('a hostile command takes no longer than a small multiple of a harmless one, and its file is told as not read', async t => {
+  const SIZE = 2 ** 20 - 60000
+  const fill = (piece, size) => `curl ;${piece.repeat(Math.max(1, Math.floor(size / piece.length)))}`, nested = piece => `${'('.repeat(50)}${piece.repeat(Math.floor(3900 / piece.length))}${')'.repeat(50)};`
+  const settings = (piece, hooks) => JSON.stringify({ hooks: { Stop: [{ hooks: Array.from({ length: hooks }, () => ({ command: fill(piece, SIZE / hooks) })) }] } })
+  const other = { '.mcp.json': json({ mcpServers: { a: { command: 'bash', args: ['-c', DOWNLOAD, '_'] }, b: { command: 'sh', args: ['-c', `X="$(${FETCH} | node "$(dirname "$0")/a.js")" b`] } } }) }
+  const timed = async text => {
+    const r = makeRepo(t, { files: { '.claude/settings.json': text, ...other } }), { ctx } = await scanIn(r.dir, fakeHome(t).env, { limitMs: 60000 }), begun = performance.now()
+    const result = await CHECKS.find(check => check.id === ID).run(ctx)
+    return { ms: performance.now() - begun, ...result }
+  }
+  for (const hooks of [1, 200]) {
+    const harmless = await timed(settings('curl -s a | jq .b; echo "c d" (e) ;', hooks))
+    assert.deepEqual(harmless.notChecked, [])
+    for (const piece of ['eval ', 'a ', 'sh -c ', '-ccc ', `sh -${'c'.repeat(3800)}. `, `ruby -${'e'.repeat(3800)}`]) {
+      const { ms, notChecked, partial } = await timed(settings(nested(piece), hooks)), what = `${hooks} x ${piece.slice(0, 20)}`
+      assert.ok(ms < 20 * Math.max(harmless.ms, 50), `${what}: ${Math.round(ms)} ms, harmless ${Math.round(harmless.ms)} ms`)
+      assert.match(notChecked.map(n => n.text).join(), /'\.claude\/settings\.json'.*more nested/, what)
+      // The command at which it stopped counts, and the next file is read as always.
+      assert.deepEqual(partial[0].findings.filter(f => f.rule === 'download').map(f => [f.path, f.count]).sort(), [['.claude/settings.json', 1], ['.mcp.json', 1]], what)
+    }
+  }
 })
 
 test('an MCP server whose argument downloads and runs, with more arguments behind it', async t => {
