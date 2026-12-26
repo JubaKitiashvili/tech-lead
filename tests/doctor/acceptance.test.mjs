@@ -6,6 +6,7 @@
 // shared   a public repository on GitHub, with answers of GitHub, npm and OSV that are recorded here
 // alone    one without a remote
 // hiding   one that tries to hide its keys from a scanner
+// repeated one with the same faults in several places, each of which must be told once
 // The scans of `shared` without gitleaks, gh and network are the fixture "bare tools" of the plan.
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -22,17 +23,18 @@ import { FAKE_FETCH } from './fake-fetch.mjs'
 import { beside, fakeHome, makeRepo, pushed, REAL_GIT, script, tempDir, treeHash } from './fixture.mjs'
 import { ALL_CLEAN, at, fakeGh, ok, SECRET_TEXT, SLUG, URL } from './github-fixture.mjs'
 import { NEEDS, REAL } from './leaks-fixture.mjs'
-import { advisory, npmLock, projectOf } from './packages-fixture.mjs'
+import { advisory, entry, npmLock, projectOf } from './packages-fixture.mjs'
 import { DOCTOR } from './scan-fixture.mjs'
 import { ago, cloned, gitAt, NOW, save, touch, worktree } from './work-fixture.mjs'
 
 // ---------------------------------------------------------------- the planted values
 
-// Each is in one place only, so that a leak says where it comes from.
+// Each is in one place only, so that a leak says where it comes from; `twice` is in three on purpose.
 const KEYS = {
   rule: token('rule'), mcp: token('mcp'), env: token('env'), shipped: anthropic('shipped'), code: REAL['stripe-live'], old: REAL['slack-token'], remote: password('remote'),
   alert: token('alert'), alone: token('alone'), aloneOld: anthropic('alone old'),
   toml: token('toml'), ignored: anthropic('ignored'), attributes: REAL['npm-token'], comment: REAL['gitlab-token'], color: REAL['sendgrid-key'],
+  twice: token('twice'), oldEnv: password('old env'),
 }
 const PEM = privateKey()
 // The words of an alert come first: they do not look like a secret, so the masking of all output, which is only the second net,
@@ -130,6 +132,17 @@ function hiding(bad) {
   return r
 }
 
+function repeated(bad) {
+  const names = ['form-kit', 'list-kit', 'menu-kit'], dependencies = Object.fromEntries(names.map(name => [name, '1.0.0']))
+  const lock = npmLock(Object.fromEntries(names.map(name => [name, entry(name, '1.0.0', { dependencies: { 'deep-kit': '1.0.0' } })])), { root: { dependencies }, more: { 'node_modules/deep-kit': entry('deep-kit', '1.0.0') } })
+  const key = name => `export const ${name} = ${bad ? `"${KEYS.twice}"` : 'process.env.K'}\n`
+  const r = makeRepo(undefined, { commit: false })
+  save(r, 60, { 'package.json': projectOf(dependencies), 'package-lock.json': lock, 'src/a.js': key('a'), 'src/b.js': key('b'), 'src/c.js': key('c'), '.env': `DB_PASSWORD=${bad ? KEYS.oldEnv : ''}\n` })
+  r.git('rm', '-q', 'src/c.js', '.env'); save(r, 50, {}, 'gone')
+  pushed(r, 'https://git.example.com/me/app.git'); r.git('remote', 'set-head', 'origin', 'main')
+  return r
+}
+
 // ---------------------------------------------------------------- the answers
 
 const alert = (n, name) => ({
@@ -148,6 +161,8 @@ const NPM = 'POST https://registry.npmjs.org/-/npm/v1/security/advisories/bulk',
 const SERVICES = bad => (bad ? {
   [NPM]: { body: { 'web-kit': [advisory(ghsa(1), '<2.0.0')] } }, [`POST ${OSV}querybatch`]: { body: { results: [{ vulns: [{ id: 'PYSEC-1' }] }] } }, [`GET ${OSV}vulns/PYSEC-1`]: { body: { id: 'PYSEC-1', aliases: [ghsa(3)] } },
 } : { [NPM]: { body: {} }, [`POST ${OSV}querybatch`]: { body: { results: [{}] } } })
+// An answer about a package that was not asked for counts as none.
+const REPEATED = { [NPM]: { body: { 'deep-kit': [advisory(ghsa(4), '<2.0.0')] } } }
 
 // ---------------------------------------------------------------- the scans
 
@@ -197,7 +212,7 @@ async function scan(name, r, args, { PATH = process.env.PATH, services = {}, how
 let repos, gh, before, after
 const hashes = () => Object.fromEntries(Object.entries(repos).map(([name, r]) => [name, treeHash(path.dirname(r.dir))]))
 test.before(async () => {
-  repos = { 'shared bad': shared(true), 'shared clean': shared(false), 'alone bad': alone(true), 'alone clean': alone(false), 'hiding bad': hiding(true), 'hiding clean': hiding(false) }
+  repos = { 'shared bad': shared(true), 'shared clean': shared(false), 'alone bad': alone(true), 'alone clean': alone(false), 'hiding bad': hiding(true), 'hiding clean': hiding(false), 'repeated bad': repeated(true), 'repeated clean': repeated(false) }
   gh = { bad: fakeGh(undefined, GITHUB), clean: fakeGh(undefined, ALL_CLEAN()), broken: tempDir() }
   const bare = tempDir(), said = path.join(tempDir(), 'said')
   fs.writeFileSync(said, Object.values(SECRETS).join('\n'))
@@ -208,8 +223,8 @@ test.before(async () => {
   const work = []
   for (const which of ['bad', 'clean']) {
     const isBad = which === 'bad', tools = { PATH: `${gh[which].bin}:${process.env.PATH}`, services: SERVICES(isBad) }, done = isBad ? 1 : 2
-    for (const name of ['shared', 'alone', 'hiding']) for (const flags of [[], ['--quick']]) {
-      work.push([[name, which, ...flags].join(' '), repos[`${name} ${which}`], flags, { ...tools, ...(name === 'shared' && { done }) }])
+    for (const name of ['shared', 'alone', 'hiding', 'repeated']) for (const flags of [[], ['--quick']]) {
+      work.push([[name, which, ...flags].join(' '), repos[`${name} ${which}`], flags, { ...tools, ...(name === 'shared' && { done }), ...(name === 'repeated' && isBad && { services: REPEATED }) }])
     }
     work.push([`bare ${which}`, repos[`shared ${which}`], ['--offline'], { PATH: bare, done }])
   }
@@ -265,6 +280,7 @@ const WANTED = {
       ['leaks', 'sendgrid-key', 'src/color.js'],
     ],
   },
+  repeated: { quick: [], full: [['leaks', 'github-token', 'src/a.js'], ['leaks', 'named-secret', '.env'], ['packages', '. (brought by others)', 'package-lock.json']] },
 }
 const NOT_THERE = [['leaks', 'no-gitleaks'], ['packages', 'offline'], ['github', 'offline']]
 
@@ -286,10 +302,17 @@ test('each fixture: exactly the planted (check, rule, path) triples; its clean t
     says(`${name} bad`, repos[`${name} bad`], full); says(`${name} bad --quick`, repos[`${name} bad`], quick)
     says(`${name} clean`, repos[`${name} clean`], []); says(`${name} clean --quick`, repos[`${name} clean`], [])
   }
-  // What a stranger can see or use is urgent, and what never left this Mac can wait.
+  // What a stranger can see or use is urgent, and what never left this computer can wait.
   const classes = (name, cls) => answered(name).items.filter(item => item.cls === cls).map(({ check, rule }) => `${check} ${rule}`).sort()
   assert.deepEqual(classes('shared bad', 'urgent'), ['actions pr-head-checkout', 'github secret-alert 7', 'leaks slack-token', 'leaks stripe-live', 'tracked-secrets env-file'])
   assert.deepEqual(classes('alone bad', 'convenient'), ['leaks anthropic-key', 'leaks github-token'])
+})
+
+test('one key in two files and an old version, and one package that three others bring, are one item each', NEEDS, () => {
+  const { items } = answered('repeated bad'), of = rule => items.find(item => item.rule === rule), key = of('github-token')
+  assert.deepEqual(key.seen.places, [{ path: 'src/b.js', line: 1 }])
+  assert.match(key.text, /old versions hold it too/)
+  assert.deepEqual(of('. (brought by others)').seen.packages.map(p => [p.package, p.version, p.through]), [['deep-kit', '1.0.0', 'form-kit']])
 })
 
 test('without gitleaks, gh and network: each check that needs them is not checked, and the others report', () => {
@@ -321,6 +344,6 @@ test('no eight characters of any planted secret in stdout, stderr, the state fol
 })
 
 test('the repository is the same after quick and full scans (treeHash)', () => {
-  assert.equal(Object.keys(before).length, 6)
+  assert.equal(Object.keys(before).length, 8)
   assert.deepEqual(after, before)
 })
