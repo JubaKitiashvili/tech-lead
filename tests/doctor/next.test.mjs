@@ -92,12 +92,11 @@ test('the path of a file on this Mac is shown as it is, and a secret in one is n
   }
   const id = [8, 4, 4, 4, 12].map((n, i) => made(n, `id ${i}`, '0123456789abcdef')).join('-')
   for (const folder of [`~/Library/Application Support/tool/profiles/${id}/home`, '/Users/sam2/Work2026/K8sTools/v2Beta7x', '~/.config/claude-work-2']) assert.ok(step(`${folder}/.claude.json`).endsWith(` in ${folder}/.claude.json`), folder)
-  for (const value of [token(), made(40, 'path'), `${made(20, 'a')}-${made(20, 'b')}`]) for (const root of ['~/', '/Users/sam/']) {
-    const text = step(`${root}tools/${value}/.claude.json`)
+  for (const root of ['~/', '/Users/sam/', 'docs/']) {
+    const value = token(), text = step(`${root}tools/${value}/.claude.json`)
     assert.ok(text.includes(`${root}tools/<secret `) && text.endsWith('/.claude.json'), text)
     noLeak(value, text)
   }
-  // In the project a name can be anything.
-  assert.match(step(`docs/${id}/.mcp.json`), /<secret /)
-  noLeak('hunter2x9', step('~/x/db_password=hunter2x9/.claude.json'))
+  // Length and mixed letters alone say nothing, in the project neither.
+  for (const name of [id, made(40, 'path'), 'AcmeThing.WebProject.Release.v2.1.Settings-Prod2x']) assert.ok(step(`docs/${name}/.mcp.json`).endsWith(` in docs/${name}/.mcp.json`), name)
 })

@@ -397,3 +397,12 @@ test('a branch that was merged and deleted on the remote: nobody can say where i
   const { findings: [f] } = await open(t, r)
   assert.deepEqual([f.path, f.values[0].unsure], ['k', true])
 })
+
+test('a folder with a long, mixed name is shown in the path and in the sentence; one that holds a token is masked in both', NEEDS, async t => {
+  const long = 'AcmeThing.WebProject.Release.v2.1.Settings-Prod2x', other = token('folder')
+  const { findings } = await open(t, makeRepo(t, { files: { [`${long}/x.json`]: holds(token()), [`${other}/a.js`]: holds(token(2)), [`${other}.js`]: holds(token(3)) } }))
+  const at = path => findings.find(f => f.path === path) ?? assert.fail(findings.map(f => f.path).join())
+  assert.ok(at(`${long}/x.json`).text.startsWith(`'${long}/x.json' holds 1 secret`))
+  assert.ok(at('<secret 40 chars lower+upper+digits+symbols>/a.js').text.startsWith("'…/a.js' holds 1 secret"))
+  assert.ok(findings.every(f => !`${f.path} ${f.text}`.includes(other)))
+})

@@ -7,7 +7,7 @@
 //   mistake of the check is a TypeError.
 //   group     'security' or 'work'
 //   rule      tells findings of one file apart. The id is made from check, raw path and raw rule
-//   path      '' when there is none. Everything kept or printed goes through cleanText here, which
+//   path      '' when there is none. Everything kept or printed is cleaned here (secrets.mjs), which
 //             also masks a full commit id
 //   target    {wt, name, scope?}: what the check looked at, and what a later clean result closes. wt
 //             is the id of a worktree, or null for the whole repository and for scope 'machine'.
@@ -45,7 +45,7 @@
 // rank(findings) -> Finding[]: class, certain before look, security before work, id
 import path from 'node:path'
 import { canonicalJson, sha256Hex } from '../canonical.mjs'
-import { cleanPath, cleanText } from './secrets.mjs'
+import { cleanPath, cleanSentence, cleanText } from './secrets.mjs'
 
 export const FIXES = Object.freeze([
   'drop-rule', 'ignore-file', 'prune-worktrees', 'pin', 'key-in-code', 'workflow', 'table-security', 'package',
@@ -104,7 +104,7 @@ export function finding({
     id: `${group === 'work' ? 'work' : 'sec'}-${id}`, check, group, rule: cleanText(rule), path: cleanPath(raw),
     // Two paths can look the same once they are cleaned; repeats are found with these.
     pathId: hash16(raw), folderId: hash16(path.posix.dirname(path.posix.normalize(raw.replace(/^\/+/, '')))),
-    line, target: where, scope: where.scope ?? 'repo', family, evidence: unique(proof), count: bits?.length ?? count, text: cleanText(text, MAX_TEXT), fix,
+    line, target: where, scope: where.scope ?? 'repo', family, evidence: unique(proof), count: bits?.length ?? count, text: cleanSentence(text, MAX_TEXT), fix,
     fixFacts: factsForFix(fixFacts), seen: cleaned(seen), values: kept, saved: saved || undefined, test: test || undefined, cls, clsPublic, parts: bits,
   })
 }
@@ -157,13 +157,13 @@ function cleaned(x) {
   return x
 }
 
-// What the owner acts on is whole or not there.
+// What the owner acts on is whole or not there. A command quotes names as they are, so it is read as any text.
 function factsForFix(facts) {
   if (!facts) return undefined
   const { command, ...rest } = facts, out = cleaned(rest)
   for (const key of ['rules', 'steps']) {
     if (typeof rest[key] !== 'string') continue
-    out[key] = cleanText(rest[key], Infinity)
+    out[key] = cleanSentence(rest[key], Infinity)
     need(out[key].length <= MAX_TEXT, `${key} is too long`)
   }
   return typeof command === 'string' && cleanText(command, MAX_TEXT) === command ? { ...out, command } : out

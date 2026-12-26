@@ -6,7 +6,7 @@ import path from 'node:path'
 import { isInside } from '../exec.mjs'
 import { finding } from '../finding.mjs'
 import { listInside, readInside, statInside } from '../read.mjs'
-import { cleanText } from '../secrets.mjs'
+import { cleanSentence } from '../secrets.mjs'
 import { byNul, count, DAY, days, fileNamed, named, placeOf, QUICK, quoted, remotesOf, some, textOf } from './work-common.mjs'
 import { AUTOSTASH, recordOf, statusOf } from './work-files.mjs'
 import { unpushedWork } from './work-unpushed.mjs'
@@ -106,7 +106,7 @@ function rescues(all) {
   ].filter(Boolean)
 }
 // The first of these that fits and that cleaning leaves as it is.
-const fitting = tries => tries.find(text => cleanText(text, MAX_TEXT) === text) ?? tries.at(-1)
+const fitting = tries => tries.find(text => cleanSentence(text, MAX_TEXT) === text) ?? tries.at(-1)
 
 // ---------------------------------------------------------------- dead records
 

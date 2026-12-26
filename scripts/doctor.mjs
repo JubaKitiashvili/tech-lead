@@ -44,7 +44,7 @@ import { openProject, openScan } from './lib/doctor/context.mjs'
 import { stopTools } from './lib/doctor/exec.mjs'
 import { nextFor } from './lib/doctor/next.mjs'
 import { codeOf, runChecks } from './lib/doctor/run.mjs'
-import { cleanText } from './lib/doctor/secrets.mjs'
+import { cleanPath, cleanText } from './lib/doctor/secrets.mjs'
 import { stackOf } from './lib/doctor/stack.mjs'
 import { isIsoInstant } from './lib/plan-graph.mjs'
 
@@ -119,7 +119,7 @@ function report({ findings, collapsed, notChecked, offers, checksRun, facts }, {
   const said = kind => notChecked.filter(entry => entry.kind === kind).map(({ kind: _, ...entry }) => entry)
   return {
     state: 'ok',
-    repo: { name: cleanText(path.basename(main)), branch: repo.branch && cleanText(repo.branch), stack },
+    repo: { name: cleanPath(path.basename(main)), branch: repo.branch && cleanText(repo.branch), stack },
     checks_run: checksRun,
     items: shown.map(f => item(f, facts)),
     more: Object.fromEntries(['urgent', 'important', 'convenient'].map(cls => [cls, rest.filter(f => f.cls === cls).length])),

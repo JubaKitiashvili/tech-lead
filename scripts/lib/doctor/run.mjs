@@ -33,12 +33,12 @@
 //               cleaning would change is left out
 //   facts?      goes into ctx.facts, objects one level deep are joined
 // }
-// Texts are fixed sentences with cleaned names; they go through cleanText once more here.
+// Texts are fixed sentences with cleaned names; they go through cleanSentence once more here.
 import { insideOf, contextFor } from './context.mjs'
 import { registry } from './checks/index.mjs'
 import { stopTools } from './exec.mjs'
 import { covers, FIXES, judgedValues, rank } from './finding.mjs'
-import { cleanText } from './secrets.mjs'
+import { cleanSentence } from './secrets.mjs'
 
 const MAX_TEXT = 500
 const ALONGSIDE_MS = 1000
@@ -92,7 +92,7 @@ async function isDoneWithin(done, ms) {
   try { return await Promise.race([done, late]) } finally { clearTimeout(timer) }
 }
 
-const line = text => cleanText(text, MAX_TEXT)
+const line = text => cleanSentence(text, MAX_TEXT)
 const offerOf = ({ skill, args = '', mode, text, command }) => ({ skill: line(skill), args: line(args), mode, text: line(text), ...(command && line(command) === command && { command }) })
 
 // ---------------------------------------------------------------- one check
