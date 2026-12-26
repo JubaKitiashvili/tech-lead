@@ -5,6 +5,7 @@
 import path from 'node:path'
 import { isInside } from '../exec.mjs'
 import { finding } from '../finding.mjs'
+import { idsOfLog } from '../git-tips.mjs'
 import { listInside, readInside, statInside } from '../read.mjs'
 import { cleanSentence } from '../secrets.mjs'
 import { byNul, count, DAY, days, fileNamed, isText, named, placeOf, QUICK, quoted, remotesOf, some, textOf } from './work-common.mjs'
@@ -53,7 +54,7 @@ export const worktrees = {
 // cannot be told or something is underway: then other files name commits too. What the log of its branch names stays
 // with the branch.
 async function commitsIn({ repo }, { head, branch }, record) {
-  const { names } = listInside(repo.common, record), read = file => readInside(repo.common, file, { max: MAX_LOG }), idsOfLog = text => text?.replace(/^(\S+ \S+).*$/gm, '$1').match(/(?<![^\s])(?:[0-9a-f]{40}|[0-9a-f]{64})(?![^\s])/g) ?? []
+  const { names } = listInside(repo.common, record), read = file => readInside(repo.common, file, { max: MAX_LOG })
   const own = ['logs/HEAD', 'ORIG_HEAD', ...Object.keys(AUTOSTASH)].map(file => read(record + file))
   const isKnown = names && !names.some(name => name === 'reftable' || UNDERWAY.test(name)) && own.every(file => file.ok || file.why === 'missing')
   const found = [...refsIn(repo, `${record}refs`), ...(isKnown ? [] : ['not known'])]

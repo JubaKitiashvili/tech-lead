@@ -41,10 +41,18 @@ test('stashes: 7 days or older, with something that is nowhere else', async t =>
 })
 
 test('stashes: a branch whose tip is damaged hides no entry', async t => {
-  const r = branch(cloned(t), 'broken', [[30, { 'x.txt': 'x\n' }]]), tip = r.git('rev-parse', 'broken')
-  r.write('base.txt', 'mine\n'); gitAt(r, 30, 'stash', 'push', '-q'); r.away()
-  fs.rmSync(path.join(r.dir, '.git/objects', tip.slice(0, 2), tip.slice(2)))
-  await one(t, r, 'stashes')
+  const r = branch(branch(cloned(t), 'broken', [[30, { 'x.txt': 'x\n' }]]), 'kept', [[30, { 'copy.txt': 'kept\n' }]]), tip = r.git('rev-parse', 'broken')
+  for (const text of ['kept\n', 'mine\n']) { r.write('base.txt', text); gitAt(r, 30, 'stash', 'push', '-q') }
+  r.away()
+  const file = path.join(r.dir, '.git/objects', tip.slice(0, 2), tip.slice(2))
+  fs.chmodSync(file, 0o644)
+  const tree = r.git('rev-parse', 'broken^{tree}'), treeFile = path.join(r.dir, '.git/objects', tree.slice(0, 2), tree.slice(2)), good = fs.readFileSync(treeFile)
+  fs.chmodSync(treeFile, 0o644)
+  for (const damage of [() => fs.writeFileSync(treeFile, ''), () => { fs.writeFileSync(treeFile, good); fs.writeFileSync(file, '') }, () => fs.writeFileSync(file, 'other'), () => fs.rmSync(file)]) {
+    damage()
+    // The other branches are read: what one of them has is not only in the entry.
+    assert.deepEqual((await one(t, r, 'stashes')).evidence, [r.git('rev-parse', 'refs/stash')])
+  }
 })
 
 test('stashes: only the staged version is unique, only an untracked file, only the older of two entries', async t => {

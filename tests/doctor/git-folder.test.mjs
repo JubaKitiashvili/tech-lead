@@ -121,9 +121,13 @@ test('a submodule keeps its own folder', async t => {
 test('a repository of another user is NOT_OWNED, a broken configuration UNSAFE_CONFIG', async t => {
   const r = makeRepo(t), { env } = fakeHome(t)
   // git has a switch for its own tests; a git in front of the real one sets it.
-  const foreign = gitInFront(t, 'export GIT_TEST_ASSUME_DIFFERENT_OWNER=1')
+  // Some computers allow every folder in the settings for all users, and the doctor follows them: not here.
+  const system = path.join(tempDir(t), 'gitconfig'), foreign = gitInFront(t, `export GIT_TEST_ASSUME_DIFFERENT_OWNER=1 GIT_CONFIG_SYSTEM='${system}'`)
+  fs.writeFileSync(system, '')
   await assert.rejects(openRepo(r.dir, { env: foreign }), { code: 'NOT_OWNED' })
   await assert.rejects(readGit(r.dir, STATUS, { env: foreign }), { code: 128 })
+  fs.writeFileSync(system, '[safe]\n\tdirectory = *\n')
+  assert.equal((await openRepo(r.dir, { env: foreign })).branch, 'main', 'the owner allows it')
   fs.appendFileSync(path.join(r.dir, '.git/config'), '[broken\n')
   await assert.rejects(openRepo(r.dir, { env }), { code: 'UNSAFE_CONFIG' })
 })
