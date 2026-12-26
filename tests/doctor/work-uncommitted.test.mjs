@@ -50,6 +50,23 @@ test('uncommitted: only untracked files, tool folders left out', async t => {
   }
 })
 
+test('uncommitted: a .DS_Store that git tracks is no work, changed, staged or in conflict, and a file beside it still is', async t => {
+  const r = cloned(t), files = ['.DS_Store', 'deep/.DS_Store', 'staged/.DS_Store', 'gone/.DS_Store']
+  r.write('.DS_Store', 'one'); r.write('deep/.DS_Store', 'one'); r.commit('tracked')
+  r.git('checkout', '-q', '-b', 'other'); r.write('.DS_Store', 'theirs'); r.commit('theirs'); r.git('checkout', '-q', 'main'); r.write('.DS_Store', 'ours'); r.commit('ours')
+  for (const file of files.slice(1)) r.write(file, 'two')
+  r.git('add', ...files.slice(2)); fs.rmSync(path.join(r.dir, files[3]))
+  for (const file of [...files.slice(0, 3), '.git/index']) touch(r, file, 40)
+  await none(t, r, 'uncommitted')
+  r.git('reset', '-q'); r.git('checkout', '-q', '.'); fs.rmSync(path.join(r.dir, 'staged'), { recursive: true })
+  assert.throws(() => r.git('merge', '-q', 'other'))
+  for (const file of ['.DS_Store', '.git/index']) touch(r, file, 40)
+  await none(t, r, 'uncommitted')
+  for (const file of ['base.txt', 'my.DS_Store']) { r.write(file, 'mine\n'); touch(r, file, 30) }
+  const f = await one(t, r, 'uncommitted')
+  names(f, 'base.txt'); lacks(f, 'DS_Store'); assert.match(f.text, /1 changed file\b/); assert.match(f.text, /1 file was never added/); lacks(f, '40 days')
+})
+
 test('uncommitted: a file that only got another name', async t => {
   const r = cloned(t); touch(r, 'old.txt', 100)
   r.git('mv', 'old.txt', 'new.txt'); touch(r, '.git/index', 3)
