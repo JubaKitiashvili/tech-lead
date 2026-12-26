@@ -151,11 +151,11 @@ test('uncommitted: a large folder is counted in time, and one with more files th
   fs.mkdirSync(path.join(r.dir, 'data/deep/er'), { recursive: true })
   for (let i = 0; i < 30000; i++) fs.closeSync(fs.openSync(path.join(r.dir, 'data/deep/er', `f${i}`), 'w'))
   touch(r, 'data/deep/er/f1', 60)
-  const { env } = fakeHome(t), ignore = path.join(r.dir, '.git/info/exclude')
+  const { env } = fakeHome(t)
   let f
   // Compared with the same folder when git leaves it out.
   await noSlower('', 'data/\n', async text => {
-    fs.writeFileSync(ignore, text)
+    r.write('.git/info/exclude', text)
     return text ? () => none(t, r, 'uncommitted', { env }) : async () => { f = await one(t, r, 'uncommitted', { env }) }
   }, { isWall: true })
   assert.match(f.text, /^30,000 files .* 29,999 more$/)
