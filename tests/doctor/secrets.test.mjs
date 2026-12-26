@@ -2,6 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, createHmac, generateKeyPairSync } from 'node:crypto'
+import '../helpers.mjs' // a sentence below names a git command, and so counts as one that runs
 import {
   cleanPath, cleanSentence, cleanText, envLines, facts, joinedKeys, judgeValue, jwtKind, maskText, norm, pemKind, scanString, secretHash,
   secretName, valueKind,
