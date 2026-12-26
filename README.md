@@ -835,8 +835,17 @@ checked" line each time, or once per project when you can do nothing about it.
 - Only files that git tracks are looked at here (silent).
 - GitHub workflows are read one file at a time. Silent: what a composite action
   or a called workflow does, a checkout of a stranger's code under the trigger
-  `issue_comment`, text from outside that goes through a step's output or a
-  matrix, and `git checkout $GITHUB_HEAD_REF`.
+  `issue_comment`, and text from outside that goes through a step's output or a
+  matrix. A command that takes a stranger's code is found in its usual forms
+  (`gh pr checkout`, `gh repo clone`, and git with the commit, the branch or the
+  repository of the pull request, also through `env:` or a variable of the same
+  script). Silent are the others: `git checkout $GITHUB_HEAD_REF`; a commit that
+  comes from another step (its output, `$GITHUB_ENV`), a matrix, `read`, or the
+  answer of a command such as `gh pr view` or `jq`; variables of PowerShell and
+  cmd; `git remote add` and `git submodule add` with the address of the
+  stranger's repository, or an address put together from a login; a download with
+  `curl` or `gh api`; a patch from `gh pr diff`; an artifact of another run; and a
+  script in the repository that does any of this.
 - Supabase tables are read from the migration files, never from the database,
   and the item says so. Silent: tables in other schemas than `public`, and
   tables that a function creates.

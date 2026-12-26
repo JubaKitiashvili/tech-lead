@@ -59,27 +59,31 @@ test('no name of unknown origin is sent before the yes, npm without resolved and
   const before = await look(t, r, { env })
   assert.deepEqual(namesSent(before.sent), ['told'])
   const { text } = before.open.find(n => n.reason === YES)
-  assert.match(text, /does not say where 10 packages come from .*`scan --allow-npm-names` asks npm about them by name/)
+  assert.match(text, /does not say where 11 packages come from .*`scan --allow-npm-names` asks npm about them by name/)
   before.store.allow(YES)
   const after = await look(t, r, { env })
-  assert.deepEqual([namesSent(after.sent).length, reasons(after.open)], [10, []])
+  assert.deepEqual([namesSent(after.sent).length, reasons(after.open)], [11, []])
   assert.deepEqual(namesSent((await look(t, make(), { env })).sent), ['told'], 'another repository of the same owner')
 })
 
 // The forms of these settings are in lockfiles.test.mjs; here is where the check looks for them.
-test('after the yes: another registry in any setting of the owner or the project still keeps names of unknown origin here', async t => {
+// `told` has an address at npmjs. npm replaces that host by the general registry that is set, so with another one in npm's own
+// settings the package comes from there and its name stays here too. What only pnpm reads does not steer npm, and neither does a
+// setting that could not be read: then the address counts as it stands.
+test('after the yes: another registry in any setting of the owner or the project still keeps names here: those of unknown origin, and with one of npm those at npmjs', async t => {
   const other = 'registry=https://npm.example.com/\n', packages = { untold: { version: '1.0.0' }, '@demo/untold': { version: '1.0.0' }, told: '1.0.0' }
-  const r = project(t, packages), both = ['@demo/untold', 'told', 'untold'], put = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text) }
+  const r = project(t, packages), both = ['@demo/untold', 'told', 'untold'], none = [], put = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text) }
   const cases = [
     ['nothing is set', () => {}, both],
     ['a scope', at => put(`${at.home}/.npmrc`, '@demo:registry=https://npm.example.com/'), ['told', 'untold']],
-    ['~/.npmrc', at => put(`${at.home}/.npmrc`, other)],
+    ['~/.npmrc', at => put(`${at.home}/.npmrc`, other), none],
+    ['~/.npmrc, and npm keeps the host', at => put(`${at.home}/.npmrc`, `${other}replace-registry-host=never\n`)],
     ['~/.npmrc is a link', at => { put(`${at.home}/dotfiles/npmrc`, ''); fs.symlinkSync('dotfiles/npmrc', `${at.home}/.npmrc`) }],
     ['a named file that is missing', at => put(`${at.home}/.npmrc`, 'globalconfig=~/gone/npmrc\n')],
-    ['pnpm config.yaml names one that can be read', at => { put(`${at.home}/.config/pnpm/config.yaml`, 'npmrcAuthFile:\n  ~/work/npmrc # mine\n'); put(`${at.home}/work/npmrc`, other) }],
-    ['a variable', () => ({ npm_config_registry: 'https://npm.example.com/' })],
-    ['a variable for the global settings', at => { put(`${at.home}/work/npmrc`, other); return { NPM_CONFIG_GLOBALCONFIG: `${at.home}/work/npmrc` } }],
-    ['the global settings beside npm on the PATH', at => { put(`${at.home}/node/etc/npmrc`, other); return { PATH: `${process.env.PATH}:${at.home}/node/bin` } }],
+    ['pnpm config.yaml names one that can be read', at => { put(`${at.home}/.config/pnpm/config.yaml`, 'npmrcAuthFile:\n  ~/work/npmrc # mine\n'); put(`${at.home}/work/npmrc`, other) }, none],
+    ['a variable', () => ({ npm_config_registry: 'https://npm.example.com/' }), none],
+    ['a variable for the global settings', at => { put(`${at.home}/work/npmrc`, other); return { NPM_CONFIG_GLOBALCONFIG: `${at.home}/work/npmrc` } }, none],
+    ['the global settings beside npm on the PATH', at => { put(`${at.home}/node/etc/npmrc`, other); return { PATH: `${process.env.PATH}:${at.home}/node/bin` } }, none],
     ['XDG_CONFIG_HOME', at => { put(`${at.home}/xdg/pnpm/rc`, other); return { XDG_CONFIG_HOME: `${at.home}/xdg` } }],
     ['pnpm config.yaml', at => put(`${at.home}/.config/pnpm/config.yaml`, 'registry: https://npm.example.com/\n')],
     ['pnpm on a Mac', at => put(`${at.home}/Library/Preferences/pnpm/rc`, other)],
@@ -96,9 +100,9 @@ test('after the yes: another registry in any setting of the owner or the project
   const inside = 'libs/shop/', deep = files => makeRepo(t, { files: { [`${inside}package-lock.json`]: npmLock(packages, { more: { 'apps/web': {} } }), [`${inside}package.json`]: projectOf({ untold: '1.0.0', '@demo/untold': '1.0.0', told: '1.0.0' }), [`${inside}apps/web/package.json`]: '{}', ...files } })
   for (const [what, files, want = ['told']] of [
     ['nothing is set', {}, both],
-    ['.npmrc further up', { 'libs/.npmrc': other }], ['pnpm-workspace.yaml further up', { 'pnpm-workspace.yaml': 'registry: https://npm.example.com/\n' }],
+    ['.npmrc further up', { 'libs/.npmrc': other }, none], ['.npmrc beside the lockfile', { 'libs/shop/.npmrc': other }, none], ['the same, and npm keeps the host', { 'libs/shop/.npmrc': `${other}replace-registry-host=never\n` }], ['never, further up', { 'libs/shop/.npmrc': other, 'libs/.npmrc': 'replace-registry-host=never\n' }, none], ['pnpm-workspace.yaml further up', { 'pnpm-workspace.yaml': 'registry: https://npm.example.com/\n' }],
     ['a scope in pnpm-workspace.yaml further up', { 'pnpm-workspace.yaml': 'registries:\n  "@demo": https://npm.example.com/\n' }, ['told', 'untold']],
-    ['.npmrc of a workspace project', { 'libs/shop/apps/web/.npmrc': other }], ['a scope there', { 'libs/shop/apps/web/.npmrc': '@demo:registry=https://npm.example.com/\n' }, ['told', 'untold']], ['npmjs there', { 'libs/shop/apps/web/.npmrc': 'registry=https://registry.npmjs.org/\n' }, both], ['npmjs there, another one at the top', { 'libs/shop/apps/web/.npmrc': 'registry=https://registry.npmjs.org/\n', '.npmrc': other }],
+    ['.npmrc of a workspace project', { 'libs/shop/apps/web/.npmrc': other }, none], ['a scope there', { 'libs/shop/apps/web/.npmrc': '@demo:registry=https://npm.example.com/\n' }, ['told', 'untold']], ['npmjs there', { 'libs/shop/apps/web/.npmrc': 'registry=https://registry.npmjs.org/\n' }, both], ['npmjs there, another one at the top', { 'libs/shop/apps/web/.npmrc': 'registry=https://registry.npmjs.org/\n', '.npmrc': other }, none],
     ['.npmrc names a place', { '.npmrc': 'globalconfig=/tmp/none/npmrc\n' }], ['.npmrc names one in the project', { '.npmrc': 'userconfig=./more\n', more: '' }], ['pnpm-workspace.yaml names a place', { 'pnpm-workspace.yaml': 'npmrcAuthFile: ./more\n', more: '' }],
   ]) {
     const { env } = fakeHome(t), r = deep(files)
@@ -111,7 +115,7 @@ test('after the yes: another registry in any setting of the owner or the project
   const at = fakeHome(t), mine = project(t, packages, { files: { '.npmrc': 'registry=https://registry.npmjs.org/\n@demo:registry=https://registry.npmjs.org/\n' } })
   put(`${at.home}/.npmrc`, `${other}@demo:${other}`)
   await allow(mine, at.env)
-  assert.deepEqual(namesSent((await look(t, mine, { env: at.env })).sent), ['told'])
+  assert.deepEqual(namesSent((await look(t, mine, { env: at.env })).sent), [])
 })
 
 test('what a package of another registry bundles is not sent either', async t => {
@@ -434,6 +438,22 @@ test('not clean: what the lockfile does not let us read', async t => {
   await staysOpen(t, 'version 1', { ...none, change: write(JSON.stringify({ lockfileVersion: 1, dependencies: { a: { version: '1.0.0' } } })), reason: [] })
 })
 
+test('uv: a wheel from another server is said, and the package is not asked about', async t => {
+  const lock = LOCK.uv.replace(/https:\/\/files\.pythonhosted\.org(?=\S*\/click-8)/g, 'https://files.example.com')
+  assert.notEqual(lock, LOCK.uv)
+  const { sent, open } = await look(t, shop(t, 'uv', { 'uv.lock': lock }))
+  assert.ok(sent.length > 0 && !JSON.stringify(sent).includes('"click"'))
+  assert.deepEqual(open.map(n => [n.reason, n.text]), [['misplaced', "1 package in 'uv.lock' was not checked: an address does not lead to the file of this name and version at PyPI, so nobody knows what is installed; look at `url` there"]])
+})
+
+test('pnpm: malware among the config dependencies, which stand in a document of their own, is urgent', async t => {
+  const { env } = fakeHome(t), doc = (section, name) => `---\nlockfileVersion: '9.0'\nimporters:\n  .:\n    ${section}:\n      ${name}:\n        specifier: 1.0.0\n        version: 1.0.0\npackages:\n  ${name}@1.0.0:\n    resolution: {integrity: sha512-xxx}\nsnapshots:\n  ${name}@1.0.0: {}\n`
+  const r = makeRepo(t, { files: { 'pnpm-lock.yaml': `${doc('configDependencies', 'cfg')}\n${doc('dependencies', 'top')}`, 'package.json': projectOf({ top: '1.0.0' }) } })
+  await allow(r, env)
+  const { findings, open } = await look(t, r, { env, answers: { npm: { cfg: [advisory(ID[0], '>=0', 'critical', ['CWE-506'])] } } })
+  assert.deepEqual([findings.map(f => [f.cls, f.text]), open], [[['urgent', "'cfg' 1.0.0, is known malware (GHSA 2222 3333 4444)"]], []])
+})
+
 test('the time runs out: said, and what was found stays', async t => {
   const { env } = fakeHome(t), r = project(t, { a: '1.0.0' })
   await look(t, r, { env, answers: { npm: { a: BAD } } })
@@ -476,7 +496,7 @@ test('leaving a package out closes no open finding', async t => {
   }
   const untold = { version: '1.0.0' }
   for (const [what, packages, change] of [
-    ['the general registry', { a: untold }, r => r.write('.npmrc', other)], ['a scope', { '@demo/a': '1.0.0' }, r => r.write('.npmrc', `@demo:${other}`)], ['a mirror', { a: '1.0.0' }, r => r.write('package-lock.json', npmLock({ a: { version: '1.0.0', resolved: mirror } }))],
+    ['the general registry', { a: untold }, r => r.write('.npmrc', other)], ['the general registry, for one at npmjs', { a: '1.0.0' }, r => r.write('.npmrc', other)], ['a scope', { '@demo/a': '1.0.0' }, r => r.write('.npmrc', `@demo:${other}`)], ['a mirror', { a: '1.0.0' }, r => r.write('package-lock.json', npmLock({ a: { version: '1.0.0', resolved: mirror } }))],
   ]) {
     const { r, before, again } = await start(packages)
     change(r)
@@ -502,7 +522,7 @@ test('leaving a package out closes no open finding', async t => {
     assert.ok(!findings.some(f => f.seen.direct === 'a') && !reasons(open).includes('left-out'), what)
   }
   const { r, again } = await start({ a: '1.0.0', c: untold })
-  r.write('.npmrc', other)
+  r.write('.npmrc', `${other}replace-registry-host=never\n`)
   assert.equal((await again({ answers: { npm: {} } })).findings.length, 0, 'c had no finding, so a is closed')
   // Another version from the mirror: the finding is about none that is there, and that the new one was not checked is said.
   const moved = await start({ a: '1.0.0', b: '1.0.0' }), fixed = { a: { version: '1.0.2', resolved: mirror.replaceAll('1.0.0', '1.0.2') }, b: '1.0.2' }
@@ -571,6 +591,39 @@ test('a lockfile that git ignores is read; a manifest without a lockfile, or out
   assert.ok(beside.quiet.some(n => n.reason === 'not-in-lockfile' && n.text.includes("'tools/package.json'")))
   const inside = await look(t, makeRepo(t, { files: { 'package.json': '{ "name": "demo" }', 'node_modules/a/package-lock.json': npmLock({ b: '1.0.0' }) } }), { answers })
   assert.deepEqual([inside.findings, inside.notChecked, inside.sent], [[], [], []])
+})
+
+test('dependencies of tools without a lockfile that the doctor reads are named, all of them in one line, and only while no lockfile of theirs is there', async t => {
+  const quiet = async files => { const { findings, open, sent, quiet: said } = await look(t, makeRepo(t, { files })); assert.deepEqual([findings, open, sent], [[], [], []]); return said }
+  const manifests = {
+    'pom.xml': '<project><dependencies><dependency><artifactId>a</artifactId></dependency></dependencies></project>', 'mix.lock': '%{}\n', 'mix.exs': 'defp deps do\n', 'setup.py': "setup(install_requires=['a'])\n", 'setup.cfg': '[options]\ninstall_requires =\n  a\n',
+    Pipfile: '[packages]\na = "*"\n', 'Cargo.toml': '[dependencies]\na = "1"\n', Gemfile: "gem 'a'\n", 'composer.json': '{"require":{"a/b":"1"}}',
+  }
+  const line = names => `the dependencies in ${names} were not checked for known vulnerabilities: there is no lockfile that the doctor reads`
+  for (const [file, text] of Object.entries(manifests)) assert.deepEqual((await quiet({ [`api/${file}`]: text })).map(n => [n.reason, n.text]), [['no-lockfile', line(`'api/${file}'`)]], file)
+  const all = await quiet({ ...manifests, 'package.json': projectOf({ a: '1.0.0' }) })
+  assert.deepEqual(all.map(n => n.reason), ['no-lockfile'])
+  assert.match(all[0].text, /^the dependencies in .* and \d+ more were not checked/)
+  assert.deepEqual((await quiet({ 'build.gradle': 'x\n' })).map(n => n.reason), ['gradle'])
+  // With the lockfile of the tool, here or further up, that one is named and the manifest is not.
+  for (const [file, lock, reason] of [['Pipfile', 'Pipfile.lock', 'pipenv'], ['Cargo.toml', 'Cargo.lock', 'cargo'], ['Gemfile', 'Gemfile.lock', 'ruby'], ['composer.json', 'composer.lock', 'composer']]) {
+    assert.deepEqual((await quiet({ [`api/${file}`]: manifests[file], [lock]: 'x\n' })).map(n => n.reason), [reason], file)
+    assert.deepEqual((await quiet({ [file]: manifests[file], [`other/${lock}`]: 'x\n' })).map(n => n.reason).sort(), [reason, 'no-lockfile'].sort(), file)
+  }
+  const { quiet: beside } = await look(t, shop(t, 'uv', { Pipfile: manifests.Pipfile }))
+  assert.ok(beside.some(n => n.text === line("'Pipfile'")), 'uv.lock says nothing about a Pipfile')
+  assert.deepEqual((await quiet({ 'mix.exs': manifests['mix.exs'], 'mix.lock': '%{}\n' })).map(n => n.text), [line("'mix.lock'")])
+  // What names no dependency, and what is a test.
+  assert.deepEqual(await quiet({ 'setup.cfg': '[flake8]\nmax-line-length = 100\n', 'setup.py': 'from setuptools import setup\nsetup()\n', 'Cargo.toml': '[package]\nname = "a"\n', 'composer.json': '{"name":"a/b"}', 'pom.xml': '<project/>', 'tests/a/pom.xml': manifests['pom.xml'], 'node_modules/a/Gemfile': 'x\n' }), [])
+})
+
+test('pyproject.toml: every place that can hold dependencies counts, and a file that is not understood too', async t => {
+  const head = '[build-system]\nrequires = ["hatchling"]\n[project]\nname = "x"\n', named = async text => (await look(t, makeRepo(t, { files: { 'pyproject.toml': text } }))).quiet.map(n => n.reason)
+  for (const text of [
+    `${head}dependencies = ["a"]\n`, `${head}dependencies = [ # why\n  "a",\n]\n`, `${head}dependencies = [\n  # why\n  'a'\n]\n`, `${head}[project.optional-dependencies]\nweb = ["a"]\n`, `${head}[dependency-groups]\ndev = ["a"]\n`, 'dependency-groups = { dev = ["a"] }\n', 'project.dependencies = ["a"]\n',
+    '[tool.uv]\ndev-dependencies = ["a"]\n', '[tool.pdm.dev-dependencies]\ntest = ["a"]\n', '[tool.poetry.dependencies]\na = "1"\n', '[tool.poetry.group.dev.dependencies]\na = "1"\n', '[tool.poetry.dev-dependencies]\na = "1"\n', `<<<<<<< HEAD\n${head}dependencies = ["a"]\n`,
+  ]) assert.deepEqual(await named(text), ['no-lockfile'], text)
+  for (const text of [head, `${head}dependencies = []\n`, `${head}dependencies = [ # none\n]\n[project.optional-dependencies]\nweb = []\n[dependency-groups]\n`, `${head}description = "dependencies = ['a']"\n`, `${head}# dependencies = ["a"]\n`, '[tool.ruff]\nline-length = 100\n']) assert.deepEqual(await named(text), [], text)
 })
 
 // ---------------------------------------------------------------- the whole command

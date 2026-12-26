@@ -10,7 +10,13 @@
 // Objects have no prototype, because a package can be called `constructor`. A name that is there twice is a
 //   line that the reader does not know. lineOf(object) -> the line on which a YAML map begins
 // After MAX_UNKNOWN such lines it stops: that is no file of this kind. inTime() is called again and again, and may throw.
+// withBreaks(yaml) -> the same text in which every line ends as YAML 1.2 says, at a lone carriage return too, by \n alone. The
+//   signs that end a line only in YAML 1.1 (U+0085, U+2028, U+2029) are all ODD_BREAK there, which JavaScript takes for no white
+//   space, so no trim() loses it. The readers of pnpm end no line there, so in a comment or quotes it is
+//   nothing, and elsewhere an unknown line. checks/repo-yaml.mjs, whose files other readers take, names it wherever it is
 const LINE = Symbol('line')
+export const ODD_BREAK = '\x85'
+export const withBreaks = yaml => yaml.replace(/\r\n?/g, '\n').replace(/[\u2028\u2029]/g, ODD_BREAK)
 const MAX_DEPTH = 30
 const MAX_UNKNOWN = 100
 const MAX_AGAIN = 2 // times its length: how much of a text may be read again
@@ -53,8 +59,8 @@ function unescaped(raw, quote) {
 const BREAK = /^(?:---|\.\.\.)$/
 const NO_PLAIN = /^[&*!|>%@`"'{}[\],#]/
 
-export function readYaml(text, inTime = () => {}) {
-  const docs = [], unknown = []
+export function readYaml(source, inTime = () => {}) {
+  const docs = [], unknown = [], text = withBreaks(source)
   // The current line: where it begins and ends, its number, and how far its text is moved in.
   let at = text.startsWith('\ufeff') ? 1 : 0, end = 0, line = 1, indent = 0, isOver = false
   // Characters that may be read again, and how far the flow that did not end was read.
@@ -69,7 +75,7 @@ export function readYaml(text, inTime = () => {}) {
       let i = at
       while (text[i] === ' ') i++
       const c = text[i]
-      if (i >= end || c === '#' || (c === '\r' && i + 1 === end)) continue
+      if (i >= end || c === '#') continue
       indent = i - at
       return
     }
@@ -79,6 +85,7 @@ export function readYaml(text, inTime = () => {}) {
   const isBreak = () => indent === 0 && BREAK.test(here())
   const isInside = outer => !isOver && indent > outer
   const give = () => { unknown.push(line) }
+  const known = words => { if (words.includes(ODD_BREAK)) give(); return words }
   const again = length => {
     if (spare >= 0 && (spare -= length) < 0) give()
     return spare >= 0
@@ -110,7 +117,7 @@ export function readYaml(text, inTime = () => {}) {
     if (open !== '{' && open !== '[') {
       const start = i
       while (i < text.length && !/[,\]}[{\n]/.test(text[i])) i++
-      return i === start ? noEnd(i) : { value: plain(text.slice(start, i).trim()), end: i }
+      return i === start ? noEnd(i) : { value: plain(known(text.slice(start, i)).trim()), end: i }
     }
     const isMap = open === '{', out = isMap ? newMap() : []
     for (i++; ;) {
@@ -123,7 +130,7 @@ export function readYaml(text, inTime = () => {}) {
         if (isQuoted && !quoted) return noEnd(text.length)
         if (quoted) i = quoted.end
         else while (i < text.length && !/[,\]}[{\n]/.test(text[i]) && !(text[i] === ':' && /\s/.test(text[i + 1] ?? ' '))) i++
-        key = quoted ? quoted.value : text.slice(start, i).trim()
+        key = quoted ? quoted.value : known(text.slice(start, i)).trim()
         skip()
         if (text[i] !== ':' || Object.hasOwn(out, key)) return noEnd(i)
         i++
@@ -152,7 +159,11 @@ export function readYaml(text, inTime = () => {}) {
     }
     const first = from + text.slice(from, end).search(/\S/)
     if (/^[|>][-+\d]*(?:\s+#.*)?$/.test(rest)) {
+      const begun = end + 1
       for (next(); isInside(outer);) next()
+      // Here a line with # in front is text. One further left is a comment behind it.
+      const block = text.slice(begun, isOver ? text.length : at)
+      if (block.includes(ODD_BREAK) && block.split('\n').some(own => own.includes(ODD_BREAK) && own.search(/[^ ]/) > outer)) give()
       return ''
     }
     if (/^["'{[]/.test(rest)) {
@@ -163,10 +174,10 @@ export function readYaml(text, inTime = () => {}) {
       next()
       return null
     }
-    const comment = rest.search(/\s#/), words = (comment === -1 ? rest : rest.slice(0, comment)).trimEnd()
+    const words = known(withoutComment(rest))
     if (NO_PLAIN.test(words) || /:(?:\s|$)/.test(words)) give()
     // A plain text can go on below; what looks like a key there is a mistake.
-    for (next(); isInside(outer); next()) if (/:(?:\s|$)/.test(here())) give()
+    for (next(); isInside(outer); next()) if (/:(?:\s|$)/.test(here()) || withoutComment(here()).includes(ODD_BREAK)) give()
     return plain(words)
   }
 
@@ -180,7 +191,7 @@ export function readYaml(text, inTime = () => {}) {
     }
     const words = text.slice(start, end), colon = words.search(/:(?=\s|$)/)
     if (colon <= 0 || NO_PLAIN.test(words) || /^[-?]\s/.test(words) || /^(?:<<|={3}|>>)/.test(words)) return null
-    return { key: words.slice(0, colon).trimEnd(), from: start + colon + 1 }
+    return { key: words.slice(0, colon).trimEnd(), from: start + colon + 1, isOdd: words.slice(0, colon).includes(ODD_BREAK) }
   }
 
   // A list or a map, whose first line is the current one.
@@ -206,6 +217,7 @@ export function readYaml(text, inTime = () => {}) {
       }
       const begun = keyOf(), first = line
       if (begun === null && !/^\?\s/.test(here())) { give(); next(); continue }
+      if (begun?.isOdd) give()
       const key = begun ? begun.key : longKey(own)
       if (key === null) continue
       const read = begun ? value(begun.from, own, depth) : inPlace(at + own + 1, own, depth)
@@ -230,7 +242,7 @@ export function readYaml(text, inTime = () => {}) {
   // line with the value is the current one.
   const longKey = own => {
     const words = here().slice(1).trim(), quoted = /^["']/.test(words) ? quotedAt(words, 0, { isOneLine: true, isDoubled: true }) : { value: words, end: words.length }
-    if (quoted?.end !== words.length) give()
+    if (quoted?.end !== words.length || (!/^["']/.test(words) && words.includes(ODD_BREAK))) give()
     next()
     if (!isOver && indent === own && /^:(?:\s|$)/.test(here())) return quoted?.end === words.length ? quoted.value : ''
     unknown.push(line)
@@ -245,6 +257,7 @@ export function readYaml(text, inTime = () => {}) {
   return { docs, unknown }
 }
 
+const withoutComment = words => { const at = words.search(/\s#/); return (at === -1 ? words : words.slice(0, at)).trimEnd() }
 const plain = words => (words === '' || words === '~' || words === 'null' ? null : words)
 
 // ---------------------------------------------------------------- TOML
