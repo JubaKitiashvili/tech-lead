@@ -184,8 +184,8 @@ const UNREADABLE = { oid: 'unreadable', mode: NONE }
 // {lines: Map(line -> how often), size, words: Set, top: {lines, size}}. White space does not count, nor does a line
 // without a word. top: the comment at the top, which many files can have in common, such as a licence.
 function contentOf(bytes) {
-  const text = bytes.toString('latin1'), all = text.split('\n')
-  return { ...linesOf(all), words: new Set(text.match(WORD)), top: linesOf(all.slice(0, endOfTop(all))) }
+  const text = bytes.toString('latin1').replace(/^\xef\xbb\xbf/, ''), all = text.split('\n')
+  return { ...linesOf(all), words: new Set(text.match(WORD)), top: linesOf(all.slice(0, endOfTop(all)).filter(line => !IMPORT.test(line.trim()))) }
 }
 function linesOf(all) {
   const lines = new Map()
@@ -198,15 +198,19 @@ function linesOf(all) {
   return { lines, size }
 }
 // The index of the first line that is no comment and nothing that has to stand in front of one. A text in three quotes
-// is what Python has for a comment on the whole file.
-const FIRST = /^(?:<\?php|<!doctype\b[^>]*>|(['"])use [a-z]+\1;?)$/i
+// is what Python has for a comment on the whole file. An import can stand in front of the first comment; it is no part of
+// the top.
+const FIRST = /^(?:<\?php|<\?xml\b[^>]*>|<!doctype\b[^>]*>|declare\(strict_types=1\);|(['"])use [a-z]+\1;?)$/i
+const IMPORT = /^(?:import|package)\s/
 const BEGINS = /^(?:\/\*|<!--|[ru]?(?:"{3}|'{3}))/i
 function endOfTop(all) {
-  let end = null // of the block that is open
+  let end = null, isBegun = false // the end of the block that is open; was there a comment?
   for (const [i, raw] of all.entries()) {
     let line = raw.trim()
     if (end === null) {
-      if (line === '' || /^(?:\/\/|#|--|;|%)/.test(line) || FIRST.test(line)) continue
+      if (line === '' || FIRST.test(line) || (!isBegun && IMPORT.test(line))) continue
+      isBegun = true
+      if (/^(?:\/\/|#|--|;|%)/.test(line)) continue
       const [begin] = line.match(BEGINS) ?? []
       if (!begin) return i
       end = begin === '/*' ? '*/' : begin === '<!--' ? '-->' : begin.slice(-3)
@@ -220,9 +224,10 @@ function endOfTop(all) {
 const WORD = /[\w\x80-\xff]+/g
 const times = ({ lines }, line) => lines.get(line) ?? 0
 const inBoth = (one, other) => { let same = 0; for (const [line, n] of one.lines) same += Math.min(n, times(other, line)); return same }
-// How many lines say nothing about the two: those that both have at the top. What only one of them has there is work. A
-// file that is nothing but such a comment is compared as a whole.
-const sharedTop = (one, other) => (one.top.size === one.size ? 0 : inBoth(one.top, other.top))
+// How many lines say nothing about the two: those that one has at the top and the other has too, there or below a line
+// that ended its top, such as an import. What only one of them has is work. A file that is nothing but such a comment is
+// compared as a whole.
+const sharedTop = (one, other) => (one.top.size === one.size ? 0 : Math.max(inBoth(one.top, other), inBoth(other.top, one)))
 
 function likeness(one, other) {
   const shared = sharedTop(one, other)
