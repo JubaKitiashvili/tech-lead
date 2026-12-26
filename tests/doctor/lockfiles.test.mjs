@@ -38,7 +38,7 @@ test('npm: nested versions, a workspace, a link, an alias (npm:other@1), the dev
 test('pnpm: two importers, one runtime and one dev, for the same package; peer suffixes (a@1.0.0(b@2.0.0)); braces over several lines; two documents', () => {
   const lock = read('pnpm')
   clean(lock)
-  assert.deepEqual(namesIn(lock), ['js-tokens 4.0.0', 'lodash 4.17.15', 'loose-envify 1.4.0', 'minimist 0.0.8', 'minimist 1.2.0', 'mkdirp 0.5.1', 'react 18.2.0', 'underscore 1.12.0', 'use-sync-external-store 1.2.0'])
+  assert.deepEqual(namesIn(lock), ['js-tokens 4.0.0', 'lodash 4.17.15', 'loose-envify 1.4.0', 'minimist 0.0.8', 'minimist 1.2.0', 'mkdirp 0.5.1', 'pnpm 11.1.0', 'react 18.2.0', 'underscore 1.12.0', 'use-sync-external-store 1.2.0'])
   assert.ok(lock.packages.every(p => p.isUnsaid), 'pnpm never says where a package comes from')
   assert.deepEqual(leads(lock, 'minimist', '1.2.0'), ['. minimist *', 'apps/web minimist dev *'])
   assert.deepEqual(leads(lock, 'minimist', '0.0.8'), ['. mkdirp dev'])
@@ -46,6 +46,23 @@ test('pnpm: two importers, one runtime and one dev, for the same package; peer s
   assert.deepEqual(leads(lock, 'use-sync-external-store'), ['apps/web use-sync-external-store *'])
   assert.deepEqual(leads(lock, 'js-tokens'), ['apps/web react', 'apps/web use-sync-external-store'])
   assert.deepEqual(lock.importers, ['.', 'apps/web', 'libs/ui'])
+})
+
+test('pnpm: every document counts: config dependencies, the package manager for development, and one of another version or form is said', () => {
+  const first = more => LOCK.pnpm.replace('    configDependencies: {}\n', '    configDependencies:\n      cfg:\n        specifier: 1.0.0\n        version: 1.0.0\n').replace("  pnpm@11.1.0:\n    resolution", "  cfg@1.0.0:\n    resolution: {integrity: sha512-xxx}\n\n  deep@1.0.0:\n    resolution: {integrity: sha512-xxx}\n\n  pnpm@11.1.0:\n    resolution")
+    .replace('  pnpm@11.1.0: {}\n', `  cfg@1.0.0:\n    dependencies:\n      deep: ${more}\n\n  deep@1.0.0: {}\n\n  pnpm@11.1.0: {}\n`)
+  const lock = read('pnpm', { lock: first('1.0.0') }), before = namesIn(read('pnpm'))
+  clean(lock)
+  assert.deepEqual(namesIn(lock), [...before, 'cfg 1.0.0', 'deep 1.0.0'].sort())
+  assert.deepEqual([leads(lock, 'cfg'), leads(lock, 'deep'), leads(lock, 'pnpm'), lock.importers], [['. cfg *'], ['. cfg'], ['. pnpm dev *'], ['.', 'apps/web', 'libs/ui']])
+  assert.deepEqual(['cfg', 'pnpm'].map(name => lock.packages.find(p => p.name === name).isDev), [false, true])
+  assert.equal(read('pnpm', { lock: first('2.0.0') }).missing, 1, 'the second document does not help the first')
+  // The project may come first too, and a third one counts like the others.
+  const [tools, project] = LOCK.pnpm.split(/^---\n/m).filter(Boolean)
+  for (const parts of [[project, tools], [tools, project, tools.replaceAll('pnpm', 'more')]]) assert.ok(namesIn(read('pnpm', { lock: parts.map(part => `---\n${part}`).join('') })).includes(parts.length === 3 ? 'more 11.1.0' : 'pnpm 11.1.0'))
+  for (const [what, text, reason] of [['another version', tools.replace("'9.0'", "'10.0'"), 'version'], ['no version', tools.replace("lockfileVersion: '9.0'\n", ''), 'format'], ['a list', '- a\n', 'format'], ['another section', `${tools}morePackages: {}\n`, 'lines']]) {
+    for (const parts of [[text, project], [project, text]]) assert.deepEqual([read('pnpm', { lock: parts.map(part => `---\n${part}`).join('') })].map(({ ok, reason: why }) => [ok, why]), [[false, reason]], what)
+  }
 })
 
 test('pnpm: a tarball, a folder and a repository are other places; a package without a snapshot of its own is still read', () => {
@@ -78,7 +95,7 @@ snapshots:
 test('pnpm: what a formatter makes of it: a value on the line below its key', () => {
   const lock = LOCK.pnpm.replace("deprecated: Legacy", 'deprecated:\n      Legacy').replace("specifier: 'catalog:'", "specifier:\n          'catalog:'").replace('engines: { node:', 'cpu:\n      [\n        x64,\n        arm64,\n      ]\n    engines: { node:')
   clean(read('pnpm', { lock }))
-  assert.equal(read('pnpm', { lock }).packages.length, 9)
+  assert.equal(read('pnpm', { lock }).packages.length, 10)
   // A brace that does not end, or something behind it, is not guessed.
   assert.equal(read('pnpm', { lock: LOCK.pnpm.replace('      }\n    engines', '      } more\n    engines') }).reason, 'lines')
   assert.equal(read('pnpm', { lock: LOCK.pnpm.replace('      }\n    engines', '    engines') }).reason, 'lines')

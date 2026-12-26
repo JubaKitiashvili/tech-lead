@@ -59,10 +59,10 @@ test('no name of unknown origin is sent before the yes, npm without resolved and
   const before = await look(t, r, { env })
   assert.deepEqual(namesSent(before.sent), ['told'])
   const { text } = before.open.find(n => n.reason === YES)
-  assert.match(text, /does not say where 10 packages come from .*`scan --allow-npm-names` asks npm about them by name/)
+  assert.match(text, /does not say where 11 packages come from .*`scan --allow-npm-names` asks npm about them by name/)
   before.store.allow(YES)
   const after = await look(t, r, { env })
-  assert.deepEqual([namesSent(after.sent).length, reasons(after.open)], [10, []])
+  assert.deepEqual([namesSent(after.sent).length, reasons(after.open)], [11, []])
   assert.deepEqual(namesSent((await look(t, make(), { env })).sent), ['told'], 'another repository of the same owner')
 })
 
@@ -440,6 +440,14 @@ test('uv: a wheel from another server is said, and the package is not asked abou
   const { sent, open } = await look(t, shop(t, 'uv', { 'uv.lock': lock }))
   assert.ok(sent.length > 0 && !JSON.stringify(sent).includes('"click"'))
   assert.deepEqual(open.map(n => [n.reason, n.text]), [['misplaced', "1 package in 'uv.lock' was not checked: an address does not lead to the file of this name and version at PyPI, so nobody knows what is installed; look at `url` there"]])
+})
+
+test('pnpm: malware among the config dependencies, which stand in a document of their own, is urgent', async t => {
+  const { env } = fakeHome(t), doc = (section, name) => `---\nlockfileVersion: '9.0'\nimporters:\n  .:\n    ${section}:\n      ${name}:\n        specifier: 1.0.0\n        version: 1.0.0\npackages:\n  ${name}@1.0.0:\n    resolution: {integrity: sha512-xxx}\nsnapshots:\n  ${name}@1.0.0: {}\n`
+  const r = makeRepo(t, { files: { 'pnpm-lock.yaml': `${doc('configDependencies', 'cfg')}\n${doc('dependencies', 'top')}`, 'package.json': projectOf({ top: '1.0.0' }) } })
+  await allow(r, env)
+  const { findings, open } = await look(t, r, { env, answers: { npm: { cfg: [advisory(ID[0], '>=0', 'critical', ['CWE-506'])] } } })
+  assert.deepEqual([findings.map(f => [f.cls, f.text]), open], [[['urgent', "'cfg' 1.0.0, is known malware (GHSA 2222 3333 4444)"]], []])
 })
 
 test('the time runs out: said, and what was found stays', async t => {

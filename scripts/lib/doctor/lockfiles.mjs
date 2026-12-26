@@ -55,9 +55,9 @@ export function lockVersion(kind, text) {
   const { form, isRead } = VERSIONS[kind], found = []
   for (const [, version] of text.matchAll(form)) {
     found.push(version)
-    if (kind !== 'pnpm') break // it is at the top; pnpm puts its own tools into a first document
+    if (kind !== 'pnpm') break // it is at the top; in pnpm each document has its own
   }
-  const version = found.at(-1) ?? null
+  const version = found.find(one => !isRead(one)) ?? found.at(-1) ?? null
   return { version, isRead: version !== null && isRead(version) }
 }
 
@@ -296,11 +296,24 @@ function snapshotOf(name, reference) {
   return at > 0 && (colon === -1 || at < colon) ? reference : `${name}@${reference}`
 }
 
+// pnpm 11 and later put the config dependencies and the package manager itself into a first document. Every document counts;
+// the one of the project, which is compared with the manifests, is the last one with importers.
 function readPnpm(text, graph) {
   const { docs, unknown } = readYaml(text, graph.inTime)
   graph.unknown = unknown
-  const doc = docs.findLast(d => isTable(own(d, 'importers'))) ?? docs.findLast(isTable)
-  if (!doc || !VERSIONS.pnpm.isRead(textOf(own(doc, 'lockfileVersion')))) return null
+  const read = docs.filter(doc => isTable(doc) && VERSIONS.pnpm.isRead(textOf(own(doc, 'lockfileVersion'))))
+  if (!read.length) return null
+  if (read.length < docs.length) graph.isOdd = true
+  for (const doc of read) readDocument(doc, graph)
+  const doc = read.findLast(one => isTable(own(one, 'importers'))) ?? read.at(-1)
+  graph.importers = [...new Set(read.flatMap(one => Object.keys(graph.table(one.importers))))]
+  return { importers: new Map(Object.entries(graph.table(doc.importers))), overrides: doc.overrides, catalogs: doc.catalogs, settings: doc.settings, ignored: doc.ignoredOptionalDependencies }
+}
+
+const DIRECT = ['dependencies', 'devDependencies', 'optionalDependencies', 'configDependencies', 'packageManagerDependencies']
+const FOR_DEVELOPMENT = new Set(['devDependencies', 'packageManagerDependencies'])
+
+function readDocument(doc, graph) {
   graph.knows(doc, PNPM.top)
   const snapshots = graph.table(doc.snapshots), packages = graph.table(doc.packages), importers = graph.table(doc.importers), at = new Map()
   // A package with peers has a snapshot for each set of them, and none under its own key.
@@ -329,12 +342,10 @@ function readPnpm(text, graph) {
   }
   for (const [importer, entry] of Object.entries(importers)) {
     graph.knows(graph.table(entry), PNPM.importer)
-    for (const section of ['dependencies', 'devDependencies', 'optionalDependencies']) {
-      for (const [name, dependency] of entriesOf(graph.table(own(entry, section)))) follow(name, own(graph.table(dependency), 'version'), to => graph.directs.push({ name, importer, isDev: section === 'devDependencies', to }))
+    for (const section of DIRECT) {
+      for (const [name, dependency] of entriesOf(graph.table(own(entry, section)))) follow(name, own(graph.table(dependency), 'version'), to => graph.directs.push({ name, importer, isDev: FOR_DEVELOPMENT.has(section), to }))
     }
   }
-  graph.importers = Object.keys(importers)
-  return { importers: new Map(Object.entries(importers)), overrides: doc.overrides, catalogs: doc.catalogs, settings: doc.settings, ignored: doc.ignoredOptionalDependencies }
 }
 
 function pnpmSource(name, said, resolution, importers, graph) {
