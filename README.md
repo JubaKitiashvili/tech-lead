@@ -722,12 +722,17 @@ for each. Then it stops, and you pick.
 - **Work at risk:** no remote, commits and tags that were never pushed, old
   uncommitted changes, stashes, left-over worktrees, and an unfinished
   `/tech-lead` plan.
-- **How urgent a secret is depends on where it is.** In a public repository it
-  is urgent, in a private one important, and one that never left this computer
-  can wait.
+- **How urgent a secret is depends on where it is.** A key with a known form is
+  urgent in a public repository, important in a private one, and can wait when
+  it never left this computer. In a public repository two kinds are only
+  important: a password that just its name gives away, and a key in a folder for
+  tests or docs. Claude checks only urgent items by itself, so look at these two
+  yourself. Whether a repository is public is asked through `gh`; without an
+  answer, such a key counts as important.
 - **One key is one item,** however many files and old versions hold it. Your
-  verdict counts for all of these places, and the item comes back when a place
-  or a key is new.
+  verdict counts for all of these places. The item comes back when a new file
+  holds the key, when another key joins it, or when the key gets into a public
+  repository.
 - **Vulnerable packages:** one that your project names itself is an item. All
   that other packages bring in are one item for each lockfile and workspace
   project, with the three worst by name; ask for the rest. It comes back when a
@@ -742,9 +747,9 @@ for each. Then it stops, and you pick.
 - **What leaves your computer:** names and versions of packages go to the npm
   registry and, for Python, to [OSV](https://osv.dev). A name whose origin the
   lockfile does not state is sent only after your yes. `gh` asks GitHub about
-  the GitHub repositories your remotes point to. No file content is sent by the scan; the report itself is
-  part of your Claude session. When you ask for a check without the network,
-  all of this is left out.
+  the GitHub repositories your remotes point to. No file content is sent by the
+  scan; the report itself is part of your Claude session. When you ask for a
+  check without the network, all of this is left out.
 - **What it remembers** is in `~/.local/state/tech-lead/doctor/`
   (`TECH_LEAD_STATE` moves it): what was found, where, and your verdicts, never
   a secret.
@@ -776,19 +781,24 @@ checked" line each time, or once per project when you can do nothing about it.
   found there in env files, and else only in a few places, such as an address or a
   `name` with its `value` behind it. A `password: ...` in a deleted settings file
   is not (silent).
-- git names one path for each old text. When a deleted env file had an exact copy
-  under another name, git may name that one, and its passwords are not found
-  (silent).
+- git names one path for each old text. When a deleted file had an exact copy
+  elsewhere, or was moved there first, you see only one of the two places, and
+  the key is rated by that one. If it is a folder for tests or docs, a key that
+  would be urgent is only important, or just counted in one line. If it is an
+  installed package, the key is only counted. If a deleted env file had a copy
+  under another name, its passwords may not be found (silent).
+- After you dismissed a key, the item stays away when another file held the key
+  for a while and was deleted before the next scan, as long as the first file
+  still has it (silent).
 - Secrets in installed packages that git tracks, such as `node_modules`, are
-  counted in one line, a real key too. So is a key in a deleted file of your own
-  when the same file was also in such a folder.
+  counted in one line, a real key too.
 - A private key wrapped in base64 or written with `\u` escapes is not found, nor
   is a value that stands before its name in a list of names and values (silent).
 - An app password of Google (four groups of four letters) is recognised only
   next to a name that says password. About 3 in 100 are missed (silent), and a
   few groups of ordinary words are taken for one.
-- A private key in a folder for tests, fixtures, examples or docs is counted in
-  one line and is not an item.
+- In a folder for tests, fixtures, examples or docs, a private key and a password
+  that just its name gives away are counted in one line and are not items.
 - Only the first 1,000 places in one text, and about 20,000 in one search, are
   judged. When there were more, a "not checked" line says so.
 - Whether a key was pushed is known only from this clone. git forgets its own
@@ -824,8 +834,9 @@ checked" line each time, or once per project when you can do nothing about it.
   itself", but nothing says that it downloads. Read hooks you did not write.
 - Only files that git tracks are looked at here (silent).
 - GitHub workflows are read one file at a time. Silent: what a composite action
-  or a called workflow does, the trigger `issue_comment`, text from outside that
-  goes through a step's output or a matrix, and `git checkout $GITHUB_HEAD_REF`.
+  or a called workflow does, a checkout of a stranger's code under the trigger
+  `issue_comment`, text from outside that goes through a step's output or a
+  matrix, and `git checkout $GITHUB_HEAD_REF`.
 - Supabase tables are read from the migration files, never from the database,
   and the item says so. Silent: tables in other schemas than `public`, and
   tables that a function creates.

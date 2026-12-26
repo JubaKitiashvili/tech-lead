@@ -26,8 +26,8 @@ that breaks one of these raises the major version:
 Not part of that promise: the wording of the skill files, the other helper
 scripts and their output (`doctor.mjs` included), the loop's work area under
 `~/.cache/tech-lead/`, the files of the doctor under
-`~/.local/state/tech-lead/doctor/`, the checks, the tests and the evals. A higher minimum Claude Code version is
-a minor release, named in its entry.
+`~/.local/state/tech-lead/doctor/`, the checks, the tests and the evals. A
+higher minimum Claude Code version is a minor release, named in its entry.
 
 ## 1.2.0 — 2026-12-26
 
