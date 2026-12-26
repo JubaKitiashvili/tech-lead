@@ -8,7 +8,7 @@ import { finding } from '../finding.mjs'
 import { listInside, readInside, statInside } from '../read.mjs'
 import { cleanSentence } from '../secrets.mjs'
 import { byNul, count, DAY, days, fileNamed, isText, named, placeOf, QUICK, quoted, remotesOf, some, textOf } from './work-common.mjs'
-import { recordOf, statusOf } from './work-files.mjs'
+import { AUTOSTASH, recordOf, statusOf } from './work-files.mjs'
 import { unpushedWork } from './work-unpushed.mjs'
 
 const IDLE = 14 * DAY
@@ -48,29 +48,33 @@ export const worktrees = {
 
 // ---------------------------------------------------------------- what would go with a worktree
 
-// Does its record hold commits that no branch, no tag and no remote reaches: a detached HEAD, what its own log of
-// HEAD or ORIG_HEAD names, a ref of its own? What the log of its branch names stays with the branch. True also when that cannot
-// be told, and while something is underway: then other files name commits too.
-async function holdsCommits({ repo }, { head, branch }, record) {
-  const { names } = listInside(repo.common, record)
-  if (!names || names.includes('reftable') || names.some(name => UNDERWAY.test(name)) || hasRefs(repo, `${record}refs`)) return true
-  const own = readInside(repo.common, `${record}logs/HEAD`, { max: MAX_LOG }), ofBranch = branch ? readInside(repo.common, `logs/refs/heads/${branch}`, { max: MAX_LOG }) : { text: '' }
-  if (!own.ok && own.why !== 'missing') return true
-  const idsOfLog = text => text?.replace(/^(\S+ \S+).*$/gm, '$1').match(/(?<![^\s])(?:[0-9a-f]{40}|[0-9a-f]{64})(?![^\s])/g) ?? []
-  const mine = new Set([...(head ? [head] : []), ...idsOfLog(own.text), ...idsOfLog(readInside(repo.common, `${record}ORIG_HEAD`).text)]), kept = new Set(idsOfLog(ofBranch.text))
+// What its record holds of commits that no branch, no tag and no remote reaches: [] for nothing, else the ids that it
+// names (a detached HEAD, its own log of HEAD, ORIG_HEAD, an edit put aside), its own refs, and 'not known' when that
+// cannot be told or something is underway: then other files name commits too. What the log of its branch names stays
+// with the branch.
+async function commitsIn({ repo }, { head, branch }, record) {
+  const { names } = listInside(repo.common, record), read = file => readInside(repo.common, file, { max: MAX_LOG }), idsOfLog = text => text?.replace(/^(\S+ \S+).*$/gm, '$1').match(/(?<![^\s])(?:[0-9a-f]{40}|[0-9a-f]{64})(?![^\s])/g) ?? []
+  const own = ['logs/HEAD', 'ORIG_HEAD', ...Object.keys(AUTOSTASH)].map(file => read(record + file))
+  const isKnown = names && !names.some(name => name === 'reftable' || UNDERWAY.test(name)) && own.every(file => file.ok || file.why === 'missing')
+  const found = [...refsIn(repo, `${record}refs`), ...(isKnown ? [] : ['not known'])]
+  const mine = new Set([...(head ? [head] : []), ...own.flatMap(file => idsOfLog(file.text))]), kept = new Set(branch ? idsOfLog(read(`logs/refs/heads/${branch}`).text) : [])
   const all = [...new Set([...mine, ...kept])].filter(oid => !/^0+$/.test(oid))
-  if (!all.length) return false
+  if (!all.length) return found
   // What git has thrown away already cannot get lost.
   const there = new Set((await repo.git(['cat-file', '--batch-check'], { input: `${all.join('\n')}\n` })).split('\n').map(line => line.split(' ')).filter(([, type]) => type === 'commit').map(([oid]) => oid))
-  const input = [...[...mine].filter(oid => there.has(oid)), ...[...kept].filter(oid => there.has(oid)).map(oid => `^${oid}`)].map(line => `${line}\n`).join('')
-  return await repo.git(['rev-list', '--max-count=1', '--stdin', '--not', '--branches', '--tags', ...remotesOf(repo).args], { input }) !== ''
+  const ids = [...mine].filter(oid => there.has(oid)), input = [...ids, ...[...kept].filter(oid => there.has(oid)).map(oid => `^${oid}`)].map(line => `${line}\n`).join('')
+  const isLost = await repo.git(['rev-list', '--max-count=1', '--stdin', '--not', '--branches', '--tags', ...remotesOf(repo).args], { input }) !== ''
+  return isLost ? [...found, ...ids] : found
 }
 
-// Refs that are only for this worktree (refs/worktree, refs/bisect, refs/rewritten) are files in its record.
-function hasRefs(repo, folder) {
+// Refs that are only for this worktree (refs/worktree, refs/bisect, refs/rewritten) are files in its record: ['name id'].
+function refsIn(repo, folder) {
   const { names, illegible, why } = listInside(repo.common, folder)
-  if (!names) return why !== 'missing'
-  return illegible.length > 0 || names.some(name => statInside(repo.common, `${folder}/${name}`)?.kind !== 'dir' || hasRefs(repo, `${folder}/${name}`))
+  if (!names) return why === 'missing' ? [] : [`${folder} not known`]
+  return [...illegible.map(() => `${folder} not known`), ...names.flatMap(name => {
+    const file = `${folder}/${name}`
+    return statInside(repo.common, file)?.kind === 'dir' ? refsIn(repo, file) : [`${file} ${readInside(repo.common, file).text ?? 'not known'}`]
+  })]
 }
 
 // The submodules whose git folder lies in the record: a commit made there may exist nowhere else. {names, record,
@@ -125,19 +129,21 @@ async function deadOnes(ctx) {
     // One that is locked, or on a disk that is not connected, comes back.
     if (live.has(record) || statInside(repo.common, record)?.kind !== 'dir' || statInside(repo.common, `${record}locked`) || (volume && !statInside('/Volumes', volume))) continue
     const at = textIn('HEAD')?.match(/^(?:ref: refs\/heads\/(?<branch>.+)|(?<head>[0-9a-f]{40,64}))$/)?.groups, modules = modulesOf(ctx, record)
-    const kinds = [
-      (!at || await holdsCommits(ctx, at, record)) && 'commits', hasRefs(repo, `${record}refs`) && 'refs of its own',
+    const commits = at ? await commitsIn(ctx, at, record) : ['not known'], kinds = [
+      commits.length > 0 && 'commits', refsIn(repo, `${record}refs`).length > 0 && 'refs of its own',
       modules && `submodule ${some(modules.names.map(name => named(name, 20)), { max: 1 })}`,
     ].filter(Boolean).join(', ')
-    dead.push({ record, kinds })
+    dead.push({ record, kinds, state: [textIn('gitdir'), kinds, commits] })
   }
   if (!dead.length) return []
   const holding = dead.filter(x => x.kinds), ranked = [...holding, ...dead.filter(x => !x.kinds)]
   return [finding({
     check: 'worktrees', group: 'work', rule: 'dead', target: DEAD, count: dead.length, cls: 'convenient', fix: 'keep-work',
-    evidence: dead.map(x => ctx.hash(`record ${x.record} ${x.kinds}`)),
+    // Another worktree can get the same name later, with other work in it.
+    evidence: dead.map(x => ctx.hash(`record ${x.record} ${JSON.stringify(x.state)}`)),
     text: `${count(dead.length, 'record')} of worktrees that are not there any more${holding.length ? `, ${dead.length === 1 ? '' : `${holding.length} of `}which may hold work that is nowhere else` : ''}: ${some(ranked.map(x => `${fileNamed(x.record.slice(0, -1), 40)}${x.kinds && ` (${x.kinds})`}`))}`,
-    fixFacts: { steps: 'nothing has to be done: git clears such records by itself after about three months (gc.worktreePruneExpire); whoever misses work from one looks into the folder worktrees/ of the git folder first, also for staged files, which this scan does not look at; only if you moved the folder, run git worktree repair <new path>' },
+    fixFacts: { steps: `${holding.length ? 'git clears such records by itself, at times soon, so whoever wants what is in them looks into the folder worktrees/ of the git folder now, also for staged files, which this scan does not look at'
+      : 'nothing has to be done: git clears such records by itself; this scan does not look at staged files, so whoever misses some looks into the folder worktrees/ of the git folder, at best now'}; only if you moved the folder, run git worktree repair <new path>` },
   })]
 }
 
@@ -160,10 +166,10 @@ async function leftOver(ctx, linked, main, target) {
     if (!status.isClean) return
     const { w } = x, work = await unpushedWork(ctx), record = recordOf(ctx.repo, w.path)
     if (work.state === 'known' && w.head && work.mayBeLost(w.head)) { if (w.branch && work.isUnsure(w.head)) unsure++; return }
-    const [commits, ignored, linked] = await Promise.all([holdsCommits(ctx, w, record), ignoredIn(ctx, w), submodulesIn(ctx, w)])
+    const [commits, ignored, linked] = await Promise.all([commitsIn(ctx, w, record), ignoredIn(ctx, w), submodulesIn(ctx, w)])
     // git removes none with a submodule in it, and for git the folder for their git data is enough, even an empty one.
     const isRefused = linked.length > 0 || statInside(ctx.repo.common, `${record}modules`) !== null
-    found.push({ ...x, record, isKnown: work.state === 'known' || !w.head, commits, ignored, modules: modulesOf(ctx, record), linked, isRefused })
+    found.push({ ...x, record, isKnown: work.state === 'known' || !w.head, commits: commits.length > 0, ignored, modules: modulesOf(ctx, record), linked, isRefused })
   }))
   if (!found.length) return { findings: [], isUnsure: unsure > 0 && unsure === own.length }
   const inUse = await foldersInUse(ctx)
