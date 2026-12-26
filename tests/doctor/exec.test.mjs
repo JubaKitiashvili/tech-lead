@@ -256,6 +256,11 @@ test('text that is not valid UTF-8 is refused when it must be exact; names that 
   fs.writeFileSync(path.join(root, 'a'), Buffer.from([0x61, 0xff]))
   assert.equal(readInside(root, 'a').text, 'a\ufffd')
   assert.equal(readInside(root, 'a', { exact: true }).why, 'binary')
+  for (const [bytes, expected] of [['fffe41000a00', { ok: false, why: 'binary', utf16: true }], ['feff0041000a', { ok: false, why: 'binary', utf16: true }], ['0041000a', { ok: false, why: 'binary' }]]) {
+    fs.writeFileSync(path.join(root, 'wide'), Buffer.from(bytes, 'hex'))
+    assert.deepEqual(readInside(root, 'wide'), expected)
+  }
+  fs.rmSync(path.join(root, 'wide'))
   // macOS makes no such name, so the listing is changed.
   const { readdirSync } = fs
   for (const name of ['odd-dir', 'fine']) fs.mkdirSync(path.join(root, name))

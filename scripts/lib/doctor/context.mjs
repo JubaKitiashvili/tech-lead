@@ -11,6 +11,7 @@
 //   take from this call on, in real time.
 // For run.mjs: insideOf(ctx) -> the scan behind a ctx from openScan; its end() ends that ctx. contextFor(scan, {timeoutMs,
 //   needsNetwork}) -> {ctx, cutAt, end()}: the ctx of one check.
+// isVersion(bytes, oid) -> boolean: git keeps these bytes under this id
 //
 // ctx = {
 //   repo         from openRepo. git and gitIn wait until fewer than four git processes run, and
@@ -222,7 +223,7 @@ async function readIndex(repo) {
   }
 }
 
-const isVersion = (bytes, oid) => createHash(oid.length === 40 ? 'sha1' : 'sha256').update(`blob ${bytes.length}\0`).update(bytes).digest('hex') === oid
+export const isVersion = (bytes, oid) => createHash(oid.length === 40 ? 'sha1' : 'sha256').update(`blob ${bytes.length}\0`).update(bytes).digest('hex') === oid
 
 async function readTexts(repo, { staged }, file) {
   const here = readInside(repo.top, file, { max: MAX_TEXT })
