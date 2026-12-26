@@ -261,22 +261,27 @@ async function heldOutside(scan, { git }) {
   const offsite = scan.repo.remotes.filter(r => [r.url, ...r.pushUrls].some(isOffsite))
   const known = offsite.filter(r => r.refs).map(r => `--glob=${r.refs}*`)
   // A clone gets tags from its remote, and keeps no record of the ones that it pushed.
-  // --ignore-missing: before 2.45 a tip that is not there ends git, whatever --missing says.
-  const others = async () => objectsFrom(git, ['--ignore-missing', ...(offsite.length ? ['--tags'] : []), '--stdin', '--not', ...known], await tipsOfGone(git, offsite))
-  const [{ has: maybe }, ...remotes] = await Promise.all([others(), ...offsite.map(r => objectsAt(scan, git, r))])
+  const others = async () => {
+    const { tips, isWhole } = await tipsPushed(git, offsite), { has, isCut } = await objectsFrom(git, ['--stdin', '--not', ...known], tips)
+    return isWhole && !isCut ? has : () => true // what cannot be read may have held it
+  }
+  const [maybe, ...remotes] = await Promise.all([others(), ...offsite.map(r => objectsAt(scan, git, r))])
   return { remotes: remotes.flat(), maybe }
 }
 
-// The tips, now and earlier, of the local branches that follow a branch outside this Mac which has no
+// {tips, isWhole}: what was perhaps pushed, one id per line: the tags, when there is a remote that could have them, and the
+// tips, now and earlier, of the local branches that follow a branch outside this Mac which has no
 // tracking ref: a pull request that was merged and deleted (the reflog went with the ref), one that was
-// checked out by its number, or a branch at an address without a name. One id per line.
-async function tipsOfGone(git, remotes) {
+// checked out by its number, or a branch at an address without a name. isWhole: git can read all of these refs and tips.
+async function tipsPushed(git, remotes) {
   // Bytes as latin1: a name that is not valid text has to reach git as it is.
-  const read = async args => (await git(args, { buffer: true, timeoutMs: Infinity })).toString('latin1')
-  const names = new Set(remotes.map(r => Buffer.from(r.name).toString('latin1'))), follows = new Map()
+  const read = async (args, opts) => (await git(args, { ...opts, buffer: true, timeoutMs: Infinity })).toString('latin1')
+  const names = new Set(remotes.map(r => Buffer.from(r.name).toString('latin1'))), follows = new Map(), broken = []
+  // git leaves out a ref that it cannot read, and says so.
+  const onWarnings = text => { for (const [, ref] of text.matchAll(/^warning: ignoring broken ref (.+)$/gm)) broken.push(Buffer.from(ref).toString('latin1')) }
   // Not %(upstream:track), which counts commits for each branch; and %(upstream) is empty for the last two.
   const [refs, settings] = await Promise.all([
-    read(['for-each-ref', '--format=%(refname)%00%(objectname)%00%(upstream)', 'refs/heads', 'refs/remotes']),
+    read(['for-each-ref', '--format=%(refname)%00%(objectname)%00%(upstream)', 'refs/heads', 'refs/remotes', ...(remotes.length ? ['refs/tags'] : [])], { onWarnings }),
     read(['config', '-z', '--get-regexp', '^branch[.].*[.](remote|merge)$']).catch(e => { if (e.code === 1) return ''; throw e }), // 1: none
   ])
   for (const entry of settings.split('\0')) {
@@ -284,14 +289,16 @@ async function tipsOfGone(git, remotes) {
     if (key) follows.set(`refs/heads/${name}`, { ...follows.get(`refs/heads/${name}`), [key]: value })
   }
   const list = refs.split('\n').filter(Boolean).map(line => line.split('\0')), there = new Set(list.map(([ref]) => ref))
-  const gone = list.filter(([ref, , upstream]) => {
-    const { remote, merge } = follows.get(ref) ?? {}
-    return remote && merge && (names.has(remote) || isOffsite(remote)) && !there.has(upstream)
-  })
-  if (!gone.length) return ''
-  const lines = column => Buffer.from(`${gone.map(ref => ref[column]).join('\n')}\n`, 'latin1')
-  // The tips by themselves too: a branch can be without a reflog. A tip that is not there would end git.
-  return Buffer.concat([lines(1), await git(['rev-list', '--walk-reflogs', '--ignore-missing', '--stdin'], { input: lines(0), buffer: true, timeoutMs: Infinity })])
+  const followsOutside = ref => { const { remote, merge } = follows.get(ref) ?? {}; return Boolean(remote && merge && (names.has(remote) || isOffsite(remote))) }
+  const isOwn = ref => ref.startsWith('refs/heads/') && !followsOutside(ref)
+  const wanted = list.filter(([ref, , upstream]) => ref.startsWith('refs/tags/') || (followsOutside(ref) && !there.has(upstream)))
+  // One that cannot be read would end git, or be left out with its whole reflog. ^{} is what a tag leads to.
+  const types = wanted.length ? (await read(['cat-file', '--batch-check=%(objecttype)'], { input: wanted.map(([, oid]) => `${oid}^{}\n`).join('') })).split('\n') : []
+  const tips = wanted.filter((_, i) => /^[a-z]+$/.test(types[i])), gone = tips.filter(([ref]) => ref.startsWith('refs/heads/'))
+  const lines = (rows, column) => Buffer.from(rows.map(row => `${row[column]}\n`).join(''), 'latin1')
+  // The tips by themselves too: a branch can be without a reflog.
+  const earlier = gone.length ? await git(['rev-list', '--walk-reflogs', '--ignore-missing', '--stdin'], { input: lines(gone, 0), buffer: true, timeoutMs: Infinity }) : Buffer.alloc(0)
+  return { tips: Buffer.concat([lines(tips, 1), earlier]), isWhole: tips.length === wanted.length && broken.every(isOwn) }
 }
 
 // [{name, has(oid), isWhole}], one for each address outside this Mac. isWhole: what is not in it is not there, as far as

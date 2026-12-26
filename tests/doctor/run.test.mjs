@@ -312,6 +312,31 @@ test('onRemotes: a gone branch whose tip is damaged does not stop the answer for
   assert.deepEqual(await Promise.all([key, merged].map(ctx.onRemotes)), [{ on: [], unsure: true }, { on: ['me/app'], unsure: false }])
 })
 
+test('onRemotes: a key that only a gone branch or a tag held whose tip cannot be read may have been pushed', async t => {
+  const LOST = {
+    'the tip of the branch is missing': file => fs.rmSync(file), 'it is empty': file => { fs.chmodSync(file, 0o644); fs.writeFileSync(file, '') },
+    'the branch itself is empty': (file, r) => fs.writeFileSync(path.join(r.dir, '.git/refs/heads/feature'), ''),
+    'a tag': (file, r, tip) => { r.git('tag', 'v1', tip); r.git('branch', '-q', '-D', 'feature'); fs.rmSync(file) },
+    'an annotated tag': (file, r, tip) => { r.git('tag', '-a', '-m', 'one', 'v1', tip); r.git('branch', '-q', '-D', 'feature'); fs.rmSync(file) },
+    'a commit below the tip': (file, r) => { r.git('checkout', '-q', 'feature'); r.write('a.txt', 'later\n'); r.commit('later'); r.git('checkout', '-q', 'main'); fs.rmSync(file) },
+  }
+  for (const [what, lose] of Object.entries(LOST)) {
+    const { env } = fakeHome(t), r = makeRepo(t, { files: { 'a.txt': 'a\n' } }), key = deletedBranch(r, 'https://github.com/me/app'), tip = r.git('rev-parse', 'feature')
+    lose(path.join(r.dir, '.git/objects', tip.slice(0, 2), tip.slice(2)), r, tip)
+    const { ctx } = await scanIn(r.dir, env)
+    assert.deepEqual(await Promise.all([key, commitObject(r, 'feature.txt')].map(ctx.onRemotes)), [{ on: [], unsure: true }, { on: ['me/app'], unsure: false }], what)
+  }
+})
+
+test('onRemotes: a damaged branch that follows nothing outside this Mac makes nobody unsure', async t => {
+  const { env } = fakeHome(t), r = makeRepo(t, { files: { 'a.txt': 'a\n' } })
+  pushed(r, 'https://github.com/me/app')
+  r.git('checkout', '-q', '-b', 'own'); r.write('a.txt', 'lost\n'); const tip = r.commit('lost')
+  r.git('checkout', '-q', 'main'); r.write('a.txt', 'local\n'); r.commit('local')
+  fs.rmSync(path.join(r.dir, '.git/objects', tip.slice(0, 2), tip.slice(2)))
+  assert.deepEqual(await (await scanIn(r.dir, env)).ctx.onRemotes(commitObject(r, 'a.txt')), { on: [], unsure: false })
+})
+
 test('onRemotes asks git as often for forty deleted branches as for one, whatever their names are', async t => {
   const r = makeRepo(t), log = path.join(tempDir(t), 'log'), env = gitInFront(t, `echo x >> '${log}'`)
   pushed(r, 'https://github.com/me/app')
