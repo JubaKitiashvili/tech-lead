@@ -8,7 +8,7 @@ import { finding } from '../finding.mjs'
 import { hereTarget, jsonStrings, parsed, pause, SECURITY, shownName } from './config-common.mjs'
 import { addTo, downloadsAndRuns, fetches, isSpent, newBudget } from './repo-download.mjs'
 import { eachText, gapsTold, hereHash, proof, someOf, trackedFiles } from './repo-common.mjs'
-import { plainOf, readYaml } from './repo-yaml.mjs'
+import { ODD_LINE_END, plainOf, readYaml } from './repo-yaml.mjs'
 import { count, fileNamed } from './work-common.mjs'
 
 const SETTINGS = /(?:^|\/)\.claude\/settings(?:\.local)?\.json$/i
@@ -137,10 +137,15 @@ function thingsIn(file, text, budget) {
 
 function inFrontMatter(text, budget) {
   const [, own] = text.match(/^\ufeff?---[ \t]*\r?\n([^]*?)\r?\n---[ \t]*(?:\r?\n|$)/) ?? []
+  // With lone carriage returns it can begin and end elsewhere.
+  const [, other] = text.match(/^\ufeff?---[ \t]*(?:\r\n?|\n)([^]*?)(?:\r\n?|\n)---[ \t]*(?:\r\n?|\n|$)/) ?? []
+  if (other !== own && [own, other].some(front => front !== undefined && NAMES_THEM.test(front))) return { things: [], why: UNKNOWN_FORM }
   // Begun and never closed: nobody can tell what is taken from it.
   if (own === undefined && /^\ufeff?---[ \t]*\r?\n(?!---)/.test(text) && NAMES_THEM.test(text)) return { things: [], why: UNKNOWN_FORM }
   if (!own || !/hooks|mcpServers|\\[xuU]/.test(own)) return { things: [] }
   const { root, gaps } = readYaml(own), strings = []
+  // For a reader to whom such a sign ends a line, a description can hold a key.
+  if (gaps.some(gap => gap.what === ODD_LINE_END) && NAMES_THEM.test(own.replace(/[\x85\u2028\u2029]/g, '\n'))) return { things: [], why: UNKNOWN_FORM }
   // Most of a front matter is a description, with signs that the reader need not know.
   const isAbout = root ? root.type === 'map' && root.entries.some(({ key }) => key === 'hooks' || key === 'mcpServers') : NAMES_THEM.test(own)
   if (!isAbout) {

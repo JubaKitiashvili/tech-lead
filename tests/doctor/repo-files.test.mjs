@@ -221,6 +221,15 @@ test('hooks in a front matter that the reader does not understand are needs-you,
   ]) await none(t, makeRepo(t, { files: { '.claude/skills/a/SKILL.md': text } }), ID)
 })
 
+test('a front matter with other line endings: hooks behind a lone carriage return or a sign like it are found or needs-you', async t => {
+  const lines = ['---', 'name: a', 'hooks:', '  Stop:', '    - hooks:', '        - command: x', '---', '', '# A', ''], shown = async text => { const { findings, notChecked } = await look(t, makeRepo(t, { files: { '.claude/skills/a/SKILL.md': text } })); return [findings.length, notChecked.map(n => n.kind)] }
+  assert.deepEqual(await shown(lines.join('\n').replace('name: a\n', 'name: a # b\r')), [1, []])
+  // Where it begins and ends depends on who reads it.
+  for (const text of [lines.join('\r'), ['---', '# a\r---', ...lines.slice(1)].join('\n').replace('hooks:\n', 'hooks:\r\n'), `---\r${lines.slice(1).join('\n')}`]) assert.ok((await shown(text)).flat(2).some(x => x === 1 || x === 'needs-you'), JSON.stringify(text))
+  assert.deepEqual(await shown(['---', 'description: a\u2028hooks: { Stop: [] }', '---', ''].join('\n')), [0, ['needs-you']])
+  for (const text of [['---', 'description: about hooks\u2028and more', '---', ''].join('\n'), ['---', 'description: hooks', '---', 'a\rb', ''].join('\n'), '---\rname: a\r---\rabout hooks\r']) assert.deepEqual(await shown(text), [0, []], JSON.stringify(text))
+})
+
 test('links that git tracks: one inside the repository is followed, one that leads out is needs-you', async t => {
   const r = makeRepo(t, { files: { 'agents/skills/a/SKILL.md': document('hooks:', '  Stop:', '    - hooks:', '        - command: x'), 'shared/settings.json': json(hook('y')) } })
   const link = (to, name) => { fs.mkdirSync(path.dirname(path.join(r.dir, name)), { recursive: true }); fs.symlinkSync(to, path.join(r.dir, name)) }

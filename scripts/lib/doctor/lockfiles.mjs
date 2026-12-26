@@ -39,8 +39,9 @@ const MAX_STEPS = 5e8
 const PER_LOOK = 1000 // steps between two looks at the time
 const VERSIONS = {
   npm: { isRead: v => v === '2' || v === '3' },
-  pnpm: { form: /^lockfileVersion:[ \t]*['"]?([\d.]+)/gm, isRead: v => v.startsWith('9.') },
-  uv: { form: /^version[ \t]*=[ \t]*(\d+)/gm, isRead: v => v === '1' },
+  // ^ would find a line behind U+2028 too, which ends none here, so a comment could name another version.
+  pnpm: { form: /(?<![^\r\n])lockfileVersion:[ \t]*['"]?([\d.]+)/g, isRead: v => v.startsWith('9.') },
+  uv: { form: /(?<![^\n])version[ \t]*=[ \t]*(\d+)/g, isRead: v => v === '1' },
 }
 
 export function lockVersion(kind, text) {

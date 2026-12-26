@@ -84,6 +84,59 @@ test('pnpm: what a formatter makes of it: a value on the line below its key', ()
   assert.equal(read('pnpm', { lock: LOCK.pnpm.replace('      }\n    engines', '    engines') }).reason, 'lines')
 })
 
+// The lockfile of the report: pnpm installs evil, which stands behind a comment that ends at a lone carriage return.
+const hidden = end => `lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      top:
+        specifier: 1.0.0
+        version: 1.0.0
+packages:
+  top@1.0.0:
+    resolution: {integrity: sha512-xxx}
+  # next${end}  evil@1.0.0:${end}    resolution: {integrity: sha512-xxx}
+snapshots:
+  top@1.0.0:
+    # next${end}    dependencies:${end}      evil: 1.0.0
+  # next${end}  evil@1.0.0: {}
+`
+const ofTop = { 'package.json': projectOf({ top: '1.0.0' }) }
+
+test('pnpm: a lone carriage return ends a line, and a comment with it', () => {
+  for (const end of ['\n', '\r', '\r\n']) {
+    const lock = read('pnpm', { lock: hidden(end), manifests: ofTop })
+    clean(lock)
+    assert.deepEqual([namesIn(lock), leads(lock, 'evil')], [['evil 1.0.0', 'top 1.0.0'], ['. top']], JSON.stringify(end))
+  }
+  // All of it, as an old Mac wrote it.
+  clean(read('pnpm', { lock: LOCK.pnpm.replaceAll('\n', '\r') }))
+  assert.equal(settings({ 'pnpm-workspace.yaml': '# mine\rregistries:\r  default: https://npm.example.com/\n' }).isOther, true)
+})
+
+test('pnpm: U+0085, U+2028 and U+2029 end no line; outside a comment or quotes such a file is not understood', () => {
+  for (const odd of ['\x85', '\u2028', '\u2029']) {
+    const plain = hidden('\n'), says = lock => { const { ok, reason } = read('pnpm', { lock, manifests: ofTop }); return [ok, reason] }, name = `U+${odd.charCodeAt(0).toString(16)}`
+    for (const text of [plain.replace('# next', `# next${odd}more`), plain.replace('sha512-xxx}', `"sha512${odd}xxx"}`), plain.replace('specifier: 1.0.0', `specifier: 1.0.0 # a${odd}b`)]) assert.deepEqual(says(text), [true, undefined], `${name}: ${text}`)
+    for (const [from, to] of [
+      ['  top@1.0.0:\n    res', `  top@1.0.0:\n    deprecated: old${odd}  evil@2.0.0:\n    res`], ['  top@1.0.0:\n    res', `  top@1.0.0:\n    deprecated: ${odd}old\n    res`], ['  top@1.0.0:\n    res', `  top@1.0.0:\n    deprecated: old\n      and${odd}older\n    res`],
+      ['  top@1.0.0:\n    res', `  top@1.0.0:\n    deprecated: |\n      old\n      # and${odd}older\n    res`], ['integrity: sha512-xxx', `integrity: sha512${odd}xxx`], ['{integrity: sha512-xxx', `{integrity${odd}: sha512-xxx`], ['  evil@1.0.0: {}', `  evil@1.0.0${odd}: {}`], ['  evil@1.0.0: {}', `  evil@1.0.0: {}${odd}`],
+      ['importers:', `${odd}importers:`], ['snapshots:', `${odd}\nsnapshots:`],
+    ]) {
+      assert.ok(plain.includes(from))
+      assert.deepEqual(says(plain.replace(from, () => to)), [false, 'lines'], `${name}: ${JSON.stringify(to)}`)
+    }
+  }
+})
+
+test('the version of a lockfile is not taken from a comment', () => {
+  for (const odd of ['\u2028', '\u2029']) {
+    assert.deepEqual(lockVersion('pnpm', `${LOCK.pnpm}# x${odd}lockfileVersion: '6.0'\n`), { version: '9.0', isRead: true })
+    assert.deepEqual(lockVersion('uv', `# x${odd}version = 2\n${LOCK.uv}`), { version: '1', isRead: true })
+  }
+  assert.deepEqual(lockVersion('uv', `# x\rversion = 2\n${LOCK.uv}`), { version: '1', isRead: true })
+})
+
 test('uv: extras, dependency groups as dev, a git source, a workspace member', () => {
   const lock = read('uv')
   clean(lock)
