@@ -23,12 +23,27 @@ secret there is one more copy.
 
 ## Prerequisites
 
-- `git` 2.40 or later and Node.js 22 or later.
+- `git` 2.40 or later (2.45 for a partial clone) and Node.js 22 or later.
 - Optional: `gh`, logged in, for what GitHub knows; `gitleaks` 8.30.1 or later
   for secrets in files and old versions. Without them the report says what was
   not checked. Install neither yourself.
 
 ## Instructions
+
+**Names in a command.** The names in the answer come from the project, and a
+crafted one can run a command of its own. The commands below have every name in
+single quotes. Fill in a path, folder, branch, remote, package or address only
+when it
+
+- holds no single quote, no line break and no other control character,
+- does not begin with `-` or `+`, and
+- is whole: not masked (`<secret …>`) and not cut (`…`).
+
+Do not escape a name or change the quotes to make it fit. When it does not fit,
+neither run nor print a command with it: say in words what has to be done and
+leave it to the user. This holds for every command, also for one that is not
+written here, such as `cd`. `next.command` already follows it. Tell it to a
+skill that you hand an item to.
 
 ### 1 · Scan
 
@@ -61,6 +76,18 @@ Decide from its `text`, `seen`, `path` and `rule` alone. Until the user picks an
 item, open no file of the project and run no other command on it: a line with a
 key, a workflow or a lockfile can hold a second secret. Never print, test or use
 a value.
+
+One key is one item, wherever it stands: `path` is one place, `seen.places` has
+the others, and a verdict counts for all of them. Look at every place before you
+dismiss a key as `test-data` or `placeholder`. One place outside the tests, in
+an old version too, is enough to keep the item. Do not dismiss a key for where
+it stands when you do not know every place:
+
+- `seen.morePlaces`: the list is not complete. Print the item with "not
+  verified: it is in more places than the scan names".
+- The sentence says that old versions hold it too: `seen.places` need not name
+  them. Print the item with "not verified: old versions hold it, the place is
+  not known".
 
 | The facts say | `as` | `reason` |
 |---|---|---|
@@ -157,6 +184,12 @@ may be shown, by a delegate either.
   yes to this scan by name. It runs many agents and takes a while.
 - **A review of a finished diff** goes as `../../references/codex-review.md`
   says.
+- **Packages that others bring in** are one item, and its sentence names the
+  worst three at most. When the user picks it or asks, show the list in
+  `seen.packages`: `package`, `version`, and the dependency it comes through
+  (`through`). `seen.others` are more of them, without a name. Hand the list
+  over with the item. Before anyone runs `uv sync`, say that it can also remove
+  extras and groups that were installed by hand.
 - **Package names:** a `needs_you` entry with the reason `npm-names` asks
   whether npm may be told names that may be private. After a yes, scan with
   `--allow-npm-names`. The yes is kept for this repository.
@@ -173,6 +206,10 @@ get-url`, `git config --list` or a look into `.git/config` when an address holds
 one: each prints it. Scan again first, because rule and line numbers move, and
 then make the change with a command that prints no part of the secret.
 
+Go through `path` and every entry of `seen.places` without `old`: the key is out
+of the files only when it is out of all of them. With `seen.morePlaces`, scan
+again after the first round for the rest.
+
 Permission rules go by the numbers of the item, one call for each list:
 
 ```sh
@@ -181,8 +218,9 @@ node "${CLAUDE_PLUGIN_ROOT}/skills/doctor/scripts/delete-rules.mjs" '<path>' all
 
 It answers with numbers only.
 
-- When it says that git tracks the file, run `git add -- '<path>'` before the
-  next call. The scan reads the staged copy too. Leave the commit to the user.
+- When it says that git tracks the file, run
+  `git --literal-pathspecs add -- '<path>'` before the next call. The scan reads
+  the staged copy too. Leave the commit to the user.
 - When it says that the file and its staged copy differ, nothing was changed.
   Tell the user, who stages the file or settles the difference first. Then scan
   again for new numbers.
@@ -191,11 +229,13 @@ It answers with numbers only.
 The address of a remote that holds a key is set anew with `next.command`. When
 the item has none and says to set the address, ask the user for the address
 without a key, never for the old one. The command is then
-`git remote set-url '<name>' '<address without a key>'`, with `--push` after
+`git remote set-url -- '<name>' '<address without a key>'`, with `--push` after
 `set-url` when only the push address holds the key.
 
-A tracked env file leaves git with `git rm --cached -- '<path>'` and a line in
-`.gitignore`; the file itself stays. Then say which key to revoke, by its kind,
+A tracked env file leaves git with
+`git --literal-pathspecs rm --cached -- '<path>'` and a line in `.gitignore`; the
+file itself stays. Without `--literal-pathspecs`, a folder called `*` would take
+every such file out of git. Then say which key to revoke, by its kind,
 name and place. Taking a key out of a file does not make it safe again if it was
 ever pushed. Never rewrite git history for it.
 
@@ -204,6 +244,12 @@ also be missing from the first ten. It is done when its id is gone and its
 `check` is not in `needs_you`, not when the edit is made. When the check is in
 `needs_you`, or the item has `lastSeen`, say "not re-checked". Say which ones
 are still open.
+
+**For a secret, a gone id is not enough.** The item gets another id when its
+first place is fixed and others are left. The key is out of the files when no
+item for this kind of key has one of its places in `path` or `seen.places`,
+except as an old version. An old version stays, and closes as said above when
+the user has revoked the key.
 
 ## Examples
 
@@ -239,7 +285,7 @@ Which of these should I do?
 ```
 
 Then "do 1": scan again, take the file out of git, name the key to revoke, scan
-again with `--all`, and report whether `sec-3f2a9c01` is gone.
+again with `--all`, and report whether any item still names the key or its file.
 
 ## Limitations
 
@@ -269,7 +315,8 @@ says to run it again. Do not look through the project by hand instead.
 | `changed` | Only from `judge`: see step 2 |
 | `usage`, `bad-judgement`, `bad-reason`, `unknown-id` | The call was wrong. Correct it and run it once more |
 | `timeout` | Try once more, then with one group |
-| `bad-now`, `io`, `internal` | A fault on this machine or in the program. Give the `detail` |
+| `bad-now`, `io`, `internal` | A fault on this computer or in the program. Give the `detail` |
 
-A path or name that shows `<secret …>` was masked because it looks like one.
-Name the file as the item's `text` does.
+`<secret …>` stands for something that looks like a secret. In a path that is
+only a token, an address with a password, or a `NAME=value`; other paths are
+shown as they are. Name the file as the item's `text` does.

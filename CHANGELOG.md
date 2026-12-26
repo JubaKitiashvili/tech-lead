@@ -26,19 +26,23 @@ that breaks one of these raises the major version:
 Not part of that promise: the wording of the skill files, the other helper
 scripts and their output (`doctor.mjs` included), the loop's work area under
 `~/.cache/tech-lead/`, the files of the doctor under
-`~/.local/state/tech-lead/doctor/`, the checks, the tests and the evals. A higher minimum Claude Code version is
-a minor release, named in its entry.
+`~/.local/state/tech-lead/doctor/`, the checks, the tests and the evals. A
+higher minimum Claude Code version is a minor release, named in its entry.
 
 ## 1.2.0 — 2026-12-26
 
 - **New: `/tech-lead:doctor`, a health check of the project you are in.** It
   reads the project without changing it and prints one short list, worst first,
-  with the next step for each item: secrets saved in Claude settings, env files,
-  code and old versions; files the repository can start by itself; risky GitHub
-  Actions workflows; Supabase tables without row-level security; vulnerable
-  packages; open GitHub alerts; and work that exists only on this machine. Then
-  it stops, and the item you pick goes to the skill that fits. It starts no agent
-  by itself, never prints a secret, and says what it could not check.
+  with the next step for each item: secrets saved in Claude settings, env
+  files, code and old versions; files the repository can start by itself; risky
+  GitHub Actions workflows; Supabase tables without row-level security;
+  vulnerable packages; open GitHub alerts; and work that exists only on this
+  computer. A key is one item wherever it stands, and so are all vulnerable
+  packages that others bring into one lockfile. Then it stops, and the item you
+  pick goes to the skill that fits. It starts no agent by itself, never prints
+  a secret, and says what it could not check.
+- The doctor needs git 2.40 or later, 2.45 for a partial clone. It is tested on
+  macOS and Ubuntu.
 - `gitleaks` 8.30.1 or later is a new optional tool, and `gh` is used where it is
   logged in. Names and versions of packages are sent to npm and OSV; names whose
   origin the lockfile does not state only after your yes.
