@@ -418,8 +418,8 @@ function isPattern(user, value, options) {
 const URL_LOGIN = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}:\/\/([^\s:/@"'`<>]{0,128}):(?=((?:(?!:\/\/)(?:[^\s"'`]|["'`](?=[\w%])))+))/gi
 const PATH_LOGIN = /:\/{1,2}([^\s:/"'`<>]*)(?=:((?:[^\s"'`]|["'`](?=[\w%])){1,500}))/g
 // `localhost/db?host=/cloudsql/...`: the host in the options counts for the database, and the one in front is a filler. Another
-// folder is a socket of this machine, and a variable names nothing.
-const HERE_OR_UNKNOWN = /^(?:::1|\$(?:\w+|\{[^{}]*\}))$/, HOST_OPTION = /[?&](?:host|hostaddr|socket|unix_socket)=([^&#]+)/gi
+// folder is a socket of this machine, and a variable names nothing, unless it has a default.
+const HERE_OR_UNKNOWN = /^(?:::1|\$(?:\w+|\{\w+\}))$/, HOST_OPTION = /[?&](?:host|hostaddr|socket|unix_socket)=([^&#]+)/gi
 const leadsAway = address => [...address.matchAll(HOST_OPTION)].some(([, value]) => {
   const host = value.replace(/%2f/gi, '/').replace(/%3a/gi, ':')
   return host.startsWith('/') ? /cloudsql/i.test(host) : !host.split(',').every(one => HERE_OR_UNKNOWN.test(one) || isLocalHost(one))

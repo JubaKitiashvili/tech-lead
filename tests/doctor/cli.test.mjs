@@ -205,7 +205,7 @@ test('a folder called ~ in the project is not the home folder of the owner', asy
   r.write('~/.claude/settings.json', rules('a')); r.commit('x')
   fs.mkdirSync(path.join(home, '.claude'), { recursive: true }); fs.writeFileSync(path.join(home, '.claude/settings.json'), rules('b'))
   const { json: { items } } = doctor(env, ['scan', 'security', '--quick', '--all', '--dir', r.dir])
-  assert.deepEqual(items.filter(item => item.check === 'permission-rules').map(item => [item.path, item.inexact]).sort((a, b) => String(a[1]).localeCompare(String(b[1]))), [['~/.claude/settings.json', true], ['~/.claude/settings.json', undefined]])
+  assert.deepEqual(items.filter(item => item.check === 'permission-rules').map(item => [item.path, item.inexact]).sort(), [['./~/.claude/settings.json', undefined], ['~/.claude/settings.json', undefined]])
 })
 
 // ---------------------------------------------------------------- which checks, and when they end
