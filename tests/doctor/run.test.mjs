@@ -7,7 +7,7 @@ import http from 'node:http'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { spawnSync } from 'node:child_process'
-import { beside, commitObject, deletedBranch, fakeHome, gitInFront, gone, makeRepo, pidsIn, pushed, script, tempDir } from './fixture.mjs'
+import { beside, commitObject, deletedBranch, fakeHome, gitHas, gitInFront, gone, makeRepo, pidsIn, pushed, script, tempDir } from './fixture.mjs'
 import { fakeCheck, NOTHING, scanIn } from './scan-fixture.mjs'
 import { finding } from '../../scripts/lib/doctor/finding.mjs'
 import { parseRemote } from '../../scripts/lib/doctor/remote.mjs'
@@ -306,6 +306,7 @@ test('onRemotes: a gone branch whose tip is damaged does not stop the answer for
   const tip = r.commit('lost'), merged = commitObject(r, 'feature.txt')
   r.git('config', 'branch.broken.remote', 'origin'); r.git('config', 'branch.broken.merge', 'refs/heads/broken')
   r.git('checkout', '-q', 'main')
+  r.git('tag', 'broken-too', tip)
   fs.rmSync(path.join(r.dir, '.git/objects', tip.slice(0, 2), tip.slice(2)))
   const { ctx } = await scanIn(r.dir, env)
   assert.deepEqual(await Promise.all([key, merged].map(ctx.onRemotes)), [{ on: [], unsure: true }, { on: ['me/app'], unsure: false }])
@@ -351,6 +352,8 @@ test('onRemotes in a partial clone: what it knows of is there, of the rest it is
   up.git('config', 'uploadpack.allowFilter', 'true')
   up.git('clone', '-q', '--filter=blob:none', `file://${up.dir}`, dir)
   up.git('-C', dir, 'remote', 'set-url', 'origin', 'https://github.com/me/app')
+  // Nothing is asked of a partial clone with an older git, which could fetch.
+  if (!gitHas(2, 45)) return assert.rejects(scanIn(dir, env), { code: 'OLD_GIT' })
   const { ctx, repo } = await scanIn(dir, env)
   assert.equal(repo.partial, true)
   assert.deepEqual(await Promise.all([missing, commitObject(up, 'a.txt'), 'a'.repeat(40)].map(ctx.onRemotes)), [{ on: ['me/app'], unsure: false }, { on: ['me/app'], unsure: false }, { on: [], unsure: true }])

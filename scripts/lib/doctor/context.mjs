@@ -261,7 +261,8 @@ async function heldOutside(scan, { git }) {
   const offsite = scan.repo.remotes.filter(r => [r.url, ...r.pushUrls].some(isOffsite))
   const known = offsite.filter(r => r.refs).map(r => `--glob=${r.refs}*`)
   // A clone gets tags from its remote, and keeps no record of the ones that it pushed.
-  const others = async () => objectsFrom(git, [...(offsite.length ? ['--tags'] : []), '--stdin', '--not', ...known], await tipsOfGone(git, offsite))
+  // --ignore-missing: before 2.45 a tip that is not there ends git, whatever --missing says.
+  const others = async () => objectsFrom(git, ['--ignore-missing', ...(offsite.length ? ['--tags'] : []), '--stdin', '--not', ...known], await tipsOfGone(git, offsite))
   const [{ has: maybe }, ...remotes] = await Promise.all([others(), ...offsite.map(r => objectsAt(scan, git, r))])
   return { remotes: remotes.flat(), maybe }
 }

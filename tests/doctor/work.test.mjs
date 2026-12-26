@@ -40,6 +40,13 @@ test('stashes: 7 days or older, with something that is nowhere else', async t =>
   await none(t, r, 'stashes')
 })
 
+test('stashes: a branch whose tip is damaged hides no entry', async t => {
+  const r = branch(cloned(t), 'broken', [[30, { 'x.txt': 'x\n' }]]), tip = r.git('rev-parse', 'broken')
+  r.write('base.txt', 'mine\n'); gitAt(r, 30, 'stash', 'push', '-q'); r.away()
+  fs.rmSync(path.join(r.dir, '.git/objects', tip.slice(0, 2), tip.slice(2)))
+  await one(t, r, 'stashes')
+})
+
 test('stashes: only the staged version is unique, only an untracked file, only the older of two entries', async t => {
   await t.test('staged', async t => {
     const r = cloned(t)
