@@ -13,7 +13,7 @@ const namesIn = lock => lock.packages.map(p => `${p.name} ${p.version}`).sort()
 const settings = (files = {}, env = {}) => {
   const list = isOwners => Object.keys(files).filter(file => file.startsWith('/home/') === isOwners && !file.includes('/more/')).map(file => [file.endsWith('.yaml') ? 'yaml' : 'rc', file]), asked = []
   const read = file => { asked.push(file); const text = files[file]; return typeof text === 'string' ? { ok: true, text } : { ok: false, why: text?.why ?? 'missing' } }
-  return { ...registriesOf({ project: list(false), owner: list(true), env, home: '/home', read }), asked }
+  return { ...registriesOf({ project: list(false), beside: '.npmrc', owner: list(true), env, home: '/home', read }), asked }
 }
 
 test('npm: nested versions, a workspace, a link, an alias (npm:other@1), the dev flag', () => {
@@ -233,7 +233,8 @@ test('npm: a bundled package without an address is sent only when every package 
 test('what a registry leaves out is told by name, git and file dependencies are not', () => {
   const packages = { a: '1.0.0', '@demo/b': '1.0.0', mirror: { version: '1.0.0', resolved: 'https://npm.example.com/mirror/-/mirror-1.0.0.tgz' }, git: { version: '1.0.0', resolved: 'git+ssh://git@github.com/example-org/git.git#abc' }, file: { version: '1.0.0', resolved: 'file:file.tgz' }, unsaid: { version: '1.0.0' } }
   const names = files => read('npm', { lock: npmLock(packages), manifests: {}, registries: settings(files) }).byRegistry.map(p => `${p.name} ${p.version}`).sort()
-  assert.deepEqual([names({}), names({ '.npmrc': '@demo:registry=https://npm.example.com/' }), names({ '.npmrc': 'registry=https://npm.example.com/' })], [['mirror 1.0.0'], ['@demo/b 1.0.0', 'mirror 1.0.0'], ['mirror 1.0.0', 'unsaid 1.0.0']])
+  assert.deepEqual([names({}), names({ '.npmrc': '@demo:registry=https://npm.example.com/' }), names({ '.npmrc': 'registry=https://npm.example.com/' }), names({ '.npmrc': 'registry=https://npm.example.com/\nreplace-registry-host=never' })],
+    [['mirror 1.0.0'], ['@demo/b 1.0.0', 'mirror 1.0.0'], ['@demo/b 1.0.0', 'a 1.0.0', 'mirror 1.0.0', 'unsaid 1.0.0'], ['mirror 1.0.0', 'unsaid 1.0.0']])
   assert.deepEqual(read('uv', { lock: LOCK.uv.replace(/(name = "click"\nversion = "8\.5\.1"\nsource = )\{.*\}/, '$1{ registry = "https://pypi.example.com/simple" }') }).byRegistry, [{ name: 'click', version: '8.5.1' }])
 })
 
@@ -380,6 +381,25 @@ test('registries: another one in any file or variable counts, and none lifts it;
   }
 })
 
+test('registries: npm replaces the host of npmjs by another general registry of its own settings, unless every one says never', () => {
+  const other = 'registry=https://npm.example.com/', never = 'replace-registry-host=never', mine = '/home/.npmrc'
+  for (const [files, isReplaced, env] of [
+    [{}, false], [{ '.npmrc': 'registry=https://registry.npmjs.org/' }, false], [{ '.npmrc': '@demo:registry=https://npm.example.com/' }, false], [{ '.npmrc': other }, true], [{ 'libs/.npmrc': other }, true], [{ [mine]: other }, true], [{}, true, { NPM_CONFIG_REGISTRY: 'https://npm.example.com/' }],
+    // What only pnpm reads does not steer npm.
+    [{ 'pnpm-workspace.yaml': 'registry: https://npm.example.com/\n' }, false], [{ '/home/.config/pnpm/rc': other }, false], [{}, false, { pnpm_config_registry: 'https://npm.example.com/' }],
+    [{ '.npmrc': `${other}\n${never}` }, false], [{ '.npmrc': `${never}\n${other}` }, false], [{ '.npmrc': `${other}\n replace-registry-host = "never" ` }, false], [{ [mine]: `${other}\n${never}` }, false], [{ [mine]: other, '.npmrc': never }, false], [{ '.npmrc': other }, false, { npm_config_replace_registry_host: 'never' }], [{ '.npmrc': other }, false, { 'NPM_CONFIG_REPLACE-REGISTRY-HOST': 'never' }],
+    // Another word, or a place or a form that npm does not take it from.
+    ...['npmjs', 'always', 'registry.npmjs.org', '', 'Never', 'never ; mine', '${HOW}'].map(value => [{ '.npmrc': `${other}\nreplace-registry-host=${value}` }, true]),
+    [{ '.npmrc': `${other}\nreplace_registry_host=never` }, true], [{ '.npmrc': `${other}\nreplaceRegistryHost=never` }, true], [{ '.npmrc': `${other}\n[more]\n${never}` }, true], [{ '.npmrc': `${other}\n#${never}` }, true], [{ '.npmrc': other, 'libs/.npmrc': never }, true], [{ '.npmrc': other, '/home/.config/pnpm/rc': never }, true],
+    [{ '.npmrc': other, 'pnpm-workspace.yaml': 'replace-registry-host: never\n' }, true], [{ '.npmrc': other }, true, { pnpm_config_replace_registry_host: 'never' }],
+    // Two places that do not agree.
+    [{ '.npmrc': `${other}\n${never}`, [mine]: 'replace-registry-host=npmjs' }, true], [{ '.npmrc': `${other}\n${never}\nreplace-registry-host=always` }, true], [{ '.npmrc': `${other}\n${never}` }, true, { npm_config_replace_registry_host: 'npmjs' }],
+  ]) assert.equal(settings(files, env).isReplaced, isReplaced, JSON.stringify([files, env]))
+  // pnpm takes an address as it stands.
+  const told = 'told@1.0.0:\n    resolution: {integrity: sha512-xxx, tarball: https://registry.npmjs.org/told/-/told-1.0.0.tgz}\n\n'
+  assert.deepEqual(read('pnpm', { lock: LOCK.pnpm.replace('underscore@1.12.0:\n    res', () => `${told}  underscore@1.12.0:\n    res`), registries: settings({ '.npmrc': other }) }).packages.map(p => p.name), ['told'])
+})
+
 test('registries: every doubt says that not all settings are known', () => {
   const mine = '/home/.npmrc', config = '/home/.config/pnpm/config.yaml', yaml = 'pnpm-workspace.yaml', there = { '/home/more/npmrc': '', '/home/more/etc/npmrc': '' }
   for (const [files, env] of [
@@ -410,7 +430,9 @@ test('left out and counted: another registry, a scope with one, git, a file, and
   const names = registries => { const lock = read('npm', { lock: npmLock(packages), manifests: {}, registries }); return [lock.packages.map(p => `${p.name}${p.isUnsaid ? '?' : ''}`), lock.leftOut, lock.misplaced] }
   assert.deepEqual(names(), [['a', '@demo/b', 'unsaid?'], 4, 0])
   assert.deepEqual(names(settings({ '.npmrc': '@demo:registry=https://npm.example.com/' })), [['a', 'unsaid?'], 5, 0])
-  assert.deepEqual(names(settings({ '.npmrc': 'registry=https://npm.example.com/' })), [['a', '@demo/b'], 5, 0])
+  // npm takes what has an address at npmjs from the registry that is set, unless it is told not to.
+  assert.deepEqual(names(settings({ '.npmrc': 'registry=https://npm.example.com/' })), [[], 7, 0])
+  assert.deepEqual(names(settings({ '.npmrc': 'registry=https://npm.example.com/\nreplace-registry-host=never' })), [['a', '@demo/b'], 5, 0])
 })
 
 test('an address at npmjs counts only when it is that of this name and version; any other one there is counted by itself', () => {

@@ -81,7 +81,7 @@ function* withDependencies(ctx, files) {
 function registriesFor(ctx, folder, importers) {
   const { env, home } = ctx, config = [join(home, '.config'), join(home, 'Library/Preferences'), ...(env.XDG_CONFIG_HOME ? [path.resolve(home, env.XDG_CONFIG_HOME)] : [])]
   return registriesOf({
-    env, home,
+    env, home, beside: join(folder, '.npmrc'),
     project: [...upwards(folder).flatMap(at => [['rc', join(at, '.npmrc')], ['yaml', join(at, 'pnpm-workspace.yaml')]]), ...importers.map(at => ['rc', join(folder, at, '.npmrc')])],
     owner: [['rc', join(home, '.npmrc')], ...config.flatMap(at => [['rc', join(at, 'pnpm/rc')], ['yaml', join(at, 'pnpm/config.yaml')]])],
     // A link in the path of a folder of the owner is in order, one in the place of the file is not followed.

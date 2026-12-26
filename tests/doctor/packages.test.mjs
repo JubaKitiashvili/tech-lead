@@ -67,19 +67,23 @@ test('no name of unknown origin is sent before the yes, npm without resolved and
 })
 
 // The forms of these settings are in lockfiles.test.mjs; here is where the check looks for them.
-test('after the yes: another registry in any setting of the owner or the project still keeps names of unknown origin here', async t => {
+// `told` has an address at npmjs. npm replaces that host by the general registry that is set, so with another one in npm's own
+// settings the package comes from there and its name stays here too. What only pnpm reads does not steer npm, and neither does a
+// setting that could not be read: then the address counts as it stands.
+test('after the yes: another registry in any setting of the owner or the project still keeps names here: those of unknown origin, and with one of npm those at npmjs', async t => {
   const other = 'registry=https://npm.example.com/\n', packages = { untold: { version: '1.0.0' }, '@demo/untold': { version: '1.0.0' }, told: '1.0.0' }
-  const r = project(t, packages), both = ['@demo/untold', 'told', 'untold'], put = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text) }
+  const r = project(t, packages), both = ['@demo/untold', 'told', 'untold'], none = [], put = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text) }
   const cases = [
     ['nothing is set', () => {}, both],
     ['a scope', at => put(`${at.home}/.npmrc`, '@demo:registry=https://npm.example.com/'), ['told', 'untold']],
-    ['~/.npmrc', at => put(`${at.home}/.npmrc`, other)],
+    ['~/.npmrc', at => put(`${at.home}/.npmrc`, other), none],
+    ['~/.npmrc, and npm keeps the host', at => put(`${at.home}/.npmrc`, `${other}replace-registry-host=never\n`)],
     ['~/.npmrc is a link', at => { put(`${at.home}/dotfiles/npmrc`, ''); fs.symlinkSync('dotfiles/npmrc', `${at.home}/.npmrc`) }],
     ['a named file that is missing', at => put(`${at.home}/.npmrc`, 'globalconfig=~/gone/npmrc\n')],
-    ['pnpm config.yaml names one that can be read', at => { put(`${at.home}/.config/pnpm/config.yaml`, 'npmrcAuthFile:\n  ~/work/npmrc # mine\n'); put(`${at.home}/work/npmrc`, other) }],
-    ['a variable', () => ({ npm_config_registry: 'https://npm.example.com/' })],
-    ['a variable for the global settings', at => { put(`${at.home}/work/npmrc`, other); return { NPM_CONFIG_GLOBALCONFIG: `${at.home}/work/npmrc` } }],
-    ['the global settings beside npm on the PATH', at => { put(`${at.home}/node/etc/npmrc`, other); return { PATH: `${process.env.PATH}:${at.home}/node/bin` } }],
+    ['pnpm config.yaml names one that can be read', at => { put(`${at.home}/.config/pnpm/config.yaml`, 'npmrcAuthFile:\n  ~/work/npmrc # mine\n'); put(`${at.home}/work/npmrc`, other) }, none],
+    ['a variable', () => ({ npm_config_registry: 'https://npm.example.com/' }), none],
+    ['a variable for the global settings', at => { put(`${at.home}/work/npmrc`, other); return { NPM_CONFIG_GLOBALCONFIG: `${at.home}/work/npmrc` } }, none],
+    ['the global settings beside npm on the PATH', at => { put(`${at.home}/node/etc/npmrc`, other); return { PATH: `${process.env.PATH}:${at.home}/node/bin` } }, none],
     ['XDG_CONFIG_HOME', at => { put(`${at.home}/xdg/pnpm/rc`, other); return { XDG_CONFIG_HOME: `${at.home}/xdg` } }],
     ['pnpm config.yaml', at => put(`${at.home}/.config/pnpm/config.yaml`, 'registry: https://npm.example.com/\n')],
     ['pnpm on a Mac', at => put(`${at.home}/Library/Preferences/pnpm/rc`, other)],
@@ -96,9 +100,9 @@ test('after the yes: another registry in any setting of the owner or the project
   const inside = 'libs/shop/', deep = files => makeRepo(t, { files: { [`${inside}package-lock.json`]: npmLock(packages, { more: { 'apps/web': {} } }), [`${inside}package.json`]: projectOf({ untold: '1.0.0', '@demo/untold': '1.0.0', told: '1.0.0' }), [`${inside}apps/web/package.json`]: '{}', ...files } })
   for (const [what, files, want = ['told']] of [
     ['nothing is set', {}, both],
-    ['.npmrc further up', { 'libs/.npmrc': other }], ['pnpm-workspace.yaml further up', { 'pnpm-workspace.yaml': 'registry: https://npm.example.com/\n' }],
+    ['.npmrc further up', { 'libs/.npmrc': other }, none], ['.npmrc beside the lockfile', { 'libs/shop/.npmrc': other }, none], ['the same, and npm keeps the host', { 'libs/shop/.npmrc': `${other}replace-registry-host=never\n` }], ['never, further up', { 'libs/shop/.npmrc': other, 'libs/.npmrc': 'replace-registry-host=never\n' }, none], ['pnpm-workspace.yaml further up', { 'pnpm-workspace.yaml': 'registry: https://npm.example.com/\n' }],
     ['a scope in pnpm-workspace.yaml further up', { 'pnpm-workspace.yaml': 'registries:\n  "@demo": https://npm.example.com/\n' }, ['told', 'untold']],
-    ['.npmrc of a workspace project', { 'libs/shop/apps/web/.npmrc': other }], ['a scope there', { 'libs/shop/apps/web/.npmrc': '@demo:registry=https://npm.example.com/\n' }, ['told', 'untold']], ['npmjs there', { 'libs/shop/apps/web/.npmrc': 'registry=https://registry.npmjs.org/\n' }, both], ['npmjs there, another one at the top', { 'libs/shop/apps/web/.npmrc': 'registry=https://registry.npmjs.org/\n', '.npmrc': other }],
+    ['.npmrc of a workspace project', { 'libs/shop/apps/web/.npmrc': other }, none], ['a scope there', { 'libs/shop/apps/web/.npmrc': '@demo:registry=https://npm.example.com/\n' }, ['told', 'untold']], ['npmjs there', { 'libs/shop/apps/web/.npmrc': 'registry=https://registry.npmjs.org/\n' }, both], ['npmjs there, another one at the top', { 'libs/shop/apps/web/.npmrc': 'registry=https://registry.npmjs.org/\n', '.npmrc': other }, none],
     ['.npmrc names a place', { '.npmrc': 'globalconfig=/tmp/none/npmrc\n' }], ['.npmrc names one in the project', { '.npmrc': 'userconfig=./more\n', more: '' }], ['pnpm-workspace.yaml names a place', { 'pnpm-workspace.yaml': 'npmrcAuthFile: ./more\n', more: '' }],
   ]) {
     const { env } = fakeHome(t), r = deep(files)
@@ -111,7 +115,7 @@ test('after the yes: another registry in any setting of the owner or the project
   const at = fakeHome(t), mine = project(t, packages, { files: { '.npmrc': 'registry=https://registry.npmjs.org/\n@demo:registry=https://registry.npmjs.org/\n' } })
   put(`${at.home}/.npmrc`, `${other}@demo:${other}`)
   await allow(mine, at.env)
-  assert.deepEqual(namesSent((await look(t, mine, { env: at.env })).sent), ['told'])
+  assert.deepEqual(namesSent((await look(t, mine, { env: at.env })).sent), [])
 })
 
 test('what a package of another registry bundles is not sent either', async t => {
@@ -492,7 +496,7 @@ test('leaving a package out closes no open finding', async t => {
   }
   const untold = { version: '1.0.0' }
   for (const [what, packages, change] of [
-    ['the general registry', { a: untold }, r => r.write('.npmrc', other)], ['a scope', { '@demo/a': '1.0.0' }, r => r.write('.npmrc', `@demo:${other}`)], ['a mirror', { a: '1.0.0' }, r => r.write('package-lock.json', npmLock({ a: { version: '1.0.0', resolved: mirror } }))],
+    ['the general registry', { a: untold }, r => r.write('.npmrc', other)], ['the general registry, for one at npmjs', { a: '1.0.0' }, r => r.write('.npmrc', other)], ['a scope', { '@demo/a': '1.0.0' }, r => r.write('.npmrc', `@demo:${other}`)], ['a mirror', { a: '1.0.0' }, r => r.write('package-lock.json', npmLock({ a: { version: '1.0.0', resolved: mirror } }))],
   ]) {
     const { r, before, again } = await start(packages)
     change(r)
@@ -518,7 +522,7 @@ test('leaving a package out closes no open finding', async t => {
     assert.ok(!findings.some(f => f.seen.direct === 'a') && !reasons(open).includes('left-out'), what)
   }
   const { r, again } = await start({ a: '1.0.0', c: untold })
-  r.write('.npmrc', other)
+  r.write('.npmrc', `${other}replace-registry-host=never\n`)
   assert.equal((await again({ answers: { npm: {} } })).findings.length, 0, 'c had no finding, so a is closed')
   // Another version from the mirror: the finding is about none that is there, and that the new one was not checked is said.
   const moved = await start({ a: '1.0.0', b: '1.0.0' }), fixed = { a: { version: '1.0.2', resolved: mirror.replaceAll('1.0.0', '1.0.2') }, b: '1.0.2' }

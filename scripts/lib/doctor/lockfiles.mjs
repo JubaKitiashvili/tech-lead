@@ -103,6 +103,7 @@ class Graph {
   unknown = []
   missing = 0
   isOdd = false
+  isOfNpm = false // written and read by npm, which can replace the host of npmjs in an address
   steps = 0
 
   constructor(inTime) { this.inTime = inTime }
@@ -131,9 +132,9 @@ class Graph {
     for (const key in table) if (!fields.has(key)) { if (line) this.unknown.push(line); else this.isOdd = true }
   }
 
-  packages({ isOther, scopes }, production) {
+  packages({ isOther, isReplaced, scopes }, production) {
     const byVersion = new Map(), elsewhere = new Set(), byRegistry = new Map(), misplaced = new Set()
-    const isOfOther = ({ name, from }) => from === 'mirror' || (from !== 'elsewhere' && ((name.startsWith('@') && scopes.has(name.split('/')[0].toLowerCase())) || (from === 'unsaid' && isOther)))
+    const isOfOther = ({ name, from }) => from === 'mirror' || (from !== 'elsewhere' && ((name.startsWith('@') && scopes.has(name.split('/')[0].toLowerCase())) || (from === 'unsaid' && isOther) || (from === 'registry' && this.isOfNpm && isReplaced)))
     this.nodes.forEach((node, i) => {
       const { name, version, from } = node, key = `${name}\0${version}`
       if (from === 'workspace') return
@@ -218,6 +219,7 @@ const MAX_PATH = 4096
 function readNpm(text, graph) {
   const json = jsonOf(text)
   if (!isTable(json) || !isTable(json.packages) || versionIn(json) === null) return null
+  graph.isOfNpm = true
   const entries = new Map(Object.entries(json.packages)), at = new Map(), importers = new Map(), bundled = []
   for (const [place, entry] of entries) {
     graph.inTime()
