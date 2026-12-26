@@ -200,8 +200,9 @@ async function resultOf(ctx, files, history) {
   const here = hereTarget(ctx, 'files'), known = takePublic([files, history])
   // What was found earlier in a file that could not be searched now stays open. In one line without an id it is nothing to ask for.
   const unread = files.state.unread.map(pathIdOf), asked = new Set(ctx.saved('leaks').filter(f => f.target.wt !== null && f.cls !== 'collapsed').map(f => f.pathId))
+  // The same goes for a text with too many hits: what the rest of it holds is not known, and says nothing about other files.
   const results = [[here, files], [HISTORY, history]].map(([target, search]) => ({
-    target, isDone: search.healthy && search.isWhole && !search.crowded.size && !search.odd.size && !search.unjudged && !search.state.missing && !search.state.gaps?.length, ...(search === files && { unread }),
+    target, isDone: search.healthy && search.isWhole && !search.odd.size && !search.unjudged && !search.state.missing && !search.state.gaps?.length, unread: [...(search === files ? unread : []), ...[...search.crowded].map(pathIdOf)],
     findings: [...search.found].flatMap(([path, values]) => findingsOf(target, path, isTestPath(path, appOf(packages, path)), [...values.values()])),
   }))
   const given = isDone => results.filter(result => result.isDone === isDone).map(({ isDone: _, ...result }) => result)

@@ -41,6 +41,12 @@ test('a regular expression for addresses is no address with escaped slashes', ()
   assert.deepEqual(url(`:\\/\\/my.user%40x:${pw}@db.acme.dev`), [['password-in-url', 'look', pw]])
 })
 
+test('a colour under the name of a design token is no secret, a value under the name of a login is', () => {
+  const found = (name, value) => judge({ rule: 'tl-named-value', value, match: `name":"${name}","value":"${value}` }).length
+  for (const value of ['#1a2b3c4d', '#1A2B3C4D', '0x1A2B3C4D', 'var(--blue-500)', '$blue-500']) assert.equal(found('token.color.primary', value), 0, value)
+  for (const [name, value] of [['DB_PASSWORD', '#1a2b3c4d'], ['token.client_secret', '#1a2b3c4d'], ['token.color.primary', made(24, 'login')], ['API_TOKEN', '1a2b3c4d5e']]) assert.equal(found(name, value), 1, name)
+})
+
 test('a login of curl: the password alone, and nothing when the command talks to this machine', () => {
   const value = made(20, 'login'), command = (host, quote = '') => `curl -s \\\n  -u ${quote}me:${value}${quote} \\\n  https://${host}/x`
   const hit = { rule: 'curl-auth-user', value: `me:${value}`, line: 2 }
