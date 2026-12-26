@@ -23,17 +23,22 @@ export const fitsPath = (rule, path) => !Object.hasOwn(PATHS, rule) || PATHS[rul
 const live = hits => hits.filter(hit => hit.certainty !== 'skip')
 const withNeedle = hits => hits.map(hit => ({ needle: hit.value, ...hit }))
 
+// What only a regular expression has where the user stands: `(?:`, `[^`, `.*`, `\\w+`, `[a-z]+`.
+const PATTERN = /\(\?:|\[\^|\.[*+]|\\[SwWdD][*+]|\[[^\]]*\][*+?{]/
+
 export const budgetOf = () => ({ left: 8 * 1024 * 1024 })
 
 export function judgeHit(hit, { lines, now, budget = budgetOf() }) {
   const { rule, value, match } = hit
   if (rule === 'generic-api-key') return withNeedle(genericHits(value, match, now))
   // The rule takes the address without its scheme, which says nothing about the password.
-  // With escaped slashes it can be a regular expression, and then the user has signs that no user has.
-  if (rule === 'tl-password-in-url' && /^:\\+\/\\+\/[^:]*[()[\]?*+\\]/.test(match)) return []
-  if (rule === 'tl-password-in-url') return withNeedle(live(scanString(`https${match.replace(/^:\\*\/\\*\//, '://').replaceAll('\\/', '/')}`, { now })))
+  if (rule === 'tl-password-in-url') {
+    const hits = live(scanString(`https${match.replace(/^:\\*\/\\*\//, '://').replaceAll('\\/', '/')}`, { now }))
+    // With escaped slashes it can be a regular expression. Only a certain value counts then.
+    return withNeedle(PATTERN.test(match.match(/^:\\+\/\\+\/([^:]*:)/)?.[1] ?? '') ? hits.filter(hit => hit.certainty === 'certain') : hits)
+  }
   // Whatever quotes stand there: only the name and the value count.
-  if (rule === 'tl-aws-secret-key') return withNeedle(live(scanString(`${match.match(/^\w+/)[0]}="${value}"`, { now })))
+  if (rule === 'tl-aws-secret-key') return withNeedle(live(scanString(`${match.match(/^[\w-]+/)[0]}="${value}"`, { now })))
   if (rule === CURL) return withNeedle(curlHits(hit, { lines, now, budget }))
   if (rule === 'kubernetes-secret-yaml') return kubernetesHits(value, now)
   if (rule === OWN_FORMAT && lines && !isFree(value, lines[hit.line - 1] ?? '', budget)) return []

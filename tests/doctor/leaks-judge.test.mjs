@@ -33,6 +33,8 @@ test('a password in an address: not of this machine, not a reference, and the wh
 test('a regular expression for addresses is no address with escaped slashes', () => {
   const url = match => judge({ rule: 'tl-password-in-url', value: match }), pw = made(16, 'pw')
   for (const text of ['(?:[^/]*[@.])?(?:github|gitlab)', '[^:]+:[^@]+@[^/]+', '(\\w+):(\\w+)@(.*)', '.*:.*@.*', '\\S+:\\S+@host']) assert.deepEqual(url(`:\\/\\/${text}`), [], text)
+  for (const user of ['me+shop%40acme.dev', 'alerts+prod', 'DOMAIN\\\\user', 'DOMAIN\\\\worker', 'a(b)', 'x*']) assert.deepEqual(url(`:\\/\\/${user}:${pw}@db.acme.dev`), [['password-in-url', 'look', pw]], user)
+  assert.deepEqual(url(`:\\/\\/[^:]+:${token()}@github.com`), [['github-token', 'certain', token()]])
   assert.deepEqual(url(`:\\/\\/my.user%40x:${pw}@db.acme.dev`), [['password-in-url', 'look', pw]])
 })
 

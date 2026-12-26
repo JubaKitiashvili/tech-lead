@@ -60,7 +60,9 @@ const rule = (id, regex, words) => `[[rules]]\nid = "${id}"\ndescription = "${id
 // A group is the value of a hit. Without one that is all of the match, and gitleaks throws away a value that holds `false`
 // or ends in `null`. Slashes can be escaped, as in JSON of PHP.
 const ADDRESS = `:\\\\{0,8}/\\\\{0,8}/([^\\s:/@"'\\x60<>]{0,128}:[^\\s"'\\x60<>]{4,200}?@)[^\\s"'\\x60<>]{1,200}`
-const SPACE = `[ \\t"'\\x60\\\\]{0,20}`, AWS = `(?i:(?:aws_?)?secret_?access_?key)${SPACE}(?:=>|[:=]|[ \\t])${SPACE}([A-Za-z0-9/+=]{40,200})`
+// Behind the name of a secret access key: an end of quotes and brackets, then a sign, a space, or a type and its sign.
+const SPACE = `[ \\t"'\\x60\\\\\\])]{0,20}`, SIGN = `(?:=>|:-|:=|[:=,>]|[ \\t]|:?[ \\t]{0,4}[A-Za-z][\\w.<>\\[\\] |&]{0,40}=)`
+const AWS = `(?i:(?:aws[_-]?)?secret[_-]?access[_-]?key)${SPACE}${SIGN}${SPACE}([A-Za-z0-9/+=]{40,200})`
 
 export const gitleaksConfig = ({ word, generic = false }) => [
   `[extend]\nuseDefault = true\ndisabledRules = ${JSON.stringify([...OFF, ...(generic ? [] : [GENERIC])])}\n`,
@@ -69,7 +71,7 @@ export const gitleaksConfig = ({ word, generic = false }) => [
   // the literal makes them cheap.
   ...TOKEN_FORMATS.map(({ kind, prefix, rest }, i) => rule(`${OWN_FORMAT}-${i}`, `${prefix}${forGo(rest)}`, prefix ? wordsOf(prefix) : NO_PREFIX[kind])),
   rule('tl-password-in-url', ADDRESS, ['://', ':\\']),
-  rule('tl-aws-secret-key', AWS, ['secret_access_key', 'secretaccesskey']),
+  rule('tl-aws-secret-key', AWS, ['secret_access_key', 'secretaccesskey', 'secret-access-key']),
   rule('alive', word, [word]),
 ].join('')
 
