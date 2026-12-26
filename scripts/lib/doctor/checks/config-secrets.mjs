@@ -4,6 +4,8 @@
 // in config-common.mjs.
 //
 // CONFIG: Check[], in the order of the report.
+// envHits(ctx, text) -> Promise<{hits}>: the secrets in the text of an env file, also in lines with a sign for a comment.
+//   Stops with the code TIMEOUT when ctx.left() is over
 import path from 'node:path'
 import { finding } from '../finding.mjs'
 import { statInside } from '../read.mjs'
@@ -164,7 +166,7 @@ function findTracked(ctx, file, texts, refused) {
 // What a framework ships, and what is made to be public, is no secret because of its look alone.
 const isMeant = ({ certainty, kind, name = '' }) => certainty !== 'certain' && kind !== 'password-in-url' && PREFIX.test(name) && nameKind(name) === null
 
-async function envHits(ctx, text) {
+export async function envHits(ctx, text) {
   const { now } = ctx, hits = []
   for (const [i, { name, value, line }] of [...envLines(text), ...commentedOut(text)].entries()) {
     if (i % PER_TURN === 0) await pause(ctx)

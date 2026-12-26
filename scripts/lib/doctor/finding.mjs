@@ -23,7 +23,8 @@
 //             those of fixFacts, are plain words. With values each value has a `kind`: its own in
 //             values[i].seen when the kinds differ, else the one here. 'private-key' decides the class
 //   values    of a secret (family 'secret'), one per value: {hash, certainty: 'certain'|'look',
-//             on: [remote], unsure, shipped, older?, seen?}. older: in the history not only the version of now has it. on: only 'owner/repo', or a hash for another host.
+//             on: [remote], unsure, shipped, older?, seen?}. on: only 'owner/repo', or a hash for another host.
+//             older: a saved version that is not the one of now has it; only the history knows
 //             seen: facts about this value alone; `list` puts those of the values that are left
 //             into seen.values
 //   cls       'urgent'|'important'|'convenient', of everything without values; clsPublic replaces
@@ -227,8 +228,8 @@ const without = (f, key, gone) => {
 function withStrongestFacts(findings) {
   const facts = new Map()
   for (const v of findings.flatMap(f => f.values ?? [])) {
-    const { certainty, exposure, shipped } = facts.get(v.hash) ?? {}
-    facts.set(v.hash, { certainty: higher(CERTAINTIES, v.certainty, certainty), exposure: higher(EXPOSURES, exposed(v), exposure), shipped: v.shipped || Boolean(shipped) })
+    const { certainty, exposure, shipped, older } = facts.get(v.hash) ?? {}
+    facts.set(v.hash, { certainty: higher(CERTAINTIES, v.certainty, certainty), exposure: higher(EXPOSURES, exposed(v), exposure), shipped: v.shipped || Boolean(shipped), ...((v.older || older) && { older: true }) })
   }
   return findings.map(f => {
     if (!f.values) return f
@@ -282,11 +283,8 @@ function withoutCurrentValues(findings) {
       if (!was || isWorse(cls, was)) current.set(v.hash, cls)
     }
   }
-  // Said of the value in the files now, whichever check found it there.
-  const older = new Set(findings.filter(f => f.values && isHistory(f)).flatMap(f => f.values.filter(v => v.older).map(v => v.hash)))
   const isShown = (v, f) => current.has(v.hash) && !isWorse(classOfValue(v, f), current.get(v.hash))
-  return findings.map(f => (f.values && isHistory(f) ? without(f, 'values', new Set(f.values.filter(v => isShown(v, f)).map(v => v.hash)))
-    : f.values && f.target.wt !== null ? { ...f, values: f.values.map(v => (older.has(v.hash) ? { ...v, older: true } : v)) } : f))
+  return findings.map(f => (f.values && isHistory(f) ? without(f, 'values', new Set(f.values.filter(v => isShown(v, f)).map(v => v.hash))) : f))
     .filter(f => f.values?.length !== 0)
 }
 
