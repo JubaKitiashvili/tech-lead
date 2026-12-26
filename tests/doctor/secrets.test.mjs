@@ -359,7 +359,32 @@ test('a path is shown however long and mixed its names are; a known format and w
     const shown = cleanPath(`logs/${long}/${part}/x.txt`), value = part.match(/[^\s=:]{12,}(?=$| ssh| h\.dev)/)[0]
     assert.ok(shown.startsWith(`logs/${long}/`) && !shown.includes(value) && shown.includes('<secret '), part.replace(value, '…'))
   }
-  assert.doesNotMatch(cleanPath(`mirror/https://me:${PASS}@db.acme.dev/x`), new RegExp(PASS))
+})
+
+// As a file system and git keep it: `//` is `/`.
+const inPath = text => text.replace(/\/{2,}/g, '/')
+const LONG = ['AcmeThing.WebProject.Release.v2.1.Settings-Prod2x', made(32, HEX), made(40), `token-${made(40)}`, 'core_database_internationalization', 'store_20240115_createUsersAndPermissions', 'task_live_12345678', 'desk_live_abcdefghijklmnop',
+  '20240115093000_create_users.sql', 'AppIcon-60x60@2x.png', '@types+node@18.0.0', 'foo@npm:bar@1.0.0', 'keyJournal.Settings.v2']
+test('a known format in a path is masked whatever stands before it, and long names beside it stay', () => {
+  for (const [kind, value] of [...Object.entries(FAKES), ...Object.entries(MORE_FORMS).flatMap(([kind, list]) => list.map(v => [kind, v])), ...Object.entries(LOOKS).flatMap(([kind, list]) => list.map(v => [kind, v]))]) {
+    if (kind === 'private-key') continue // over several lines
+    for (const front of ['/', '-', '_', 'y', '7', 'cache/token-', 'session_', '2024', 'KEY']) for (const long of LONG) {
+      const token = inPath(value), shown = cleanPath(`src/${long}/a${front}${token}.js`, 4000), secret = inPath(secretPart(value))
+      assert.ok(shown.startsWith(`src/${long}/`), `${kind} ${front} ${long}`)
+      assert.equal(sharesPiece(shown.slice(`src/${long}/`.length), secret, 8), false, `${kind} behind ${front}`)
+    }
+  }
+  for (const name of LONG) for (const p of [name, `src/${name}`, `${name}/x.js`]) assert.equal(cleanPath(p), p)
+})
+
+test('an address with a password in a path: one slash or two', () => {
+  for (const [p, shown] of [[`mirror/https:/me:${PASS}@db.acme.dev/x`, /^mirror\/https:\/me:<secret [^>]*>@db\.acme\.dev\/x$/], [`postgres:/me:${PASS}@h`, /^postgres:\/me:<secret [^>]*>@h$/],
+    [`a/https:/one.dev/b/https:/me:${PASS}@two.dev/c`, /^a\/https:\/one\.dev\/b\/https:\/me:<secret [^>]*>@two\.dev\/c$/], [`mirror/https:/me:pa/${PASS}@db.acme.dev/x`, /^mirror\/https:\/me:<secret [^>]*>@db\.acme\.dev\/x$/],
+    [`mirror/https://me:${PASS}@db.acme.dev/x`, /<secret /]]) {
+    assert.match(cleanPath(p), shown)
+    assert.equal(sharesPiece(cleanPath(p), PASS, 4), false)
+  }
+  for (const p of ['mirror/https:/db.acme.dev:8080/x@2x.png', 'mirror/https:/db.acme.dev/pkg@1.0.0/x', 'C:/Users/me@home/x']) assert.equal(cleanPath(p), p)
 })
 
 test('a sentence keeps the names that stand in quotes, and masks all else as cleanText does', () => {
@@ -441,7 +466,7 @@ test('time grows with the length, also for hostile text', () => {
   // Only whole pieces, and an even number: one quote more or less can double what there is to read.
   const fill = (piece, size) => piece.repeat(2 * Math.ceil(size / piece.length / 2)), size = 32 * 1024
   const near = ['a', 'A', '0', '-', '_', '=', '.', '/', '\\', '"', "'", '%', '$', ' ', '\n', '\u200b', '\u001b[', 'a_', 'a.', 'a-', 'aB', 'A1', 'a1', '%41', '\\"', '"+"', '${', '$(', '{{',
-    'eyJ', 'eyJaaaaaaaa.', 'a://', 'a://b:', 'a://b:c@', 'https://u:p', '://', 'curl ', 'curl -u ', 'curl -u a:b ', ' -u a:b', 'bearer ', 'token=', 'token="', "token=\\'", 'token= ', 'token=a&', 'token: ',
+    'eyJ', 'eyJaaaaaaaa.', 'a://', 'a://b:', 'a://b:c@', 'a:/b:c', 'a:/b:', 'https://u:p', '://', 'curl ', 'curl -u ', 'curl -u a:b ', ' -u a:b', 'bearer ', 'token=', 'token="', "token=\\'", 'token= ', 'token=a&', 'token: ',
     'token=1a2b3c4d ', '--token ', 'password', 'sshpass -p ', 'aws_secret_access_key', 'aws_secret_access_key=', 'secret_', 'sk' + '-', 'sk' + '-ant-', 'gh' + 'p_', 'SG' + '.a', 'dp' + '.st.', 'xo' + 'xb-', '1:', '12345678:AA',
     'token==', 'A="', 'A="\\"\n', 'TOKEN=\\\n', 'TOKEN="a\n', 'TOKEN=a\n', "TOKEN='\\'\n", 'gh' + 's_1_eyJ', 'gh' + 's_1_eyJaaaaaaaaaaaa.', 'xo' + 'xd-%2B', 'curl -x a -H "', 'curl -u a: b ', 'curl \\\n', '$A ', '#a:', 'curl "', "curl '\n", 'curl a"b"', 'curl $(', 'curl $(a(', 'curl ${', 'curl a\\ b', 'curl -u"a:b"', 'curl `', 'curl "\\"\n', '"\'`', 'TOKEN=a"b,', 'TOKEN=a",\'; ', '"TOKEN=a"b', '\\\\"', 'TOKEN="\\\\"', '--token a" ', 'a(', 'curl $(curl ', 'curl;', 'curl a && ', ')', '$(', '<(', '>', '&', "'a' ", '"a"b', '\\\\', '`a` ', '-u a:b ', '"$(', 'curl "$(', 'curl "$(curl -u a:b', 'curl "$(\n', 'curl <(', 'curl "a\nb" ', 'curl "a\n', "curl 'a\n", '"curl ', '"curl a" ', "'curl \\'a", '"curl \\\\n', 'curl \\"a ', ' \\"a\\"', 'curl a:*)', 'curl > ', '"${$(', '${', '"$(a) ', '`"$(', "export A='\\", "TOKEN='\\' ", 'token: string ',
     MARK('BEGIN', 'PGP ').replace('KEY', 'KEY BLOCK') + '\nlQ', MARK('BEGIN'), MARK('BEGIN') + '\n', MARK('BEGIN') + '\\n' + made(64), MARK('END'), '-----BEGIN A ', '<secret 1 chars ',
@@ -470,6 +495,7 @@ test('time grows with the length, also for hostile text', () => {
   const rest = { scanString: scan, judgeValue: text => judgeValue(text, { name: 'TOKEN' }), 'judgeValue, name': name => judgeValue('abc', { name }), pemKind, secretName, norm, envLines, valueKind }
   for (const [i, piece] of near.entries()) {
     for (const form of forms) check('maskText', maskText, form, piece) // reads what scanString reads, and more
+    for (const form of [forms[0], forms[2]]) check('cleanPath', cleanPath, form, piece)
     for (const [what, run] of Object.entries(rest)) check(what, run, forms[i % forms.length], piece)
   }
   // Two to five pieces together, the same on each run.
@@ -492,6 +518,9 @@ test('no random value of a known form is taken for a sample, cut or missed', () 
     const value = form(`${f}.${i}${'x'.repeat(i % 9)}`), [hit, ...more] = scan(`"${value}"`)
     const got = more.length || !hit ? 'missed' : hit.certainty !== (ONLY_LOOK.has(kind) ? 'look' : 'certain') ? hit.why : hit.kind !== kind ? hit.kind : hit.value !== value ? 'cut' : ''
     if (got || valueKind(value) !== 'real') wrong[`${kind} ${f} ${got || valueKind(value)}`] = (wrong[`${kind} ${f} ${got || valueKind(value)}`] ?? 0) + 1
+    // As a part of a file name, too. What reads as words behind `core_` stays there, and a key hardly ever does.
+    const file = `src/key${inPath(value)}.js`
+    if (sharesPiece(cleanPath(file, 4000), inPath(secretPart(value)), 8)) wrong[`${kind} ${f} in a path`] = (wrong[`${kind} ${f} in a path`] ?? 0) + 1
   }
   assert.deepEqual(wrong, {})
 })

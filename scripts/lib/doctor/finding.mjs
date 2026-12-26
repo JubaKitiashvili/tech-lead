@@ -167,7 +167,7 @@ function factsForFix(facts) {
     out[key] = cleanSentence(rest[key], Infinity)
     need(out[key].length <= MAX_TEXT, `${key} is too long`)
   }
-  return typeof command === 'string' && cleanText(command, MAX_TEXT) === command ? { ...out, command } : out
+  return typeof command === 'string' && [cleanText, cleanPath].every(clean => clean(command, MAX_TEXT) === command) ? { ...out, command } : out
 }
 
 // ---------------------------------------------------------------- how severe

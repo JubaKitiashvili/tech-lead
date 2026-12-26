@@ -33,7 +33,8 @@
 //           whose origin the lockfile does not say
 //   judge [--dir <path>] --json '[{"id":"sec-1234abcd","rev":"9f01c2ab","as":"dismissed","reason":"test-data"}]'
 //        -> {state:'ok', changed:[{id, status, cls}]}; all of them, or nothing is saved. A judgement of a key is about all its
-//           places; the item comes back when a value or a place is new
+//           places; the item comes back when a value or a place is new.
+//           A new place that a scan could only look at in part brings it back in each scan, until one has saved that place
 //        as: confirmed, dismissed, important, convenient. reason: verified, test-data, placeholder,
 //           public-by-design, revoked, not-used, accepted-risk, wrong-match
 // --dir is any folder of the project; without it, the working folder. The state is in
@@ -136,7 +137,7 @@ function report({ findings, collapsed, notChecked, offers, checksRun, facts }, {
   const said = kind => notChecked.filter(entry => entry.kind === kind).map(({ kind: _, ...entry }) => entry)
   return {
     state: 'ok',
-    repo: { name: cleanPath(path.basename(main)), branch: repo.branch && cleanText(repo.branch), stack },
+    repo: { name: path.basename(cleanPath(main, Infinity)).slice(0, 200), branch: repo.branch && cleanText(repo.branch), stack },
     checks_run: checksRun,
     items: shown.map(f => item(f, facts)),
     more: Object.fromEntries(['urgent', 'important', 'convenient'].map(cls => [cls, rest.filter(f => f.cls === cls).length])),

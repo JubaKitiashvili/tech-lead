@@ -98,10 +98,10 @@ export const count = (n, noun, nouns = `${noun}s`) => `${n.toLocaleString('en-US
 export const days = ms => count(Math.max(0, Math.floor(ms / DAY)), 'day')
 export const since = ms => (ms < DAY ? 'today' : `${days(ms)} ago`)
 
-// The end of a path says more than its beginning.
+// The end of a path says more than its beginning. Cleaned as a whole first: a secret can go over several folders.
 export function fileNamed(file, max = MAX_NAME) {
-  const text = cleanPath(file), last = file.replace(/\/+$/, '').split('/').at(-1)
-  return `'${text.length <= max && !text.includes('<secret ') ? text : short(cleanPath(last === file ? file : `…/${last}`), max)}'`
+  const text = cleanPath(file, Infinity), last = text.replace(/\/+$/, '').split('/').at(-1)
+  return `'${text.length <= max && !text.includes('<secret ') ? text : short(last === text ? text : `…/${last}`, max)}'`
 }
 export const placeOf = ({ home }, folder, max = MAX_NAME + 20) => fileNamed(folder.startsWith(`${home}/`) ? `~${folder.slice(home.length)}` : folder, max)
 
