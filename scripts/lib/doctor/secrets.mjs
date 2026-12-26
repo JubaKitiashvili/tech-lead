@@ -204,6 +204,18 @@ const PIECE = new RegExp(`^(?:[a-z]+(?:\\d{1,4}(?:[a-z]+\\d{0,2})?)?|[A-Z]?[a-z]
 const isReadable = run => run.split(/[^A-Za-z0-9]+/).every(piece =>
   piece === '' || (piece.length <= 40 && !(piece.length >= 16 && mixes(piece)) && !/(?:[A-Z][a-z]){4}/.test(piece) && PIECE.test(piece)))
 
+// An app password of Google: 16 small letters by chance, shown in four groups. Words are none: more than 6 of their 15 pairs
+// of neighbours are among the 120 pairs that English has most (97 of 100 times), and by chance hardly ever (2 of 100).
+const PAIRS = new Set(Object.entries({
+  a: 'bcdglmnprst', b: 'aeil', c: 'aehiort', d: 'aeio', e: 'acdlmnprst', g: 'ei', h: 'aeioy', i: 'acdlmnost', k: 'e', l: 'aeiloy', m: 'aeio', n: 'acdegiost', o: 'cdglmnprstu',
+  p: 'aehior', r: 'aeioty', s: 'acehimopstu', t: 'aehiory', u: 'lmnrst', v: 'e',
+}).flatMap(([a, all]) => [...all].map(b => a + b)))
+const GROUPS = /[a-z]{4}(?: [a-z]{4}){3}(?![\w-]| [a-z])/y
+const isAppPassword = v => {
+  const letters = /^(?:[a-z]{16}|[a-z]{4}(?: [a-z]{4}){3})$/.test(v) ? [...v.replaceAll(' ', '')] : []
+  return letters.length === 16 && letters.filter((a, i) => PAIRS.has(a + letters[i + 1])).length <= 6
+}
+
 export function valueKind(value) {
   const v = norm(value)
   if (v === '') return 'empty'
@@ -217,6 +229,7 @@ export function valueKind(value) {
   if (rest !== v && (/\s/.test(v) || !(SIGNS.test(rest) || /["'`()]/.test(rest)))) return isReadable(rest) ? 'ref' : mixes(rest) ? 'real' : 'word'
   if (PLACEHOLDER.test(v)) return 'placeholder'
   if (v.length <= 40 && DEV.test(v)) return 'dev'
+  if (isAppPassword(v)) return 'real'
   if (/\s/.test(v)) return 'word'
   if (v.length < 20 && /^\d+(?:\.\d+)*$/.test(v)) return 'word'
   if (/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/.test(v) && !/\d\d/.test(v)) return 'word'
@@ -635,7 +648,8 @@ function* find(text, options) {
   // An unclosed quote is not searched to the end each time: the next one of its kind closes it.
   const named = (pos, name, isPlace, kind, isShell, maskOnly = false) => {
     pos = matchAt(SCHEME, text, pos) ? SCHEME.lastIndex : pos
-    const { start, end, quoted } = valueAt(text, pos, isShell), value = text.slice(start, end)
+    const { start, end: wordEnd, quoted } = valueAt(text, pos, isShell), groups = quoted ? null : matchAt(GROUPS, text, start)
+    const end = groups && isAppPassword(groups[0]) ? start + groups[0].length : wordEnd, value = text.slice(start, end)
     // Nothing that a shell would take: `(`, `{`. Only worth a mask, see wordMask.
     return value === '' ? { start, end, quoted, maskOnly: true, kind, value, name } : { start, end, quoted, maskOnly, kind, ...judged(value, isPlace), value, name }
   }

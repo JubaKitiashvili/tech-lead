@@ -228,6 +228,19 @@ test('one hit never hides another, and hits do not overlap', () => {
   for (let i = 1; i < hits.length; i++) assert.ok(hits[i - 1].end <= hits[i].start)
 })
 
+test('an app password of four groups of four letters is one, with spaces and without; other words are none', () => {
+  const LOWER = 'abcdefghijklmnopqrstuvwxyz', spaced = v => v.match(/.{4}/g).join(' '), many = Array.from({ length: 300 }, (_, i) => made(16, LOWER, `app ${i}`))
+  // Letters by chance look like words now and then.
+  for (const form of [v => v, spaced]) assert.ok(many.filter(v => valueKind(form(v)) === 'real').length > 285)
+  const value = many.find(v => valueKind(v) === 'real')
+  for (const v of [value, spaced(value)]) for (const text of [`SMTP_PASSWORD=${v}\n`, `SMTP_PASSWORD="${v}"\n`, `smtp_password: ${v}\n`, `{"smtp_password": "${v}"}`, `const smtpPassword = '${v}'`, `A=1\nGMAIL_APP_PASSWORD=${v} # mail\n`]) {
+    assert.deepEqual(scan(text).map(h => [h.certainty, h.value]), [['look', v]], text.replace(v, '…'))
+    assert.equal(sharesPiece(maskText(text), v, 4), false, text.replace(v, '…'))
+  }
+  assert.equal(judgeValue(spaced(value), { name: 'password' }).certainty, 'look')
+  for (const v of ['adminmasterlogin', 'staginglocalhost', 'correcthorsebatt', 'pleasesetthisone', 'this must have some', 'then they must know', 'pass word goes here', `${spaced(value)} abcd`, spaced(value).slice(0, -1), spaced(value).toUpperCase(), value.slice(1)]) assert.equal(['word', 'placeholder'].includes(valueKind(v)), true, v)
+})
+
 test('values: what is real and what is not', () => {
   for (const [value, kind] of [
     ['', 'empty'], ['  ""  ', 'empty'], ['$TOKEN', 'ref'], ['${TOKEN}', 'ref'], ['$(cat x)', 'ref'], ['op://a/b', 'ref'],
