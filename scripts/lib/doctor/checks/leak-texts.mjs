@@ -136,10 +136,11 @@ export function savedTexts(ctx, deadline) {
   let isListed = false, isWhole = false, isLeft = false
   // The list is kept, as text, because it is needed once more and says how many there are.
   const list = async () => {
-    const between = new PassThrough(), timeoutMs = deadline - Date.now()
+    const lost = await lostTips(ctx, deadline), between = new PassThrough(), timeoutMs = deadline - Date.now()
+    state.missing += lost.ids.size + lost.broken
     const onList = byLine(line => {
-      if (line.startsWith('?')) state.missing++
-      else return `${line}\n`
+      if (!line.startsWith('?')) return `${line}\n`
+      if (!lost.ids.has(line.slice(1))) state.missing++
     }, async part => { if (!between.write(part)) await hasRoom(between) })
     const onChecked = byLine(line => {
       const [, oid, size, path] = line.match(/^([0-9a-f]+) blob (\d+) ?(.*)$/s) ?? []
@@ -151,7 +152,7 @@ export function savedTexts(ctx, deadline) {
     }, part => { lines.push(part); more.ring() })
     const stop = give => piece => { if (isLeft) throw STOP; return give(piece) }
     // Both in one tick, as chains of git calls have to be.
-    const listing = ctx.repo.git(['rev-list', '--objects', '--all', '--reflog', '--missing=print'], { onStdout: stop(onList), timeoutMs })
+    const listing = ctx.repo.git(['rev-list', '--objects', ...lost.without, '--all', '--reflog', '--missing=print'], { onStdout: stop(onList), timeoutMs })
     const checking = ctx.repo.git(['cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize) %(rest)', '--buffer'], { input: between, onStdout: stop(onChecked), timeoutMs })
     try { await Promise.all([listing.finally(() => between.end()), checking]) } finally { between.destroy() }
   }
@@ -182,6 +183,21 @@ export function savedTexts(ctx, deadline) {
     } finally { isLeft = true }
   }
   return { state, texts: read(), isListed: () => isWhole, versionsOf: paths => lines.flatMap(part => [...versionsIn(part)].filter(({ path }) => paths.has(path))) }
+}
+
+// {ids: Set, broken, without}: the tips that this clone does not hold, how many refs git cannot read at all, and what
+// rev-list needs in front of --all to go on without them. Before 2.45 it ends at the first one, and
+// --ignore-missing alone does not help with a tag whose commit is gone.
+async function lostTips({ repo }, deadline) {
+  let broken = 0
+  const onWarnings = text => { broken += text.match(/^warning: ignoring broken ref /gm)?.length ?? 0 }
+  const listed = (await repo.git(['for-each-ref', '--format=%(objectname) %(refname)'], { onWarnings, timeoutMs: deadline - Date.now() })).split('\n').filter(Boolean)
+  // The commit of a worktree without a branch is in no ref.
+  const tips = [...listed, ...repo.worktrees.filter(w => w.head).map(w => w.head)].map(line => line.split(' '))
+  // ^{} is what a tag leads to.
+  const types = tips.length ? (await repo.git(['cat-file', '--batch-check=%(objecttype)'], { input: tips.map(([oid]) => `${oid}^{}\n`).join(''), timeoutMs: deadline - Date.now() })).split('\n') : []
+  const lost = tips.filter((_, i) => !/^[a-z]+$/.test(types[i])), named = lost.filter(([, ref]) => ref)
+  return { ids: new Set(lost.map(([oid]) => oid)), broken, without: lost.length || broken ? ['--ignore-missing', ...named.map(([, ref]) => `--exclude=${ref}`)] : [] }
 }
 
 const versionsIn = part => part.split('\n').slice(0, -1).map(line => { const at = line.indexOf(' '); return { oid: line.slice(0, at), path: nameOf(line.slice(at + 1)) } })

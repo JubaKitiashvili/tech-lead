@@ -85,7 +85,7 @@ test('a file of the owner outside the repository is an edit, whatever quick coul
   for (const path of ['.mcp.json', 'a/~/.mcp.json', '']) assert.equal(nextFor('pin', { path }, { quickReady: true }).kind, 'quick', path)
 })
 
-test('the path of a file on this Mac is shown as it is, and a secret in one is not', () => {
+test('the path of a file on this computer is shown as it is, and a secret in one is not', () => {
   const step = path => {
     const f = finding({ check: 'x', group: 'security', rule: 'r', path, target: { wt: null, name: 'x' }, evidence: ['abcdef0123456789'], count: 1, text: 't', fix: 'pin', cls: 'convenient' })
     return nextFor(f.fix, { path: f.path }).text

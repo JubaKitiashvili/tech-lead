@@ -13,7 +13,7 @@ import { URL } from './work-fixture.mjs'
 
 const N = 3000, TIMES = 10
 const saved = state => fs.readdirSync(state, { recursive: true, withFileTypes: true }).filter(e => e.isFile() && e.parentPath.endsWith('/checks')).length
-// Here a limit of 9 s would only say how busy this Mac is, so it is wide, and the time is compared with that of as many
+// Here a limit of 9 s would only say how busy this computer is, so it is wide, and the time is compared with that of as many
 // files that nobody has to read.
 async function scan(r, env) {
   const { code, out } = await cli(['scan', 'security', '--quick', '--dir', r.dir], env, { checks: CHECKS.map(unhurried), limitMs: 60000 })

@@ -4,7 +4,7 @@
 //
 // statusOf(ctx, worktree) -> Promise<Status>, made once per scan and worktree:
 //   {isClean        nothing changed, nothing untracked, nothing hidden: as `git worktree remove` sees it
-//    changed        [{path, oid, isStaged, isMoved}]: tracked and not deleted. oid: the staged version. isStaged:
+//    changed        [{path, oid, isStaged, isMoved}]: tracked and not deleted, no .DS_Store. oid: the staged version. isStaged:
 //                   only that one is left. isMoved: nothing but its name is new, as after `git mv`
 //    filtered       [path]: look changed, but a filter (Git LFS) decides that, and the scan runs none
 //    untracked      [path], at most MAX_LOOKS, and `untrackedCount`: without folders and files of tools
@@ -25,6 +25,8 @@ const MADE = /(?:^|\/)(node_modules|\.venv|venv|__pycache__|\.next|\.nuxt|\.expo
 // Beside the skills, agents, prompts and commands that the owner writes.
 const MADE_BY_AGENTS = /(?:^|\/)(\.(?:claude|codex|agents|cursor|gemini|opencode|windsurf))\/(?:settings\.local\.json$|(?:worktrees|logs?|sessions?|[^/]*caches?)(?:\/|$))/
 const MADE_FILE = /(?:^|\/)(\.DS_Store)$|\.(?:log|pyc)$/
+// The Finder writes it anew whenever a folder is looked at. Of all that tools write only this is no work when git tracks it too.
+const FINDER = /(?:^|\/)\.DS_Store$/
 const MAX_LOOKS = 40000
 const LOOKS_PER_TURN = 500
 const MAX_EVIDENCE = 200
@@ -52,6 +54,7 @@ async function readStatus(ctx, { path: folder }) {
     } else if (kind === '1' || kind === 'u') {
       const fields = entry.split(' '), [staged, here] = fields[1]
       const file = fields.slice(kind === 'u' ? 10 : 8).join(' ')
+      if (FINDER.test(file)) return
       if (kind === '1' && (here === 'D' ? staged === '.' : staged === 'D')) { deleted.add(fields[6]); return }
       changed.push({ path: file, oid: fields[7], isStaged: kind === '1' && here === 'D', isAdded: staged === 'A' && here === '.' })
     }

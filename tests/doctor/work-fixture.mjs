@@ -1,11 +1,11 @@
 // tests/doctor/work-fixture.mjs
 // What the tests of the checks for work that exists only on this disk share. Every age is counted from
-// NOW. The remotes are real bare repositories, and get an address outside this Mac when all pushes
+// NOW. The remotes are real bare repositories, and get an address outside this computer when all pushes
 // are done.
 //
 // NOW, DAY, URL; ago(days) -> an ISO date; lines(n, {index: text}?) -> a text of n lines
 // cloned(t, files?) -> the repo of makeRepo, whose main was pushed 100 days ago, with remote (its folder) and
-//   away(url = URL): from now on its remote is outside this Mac. clonedPlain(t): one whose path cleaning
+//   away(url = URL): from now on its remote is outside this computer. clonedPlain(t): one whose path cleaning
 //   leaves as it is, so that a command with it is shown
 // copied(t, repo): a copy of one that cloned made, with a remote of its own
 // save(r, days, files, msg?) commits files `days` ago; branch(r, name, [[days, files]], from?) does so on a new
@@ -20,7 +20,7 @@
 //   one finding, with nothing left open; none(...): neither
 // losesNothing(r, f, {onRemote?}?): runs the command that f offers. Every commit, folder and file version that
 //   anything in the git folder led to before (a branch, a tag, a stash, a HEAD or a log) must still be led to.
-//   onRemote: the address outside this Mac is replaced by the real remote for it
+//   onRemote: the address outside this computer is replaced by the real remote for it
 // next(f) -> its next step; names(f, ...names) and lacks(f, ...texts): what its text has and has not
 import assert from 'node:assert/strict'
 import fs from 'node:fs'

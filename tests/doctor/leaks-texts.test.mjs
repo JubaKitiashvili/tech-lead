@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { currentTexts, savedTexts } from '../../scripts/lib/doctor/checks/leak-texts.mjs'
-import { fakeHome, makeRepo } from './fixture.mjs'
+import { beside, fakeHome, makeRepo } from './fixture.mjs'
 import { scanIn } from './scan-fixture.mjs'
 
 const soon = () => Date.now() + 60000
@@ -66,6 +66,29 @@ test('saved versions: big and UTF-16 texts and those that this clone does not ho
   assert.deepEqual([shown(found), found.state], [['kept: kept', 'this is missing: named'], { big: 1, utf16: 1, missing: 1, listed: 4, searched: 4, isWhole: true }])
 })
 
+// Before 2.45 git ends the list of all versions at the first tip that it does not hold.
+test('saved versions: a damaged tip is counted, and all others are read, what its reflog knows too', async t => {
+  const DAMAGE = {
+    'a branch': file => fs.rmSync(file),
+    'a branch, its commit is empty': file => { fs.chmodSync(file, 0o644); fs.writeFileSync(file, '') },
+    'a branch, itself empty': (file, r) => fs.writeFileSync(path.join(r.dir, '.git/refs/heads/bad'), ''),
+    'a tag': (file, r) => { r.git('tag', 'v1', 'bad'); r.git('branch', '-q', '-D', 'bad'); fs.rmSync(file) },
+    'an annotated tag': (file, r) => { r.git('tag', '-a', '-m', 'one', 'v1', 'bad'); r.git('branch', '-q', '-D', 'bad'); fs.rmSync(file) },
+    'a worktree without a branch': (file, r) => { r.git('worktree', 'add', '-q', '--detach', beside(r, 'other'), 'bad'); r.git('branch', '-q', '-D', 'bad'); fs.rmSync(file) },
+    'a branch, and a commit that a whole one needs': (file, r) => { r.git('checkout', '-q', '-b', 'above', 'bad'); r.write('above', 'above'); r.commit('above'); r.git('checkout', '-q', 'main'); fs.rmSync(file) },
+  }
+  for (const [what, damage] of Object.entries(DAMAGE)) {
+    const r = makeRepo(t, { files: { a: 'a' } })
+    r.git('checkout', '-q', '-b', 'healthy'); r.write('healthy', 'healthy'); r.commit('healthy')
+    r.git('checkout', '-q', '-b', 'bad', 'main'); r.write('earlier', 'earlier'); r.commit('earlier'); r.write('last', 'last'); const tip = r.commit('last')
+    r.git('checkout', '-q', 'main')
+    damage(path.join(r.dir, '.git/objects', tip.slice(0, 2), tip.slice(2)), r)
+    const found = await read(t, r, savedTexts), texts = shown(found)
+    for (const text of ['a: a', 'healthy: healthy', 'earlier: earlier']) assert.ok(texts.includes(text), `${what}: ${text}`)
+    assert.deepEqual([found.state.missing, found.state.isWhole, found.state.why], [1, true, undefined], what)
+  }
+})
+
 test('saved versions: none in an empty repository, and after the deadline an end without an error', async t => {
   const empty = await read(t, makeRepo(t, { commit: false }), savedTexts)
   assert.deepEqual([empty.texts, empty.state.isWhole], [[], true])
@@ -81,6 +104,7 @@ test('a long list that is read slowly leaves no listener behind', async t => {
   const piece = Buffer.from(`${'0'.repeat(40)} ${'x'.repeat(200)}\n`.repeat(1000))
   let read = 0
   const git = async ([command], { onStdout, input }) => {
+    if (!onStdout) return ''
     if (command === 'rev-list') for (let i = 0; i < 30; i++) await onStdout(piece)
     else for await (const part of input) { read += part.length; await new Promise(setImmediate) }
   }

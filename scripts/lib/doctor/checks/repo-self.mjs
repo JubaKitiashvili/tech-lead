@@ -1,5 +1,5 @@
 // scripts/lib/doctor/checks/repo-self.mjs
-// The check `self-running`: what the tracked files of the repository start on this Mac as soon as Claude Code is
+// The check `self-running`: what the tracked files of the repository start on this computer as soon as Claude Code is
 // opened in it. It counts and names the places. It does not judge what a command does, with one exception: a
 // command that downloads a program and runs it at once.
 //
@@ -178,7 +178,7 @@ function summary(ctx, target, things) {
   const running = things.filter(({ kind }) => kind !== 'variable'), names = [...new Set(things.map(({ name }) => name && shownName(name)).filter(Boolean))]
   const others = things.length - running.length, files = [...new Set(things.map(({ file }) => file))]
   const kinds = [...Map.groupBy(running, ({ kind }) => kind)].map(([kind, list]) => count(list.length, ...KINDS[kind])).join(', ')
-  const text = running.length ? `This repository can run ${count(running.length, 'thing')} on this Mac by itself when Claude Code is opened in it: ${kinds}` : 'This repository sets variables for Claude Code by itself'
+  const text = running.length ? `This repository can run ${count(running.length, 'thing')} on this computer by itself when Claude Code is opened in it: ${kinds}` : 'This repository sets variables for Claude Code by itself'
   return [finding({
     check: 'self-running', group: 'security', rule: 'runs', target, count: running.length || others, evidence: proof(ctx, things.map(thing => hashOf(ctx, thing))), cls: 'convenient', fix: 'review',
     seen: { files: files.slice(0, 20), variables: names.slice(0, 20) },
@@ -194,7 +194,7 @@ function downloads(ctx, target, things) {
     const placed = someOf(list, ({ kind, line }) => `${WHAT[kind]}${line ? `, line ${line}` : ''}`)
     return finding({
       check: 'self-running', group: 'security', rule: 'download', path: file, target, line: list.find(({ line }) => line)?.line, count: list.length, evidence: proof(ctx, list.map(thing => hashOf(ctx, thing))), cls: 'important', fix: 'pin',
-      text: `${count(list.length, 'command')} in ${fileNamed(file)} ${list.length === 1 ? 'downloads a program and runs' : 'download a program and run'} it at once, so a server elsewhere decides what runs on this Mac: ${placed}`,
+      text: `${count(list.length, 'command')} in ${fileNamed(file)} ${list.length === 1 ? 'downloads a program and runs' : 'download a program and run'} it at once, so a server elsewhere decides what runs on this computer: ${placed}`,
       fixFacts: { steps: `after your yes, save that program in the repository, read it, and let ${fileNamed(file)} start this copy` },
     })
   })

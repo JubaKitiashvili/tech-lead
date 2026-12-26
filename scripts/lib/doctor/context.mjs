@@ -38,11 +38,11 @@
 //                its staged version when that differs (of a file in conflict, all of them), up to
 //                1 MB each. refused: the `why` of readInside for what was not read, the staged
 //                version included. Only 'missing' is no gap
-//   onRemotes(oid)    Promise<{on: [remote], unsure}>, for `values`: the remotes outside this Mac
+//   onRemotes(oid)    Promise<{on: [remote], unsure}>, for `values`: the remotes outside this computer
 //                that hold this version (any object id), as owner/repo or a hash, or held it before
 //                a force-push, as far as this clone knows. unsure: one of them may hold it and
 //                cannot be asked, or only a tag reaches it, or a branch (its earlier tips
-//                included) whose upstream outside this Mac is gone or has no tracking ref
+//                included) whose upstream outside this computer is gone or has no tracking ref
 //   resolveSshHost    for parseRemote: the answers of ssh that this scan uses everywhere
 //   allowed(what)     the owner's yes: 'npm-names'
 //   saved(check)      Finding[]: what earlier scans saved for this check and is still open, without the dismissed ones
@@ -255,7 +255,7 @@ async function stagedText(repo, oid) {
 
 // ---------------------------------------------------------------- what a remote holds
 
-// {remotes: [{name, has(oid), isWhole}], maybe(oid)}: what each remote outside this Mac holds, and what
+// {remotes: [{name, has(oid), isWhole}], maybe(oid)}: what each remote outside this computer holds, and what
 // was perhaps pushed although none of them is known to hold it.
 async function heldOutside(scan, { git }) {
   const offsite = scan.repo.remotes.filter(r => [r.url, ...r.pushUrls].some(isOffsite))
@@ -270,7 +270,7 @@ async function heldOutside(scan, { git }) {
 }
 
 // {tips, isWhole}: what was perhaps pushed, one id per line: the tags, when there is a remote that could have them, and the
-// tips, now and earlier, of the local branches that follow a branch outside this Mac which has no
+// tips, now and earlier, of the local branches that follow a branch outside this computer which has no
 // tracking ref: a pull request that was merged and deleted (the reflog went with the ref), one that was
 // checked out by its number, or a branch at an address without a name. isWhole: git can read all of these refs and tips.
 async function tipsPushed(git, remotes) {
@@ -301,7 +301,7 @@ async function tipsPushed(git, remotes) {
   return { tips: Buffer.concat([lines(tips, 1), earlier]), isWhole: tips.length === wanted.length && broken.every(isOwn) }
 }
 
-// [{name, has(oid), isWhole}], one for each address outside this Mac. isWhole: what is not in it is not there, as far as
+// [{name, has(oid), isWhole}], one for each address outside this computer. isWhole: what is not in it is not there, as far as
 // this clone knows.
 async function objectsAt(scan, git, { url, pushUrls, refs, ownRefs }) {
   const { repo, store, resolveSshHost } = scan

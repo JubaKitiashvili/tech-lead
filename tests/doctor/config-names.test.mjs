@@ -177,7 +177,7 @@ test('a tracked env file with one shipped key is one item, says that it ships, a
   assert.deepEqual(findings.map(f => [f.cls, f.values[0].shipped]), [['urgent', true]])
   const { kind, text } = next(findings[0])
   assert.equal(kind, 'edit')
-  assert.equal(text, "after your yes, take .env out of git, keep it on this Mac and add it to .gitignore; revoke the key that ships, pushed or not, and give the new one a name without the public prefix and use it only on a server")
+  assert.equal(text, "after your yes, take .env out of git, keep it on this computer and add it to .gitignore; revoke the key that ships, pushed or not, and give the new one a name without the public prefix and use it only on a server")
   // Beside a key that does not ship, and when nothing ships.
   r.write('.env', `${name}=${anthropic()}\nDB_PASSWORD=${password()}\n`); r.commit('two')
   const step = async () => { const { findings: [f] } = await lookFor(t, r, [ID, 'tracked-secrets']); return next(f).text }

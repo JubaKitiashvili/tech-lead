@@ -166,7 +166,7 @@ test('onRemotes: which remotes hold a version, as far as this clone knows', asyn
   assert.deepEqual(await none.ctx.onRemotes(old), { on: [], unsure: false })
 
   pushed(r, 'https://github.com/Me/App.git', { commit: pushedCommit })
-  pushed(r, beside(r, 'backup'), { name: 'backup' }) // on this Mac: it does not count
+  pushed(r, beside(r, 'backup'), { name: 'backup' }) // on this computer: it does not count
   const one = (await scanIn(r.dir, env)).ctx
   // Also a version that is no longer in the newest pushed commit.
   assert.deepEqual(await Promise.all([old, pushedOid, local].map(one.onRemotes)), [{ on: ['me/app'], unsure: false }, { on: ['me/app'], unsure: false }, { on: [], unsure: false }])
@@ -215,10 +215,10 @@ test('onRemotes: git notes which commits were pushed, so also what is at a push 
   const at = (...on) => ({ on, unsure: true })
   push('https://github.com/me/Mirror')
   assert.deepEqual(await ask(), [{ on: ['me/app', 'me/mirror'], unsure: false }, at('me/mirror'), at('me/mirror'), at()])
-  // A push goes to all of them; a folder on this Mac and a word that switches pushing off are no place outside.
+  // A push goes to all of them; a folder on this computer and a word that switches pushing off are no place outside.
   push('git@github.com:me/mirror.git', 'https://github.com/me/app', '/srv/copy', 'no_push')
   assert.deepEqual(await ask(), [{ on: ['me/app', 'me/mirror'], unsure: false }, { on: ['me/app', 'me/mirror'], unsure: false }, { on: ['me/app', 'me/mirror'], unsure: false }, at()])
-  // Fetched from a folder on this Mac.
+  // Fetched from a folder on this computer.
   r.git('config', 'remote.origin.url', '/srv/copy'); push('https://github.com/me/mirror')
   assert.deepEqual(await ask(), [{ on: ['me/mirror'], unsure: false }, { on: ['me/mirror'], unsure: false }, { on: ['me/mirror'], unsure: false }, at()])
   // Refs that another remote writes too say nothing.
@@ -328,7 +328,7 @@ test('onRemotes: a key that only a gone branch or a tag held whose tip cannot be
   }
 })
 
-test('onRemotes: a damaged branch that follows nothing outside this Mac makes nobody unsure', async t => {
+test('onRemotes: a damaged branch that follows nothing outside this computer makes nobody unsure', async t => {
   const { env } = fakeHome(t), r = makeRepo(t, { files: { 'a.txt': 'a\n' } })
   pushed(r, 'https://github.com/me/app')
   r.git('checkout', '-q', '-b', 'own'); r.write('a.txt', 'lost\n'); const tip = r.commit('lost')
@@ -519,6 +519,15 @@ test('fetch: only for a check that says so, and it ends with the check', async t
   await runChecks(scan.ctx, [fakeCheck('leaver', async ctx => { ctx.fetch('https://example.com/3'); return NOTHING }, { needsNetwork: true })])
   await wait(20)
   assert.equal(signals.length, 2)
+})
+
+test('a check that begins after the end of the scan is not in time, and node has no negative timer to warn of', async t => {
+  const scan = await scanIn(makeRepo(t).dir, fakeHome(t).env, { limitMs: 2000 }), warnings = [], onWarning = warning => warnings.push(warning.name)
+  process.on('warning', onWarning)
+  t.after(() => process.off('warning', onWarning))
+  await wait(2100)
+  const { notChecked } = await inCheck(scan, () => wait(1000))
+  assert.deepEqual([notChecked.map(({ reason }) => reason), warnings], [['timeout'], []])
 })
 
 test('fetch: the time that ends while the answer is read is TIMEOUT too', async t => {

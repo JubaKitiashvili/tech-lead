@@ -61,7 +61,7 @@ const NOT_RATED = 'not rated'
 const HASH = /^[0-9a-f]{8,64}$/
 const SLUG = /^[\w.-]{1,100}\/[\w.-]{1,100}$/
 const PLAIN_WORDS = /^(?=.{1,40}$)[A-Za-z][a-z]*(?:(?:_|(?=[A-Z]))[A-Za-z][a-z]*)*$/
-export const NO_COPY = 'no copy found outside this Mac, as far as this clone knows'
+export const NO_COPY = 'no copy found outside this computer, as far as this clone knows'
 const MAX_TEXT = 500
 
 const higher = (scale, a, b) => (scale.indexOf(a) >= scale.indexOf(b) ? a : b)
@@ -267,7 +267,7 @@ function withoutLaterChecks(findings, order) {
 // Out of git is not enough for a key that everybody has who has the app.
 function withStepForShipped(f) {
   if (f.fix !== 'ignore-file') return f
-  const n = f.values.filter(v => v.shipped).length, first = `after your yes, take ${f.path || 'the file'} out of git, keep it on this Mac and add it to .gitignore`
+  const n = f.values.filter(v => v.shipped).length, first = `after your yes, take ${f.path || 'the file'} out of git, keep it on this computer and add it to .gitignore`
   const revoke = n === 1 ? 'revoke the key that ships, pushed or not, and give the new one a name without the public prefix and use it only on a server'
     : 'revoke the keys that ship, pushed or not, and give the new ones names without the public prefix and use them only on a server'
   return { ...f, fixFacts: { ...f.fixFacts, steps: `${first}; ${revoke}${n < f.values.length ? '; revoke the others if the file was ever pushed' : ''}` } }

@@ -45,7 +45,7 @@ test('what a tracking ref of a remote that cannot be pushed to holds is not only
   branch(r, 'work', [[29, { 'y.txt': 'y\n' }]]); r.git('checkout', '-q', '--detach', 'upstream/main'); save(r, 20, { 'y.txt': 'y\n' }); r.git('update-ref', 'refs/remotes/upstream/main', 'HEAD'); r.git('checkout', '-q', 'main')
   r.write('base.txt', 'stashed\n'); gitAt(r, 30, 'stash', 'push', '-q'); r.git('update-ref', 'refs/remotes/upstream/wip', 'stash@{0}')
   await none(t, r, ['unpushed', 'stashes'])
-  // When a push goes to a folder on this Mac, such a ref proves nothing.
+  // When a push goes to a folder on this computer, such a ref proves nothing.
   r.git('init', '-q', '--bare', beside(r, 'backup.git')); r.git('remote', 'set-url', '--push', 'upstream', beside(r, 'backup.git'))
   for (const push of [beside(r, 'backup.git'), 'ssh://git@localhost/backup/r.git', 'ext::git-receive-pack /backup/r.git']) {
     r.git('remote', 'set-url', '--push', 'upstream', push)

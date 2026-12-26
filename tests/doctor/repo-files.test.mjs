@@ -1,5 +1,5 @@
 // tests/doctor/repo-files.test.mjs
-// self-running: what the tracked files start on this Mac; and all three checks for the files of the repository
+// self-running: what the tracked files start on this computer; and all three checks for the files of the repository
 // through the whole command.
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -42,7 +42,7 @@ test('each kind of thing that starts by itself is counted, with its file; nothin
     r.git('add', '-f', file) // the owner's own ignore file may name it
     const f = await one(t, r, ID)
     assert.deepEqual([f.rule, f.cls, f.count], ['runs', 'convenient', 1], kind)
-    assert.match(f.text, /^This repository can run 1 thing on this Mac by itself/)
+    assert.match(f.text, /^This repository can run 1 thing on this computer by itself/)
     assert.ok(f.text.includes(`: 1 ${kind.replace(/ +$| [a-z]+[A-Z]\w+$/, '')}`) && f.text.includes(`'${file}'`), f.text)
     noLeak(secret, JSON.stringify(f), JSON.stringify(next(f)))
     assert.doesNotMatch(JSON.stringify([f, next(f)]), /malware/i)

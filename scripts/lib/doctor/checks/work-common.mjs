@@ -6,7 +6,7 @@
 //                   important (90 days)
 // QUICK             the fields that all six checks have in common
 // shared(ctx, name, make) -> Promise: make() once per scan, for all checks that ask for name
-// remotesOf(repo) -> {offsite, usable, unusable, holding, args}: the remotes outside this Mac; those of them
+// remotesOf(repo) -> {offsite, usable, unusable, holding, args}: the remotes outside this computer; those of them
 //                   whose tracking refs say what is there, and the others; holding: [{name, refs}], those
 //                   where a commit below such a ref is surely not only on this disk, which can be true of an
 //                   unusable one too; args: `--remotes=<name>` of these

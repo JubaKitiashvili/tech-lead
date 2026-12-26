@@ -410,7 +410,7 @@ test('exposure: no remote, one that could not be asked, two remotes', t => {
     s.saveTarget('leaks', FILES, [secret({ values: [value(1, more)] })])
     const f = one(s.list())
     assert.equal(f.values[0].exposure, want, JSON.stringify(more))
-    assert.equal(f.text, want === 'here' ? 'A key in src/config.js; no copy found outside this Mac, as far as this clone knows' : 'A key in src/config.js')
+    assert.equal(f.text, want === 'here' ? 'A key in src/config.js; no copy found outside this computer, as far as this clone knows' : 'A key in src/config.js')
   }
 })
 

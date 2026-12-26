@@ -9,7 +9,7 @@ import { fakeHome, makeRepo } from './fixture.mjs'
 import { fakeCheck } from './scan-fixture.mjs'
 
 const h = seed => sha256Hex(`h${seed}`).slice(0, 16)
-const NO_COPY = '; no copy found outside this Mac, as far as this clone knows'
+const NO_COPY = '; no copy found outside this computer, as far as this clone knows'
 const HISTORY = { wt: null, name: 'history' }, PUSHED = { on: ['me/app'] }
 const value = (seed, more) => ({ hash: h(seed), certainty: 'certain', on: [], ...more })
 const at = (path, seeds, { more, ...rest } = {}) => target => finding({

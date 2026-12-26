@@ -300,7 +300,7 @@ function textOfMalware(item, n, bad) {
 }
 
 const stepsOfMalware = (item, bad) =>
-  `remove ${some(bad.map(label), { max: 2 })}${bringer(item, bad[0])}: known malware; then renew every login and key that was on this Mac while it was installed`
+  `remove ${some(bad.map(label), { max: 2 })}${bringer(item, bad[0])}: known malware; then renew every login and key that was on this computer while it was installed`
 
 const stepsOfOwn = (item, parts, adviceOf, { isNewMajor }) =>
   `${stepOf(item, parts[0], adviceOf(parts[0]) ?? { isUnknown: true }, isNewMajor)}${parts.length > 1 ? `; ${count(parts.length - 1, 'other version')} of it too` : ''}`

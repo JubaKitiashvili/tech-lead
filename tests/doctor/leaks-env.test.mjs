@@ -21,7 +21,7 @@ test('the password in an .env that was committed and later deleted, also on anot
   const { findings, notChecked } = await found(t, r)
   assert.deepEqual(notChecked, [])
   assert.deepEqual(findings.map(f => [f.path, f.cls, f.line, f.count, f.values[0].seen.name]).sort(), [['.env', 'convenient', 2, 1, 'DB_PASSWORD'], ['api/.env.production', 'convenient', 1, 1, 'DB_PASSWORD']])
-  assert.match(findings.find(f => f.path === '.env').text, /^Old versions of '\.env' hold what looks like a secret, value under a secret name \(1 in all\); no copy found outside this Mac/)
+  assert.match(findings.find(f => f.path === '.env').text, /^Old versions of '\.env' hold what looks like a secret, value under a secret name \(1 in all\); no copy found outside this computer/)
   noLeak(password('db'), JSON.stringify(findings))
 })
 

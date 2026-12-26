@@ -28,7 +28,7 @@ export const fakeCheck = (id, run, more = {}) => ({
 })
 
 // The limits of a check and of the programs that it starts are for the owner, who waits. What a test finds must not depend on
-// what else this Mac does.
+// what else this computer does.
 const WIDE_MS = 60000
 export const unhurried = check => ({
   ...check, timeoutMs: WIDE_MS, run: ctx => check.run({ ...ctx, tool: (name, args, options = {}) => ctx.tool(name, args, { ...options, timeoutMs: Math.max(options.timeoutMs ?? 0, WIDE_MS / 2) }) }),

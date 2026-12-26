@@ -50,7 +50,7 @@
 //   another repository, is prunable. savedBy: the folder is there, but git takes it for gone, and `git worktree prune`
 //   would remove its record; `git worktree <savedBy> <path>` prevents that. refs is 'refs/remotes/<name>/', or null when a ref below it
 //   does not prove that a commit is at url. holds is the same folder of refs, or null when one below it
-//   does not even prove that a commit is at some place outside this Mac. ownRefs is the same folder, or null when
+//   does not even prove that a commit is at some place outside this computer. ownRefs is the same folder, or null when
 //   more than a fetch from this remote and a push to it can write there.
 import { isUtf8 } from 'node:buffer'
 import crypto from 'node:crypto'

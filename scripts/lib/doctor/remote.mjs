@@ -2,7 +2,7 @@
 // What the address of a git remote says, and whether the tracking refs of a remote can be
 // believed. Nothing here opens a connection or a file.
 //
-// isOffsite(url) -> boolean: not a place on this Mac: neither a folder nor a server at an address of this Mac, such as
+// isOffsite(url) -> boolean: not a place on this computer: neither a folder nor a server at an address of this computer, such as
 //   localhost. An ssh name that the settings lead back here, and a command (`ext::`), are not told apart: areElsewhere.
 // isFolder(url) -> boolean: names a folder and no host.
 // parseRemote(url, resolveSshHost?) -> {kind: 'github'|'other-host'|'local'|'unparsed', host?,
@@ -15,7 +15,7 @@
 // samePlace(url, pushUrls, {env, roots, timeoutMs}) -> Promise<boolean>: every push URL surely
 //   leads to the repository at url. When in doubt, false.
 // areElsewhere(urls, {env, roots, timeoutMs}) -> Promise<boolean>: each of them surely leads to another computer:
-//   isOffsite, and neither a command nor this Mac under the name of a host. When in doubt, false.
+//   isOffsite, and neither a command nor this computer under the name of a host. When in doubt, false.
 // hasPlainRefs(name, settings) -> boolean: refs/remotes/<name>/ is written by the usual fetch
 //   rule of this remote and by nothing else. settings: [[key, value]] of the remote.* settings.
 import os from 'node:os'
@@ -41,7 +41,7 @@ export function isFolder(url) {
   return host === undefined || host.length < 2
 }
 
-export const isOffsite = url => !isFolder(url) && !isThisMac(splitAddress(url)?.host ?? '')
+export const isOffsite = url => !isFolder(url) && !isThisComputer(splitAddress(url)?.host ?? '')
 
 function hasCredential(url) {
   const login = url.match(/^([a-z][a-z0-9+.-]*):\/\/([^/?#]*)@/i)
@@ -146,7 +146,7 @@ export async function samePlace(url, pushUrls, { env, roots, timeoutMs }) {
   return want !== null && others.every(p => placeOf(p) === want)
 }
 
-const isThisMac = host => {
+const isThisComputer = host => {
   // In the short form a port stands in the brackets: [localhost:2222].
   const name = host.replace(/^\[(.*)\]$/, '$1').replace(/^([^:]+):\d+$/, '$1').toLowerCase().replace(/\.$/, ''), own = os.hostname().toLowerCase().replace(/\.local$/, '')
   return /(?:^|\.)localhost$|^127\.|^0(?:\.|$)|^::1?$|^::ffff:(?:127\.|7f)/.test(name) || name.replace(/\.local$/, '') === own
@@ -156,9 +156,9 @@ export async function areElsewhere(urls, { env, roots, timeoutMs }) {
   const resolve = await sshHosts(urls, { env, roots, timeoutMs })
   return urls.every(url => {
     const at = isOffsite(url) ? splitAddress(url) : null, host = at?.host.replace(/^\[(.*)\]$/, '$1')
-    if (!host || isThisMac(host)) return false
+    if (!host || isThisComputer(host)) return false
     const { found, unsure } = locate(url, resolve)
-    return found.kind !== 'unparsed' && !unsure && (!isSsh(at.scheme) || FORGES.has(host) || !isThisMac(resolve(host).host ?? resolve(host)))
+    return found.kind !== 'unparsed' && !unsure && (!isSsh(at.scheme) || FORGES.has(host) || !isThisComputer(resolve(host).host ?? resolve(host)))
   })
 }
 
