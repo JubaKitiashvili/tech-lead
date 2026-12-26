@@ -4,10 +4,12 @@ import assert from 'node:assert/strict'
 import { generateKeyPairSync } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { judgeHit } from '../../scripts/lib/doctor/checks/leak-judge.mjs'
+import { LEAKS } from '../../scripts/lib/doctor/checks/leaks.mjs'
 import { json, kinds, made, noLeak, password, privateKey, token } from './config-fixture.mjs'
 import { beside, deletedBranch, fakeHome, makeRepo, pushed } from './fixture.mjs'
 import { NEEDS, REAL } from './leaks-fixture.mjs'
-import { doctor } from './scan-fixture.mjs'
+import { doctor, scanIn } from './scan-fixture.mjs'
 import { look as lookFor, next, URL } from './work-fixture.mjs'
 
 const look = (t, r, options) => lookFor(t, r, 'leaks', { limitMs: 90000, ...options })
@@ -249,6 +251,15 @@ test('the licence key of JW Player is made for the browser: one line; another se
   const { findings, collapsed } = await open(t, makeRepo(t, { files }))
   assert.deepEqual(findings.map(f => [f.path, f.line, f.count]), [['web/other.js', 2, 1]])
   assert.deepEqual(collapsed, [{ text: "2 licence keys of JW Player, which are made for the browser ('web/embed.html', 'web/other.js' and 'web/player.js')", count: 2 }])
+})
+
+test('a value of a known format under the name of the player licence is an item', NEEDS, async t => {
+  const r = makeRepo(t, { files: { 'player.js': `jwplayer.key = "${token()}";\n` } }), { ctx } = await scanIn(r.dir, fakeHome(t).env, { limitMs: 90000 })
+  // Whatever rule finds it and tells its name.
+  for (const judge of [judgeHit, (hit, ...rest) => judgeHit(hit, ...rest).map(one => ({ ...one, name: 'jwplayer.key' }))]) {
+    const { done, collapsed } = await LEAKS.run(ctx, { judge })
+    assert.deepEqual([done.map(({ findings }) => findings.map(f => [f.path, f.values.map(v => v.certainty)])), collapsed], [[[['player.js', ['certain']]], [['player.js', ['certain']]]], []])
+  }
 })
 
 test('shell lines that take an address apart hold no password, a real address on such a line does', NEEDS, async t => {

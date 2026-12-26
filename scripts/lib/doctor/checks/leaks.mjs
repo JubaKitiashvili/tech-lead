@@ -32,7 +32,8 @@ const AT_ONCE = 50 // hits between two looks at the clock
 const FIREBASE = /(?:^|\/)(?:google-services\.json|GoogleService-Info\.plist|firebase_options\.dart)$/i
 const PUBLIC = [
   { isOne: (path, { kind, value }) => FIREBASE.test(path) && kind === 'google-key' && value.startsWith('AIza'), told: n => `${count(n, 'Google key')} in files of a Firebase client, which are made to be public` },
-  { isOne: (_, { name }) => /\bjwplayer\.key$/i.test(name ?? ''), told: n => `${count(n, 'licence key')} of JW Player, which ${n === 1 ? 'is' : 'are'} made for the browser` },
+  // Only what was judged by this name: a value that has the form of another key is that one.
+  { isOne: (_, { kind, certainty, name }) => kind === 'named-secret' && certainty !== 'certain' && /\bjwplayer\.key$/i.test(name ?? ''), told: n => `${count(n, 'licence key')} of JW Player, which ${n === 1 ? 'is' : 'are'} made for the browser` },
 ]
 
 export const LEAKS = {
