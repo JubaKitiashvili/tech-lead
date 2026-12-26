@@ -39,7 +39,8 @@
 // covers(judged, f) -> boolean: nothing about f is new or worse than in {evidence, values, cls}
 // joinRepeats(findings, order) -> Finding[]: without what another one already says. order: the
 //   check ids; the result does not depend on the order of the findings. ships: true when only
-//   another check has seen that a value ships with the app; finalText says it
+//   another check has seen that a value ships with the app; finalText says it. When the finding of that check
+//   goes, the one that stays gets its next step too, in fixFacts.steps
 // finalText(f) -> string: the text with its numbers, after joinRepeats and classify
 // rank(findings) -> Finding[]: class, certain before look, security before work, id
 import path from 'node:path'
@@ -247,11 +248,26 @@ function withoutLaterChecks(findings, order) {
     if (!f.values) continue
     const file = fileOf(f, isCurrent(f))
     if (!byFile.has(file)) byFile.set(file, [])
-    byFile.get(file).push({ at: at(f), hashes: new Set(f.values.map(v => v.hash)) })
+    byFile.get(file).push({ f, at: at(f), hashes: new Set(f.values.map(v => v.hash)) })
   }
-  const isSaid = (f, current) => byFile.get(fileOf(f, current))?.some(other => other.at < at(f) && f.values.every(v => other.hashes.has(v.hash)))
+  const saidBy = (f, current) => (byFile.get(fileOf(f, current)) ?? []).filter(other => other.at < at(f) && f.values.every(v => other.hashes.has(v.hash)))
+  const shipping = new Set()
   // What is in the files now never goes because of something older.
-  return findings.filter(f => !f.values || !(isSaid(f, true) || (!isCurrent(f) && isSaid(f, false))))
+  const left = findings.filter(f => {
+    const by = f.values ? [...saidBy(f, true), ...(isCurrent(f) ? [] : saidBy(f, false))] : []
+    if (by.length && f.values.some(v => v.shipped)) for (const other of by) shipping.add(other.f)
+    return !by.length
+  })
+  return left.map(f => (shipping.has(f) ? withStepForShipped(f) : f))
+}
+
+// Out of git is not enough for a key that everybody has who has the app.
+function withStepForShipped(f) {
+  if (f.fix !== 'ignore-file') return f
+  const n = f.values.filter(v => v.shipped).length, first = `after your yes, take ${f.path || 'the file'} out of git, keep it on this Mac and add it to .gitignore`
+  const revoke = n === 1 ? 'revoke the key that ships, pushed or not, and give the new one a name without the public prefix and use it only on a server'
+    : 'revoke the keys that ship, pushed or not, and give the new ones names without the public prefix and use them only on a server'
+  return { ...f, fixFacts: { ...f.fixFacts, steps: `${first}; ${revoke}${n < f.values.length ? '; revoke the others if the file was ever pushed' : ''}` } }
 }
 
 // An old version says nothing new about a value that is in the files now, unless it is worse there: a

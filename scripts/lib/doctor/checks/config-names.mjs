@@ -9,7 +9,7 @@
 import { finding } from '../finding.mjs'
 import { envLines } from '../secrets.mjs'
 import { appOf, isSamplePath, isTestPath } from '../test-paths.mjs'
-import { common, configFiles, findIn, hereTarget, judged, lookAt, NOT_LISTED, pause, resultOf, SECURITY, shownName, told } from './config-common.mjs'
+import { common, configFiles, ENV_FILE, findIn, hereTarget, judged, lookAt, NOT_LISTED, pause, resultOf, SECURITY, shownName, told } from './config-common.mjs'
 import { nameKind, PREFIX, PREFIXES } from './key-names.mjs'
 import { count, fileNamed, some, textOf } from './work-common.mjs'
 import { statusOf } from './work-files.mjs'
@@ -138,8 +138,8 @@ export const publicNames = {
     const findings = hard.slice(0, MAX_NAMES).map(name => nameFinding(ctx, target, name, code.uses.get(name), code.shipped.has(name)))
     if (code.isWhole) out.push({ target, findings })
     else if (findings.length) partial.push({ target, findings })
-    // tracked-secrets says the same of a file that both read.
-    const isSaid = ({ path: file, isRefused }) => isRefused && files.some(x => x.path === file && x.entry)
+    // tracked-secrets says the same of a file that both read; .env.json and .env.yml are none for it.
+    const isSaid = ({ path: file, isRefused }) => isRefused && ENV_FILE.test(file) && files.some(x => x.path === file && x.entry)
     return resultOf({ done: out, partial, gaps: [...gaps.filter(gap => !isSaid(gap)), ...code.gaps] }, isWhole ? [target, ...files.map(file => file.target)] : null, {
       collapsed: namesInOneLine(hard.slice(MAX_NAMES), code), notChecked: isWhole ? [] : [NOT_LISTED],
     })

@@ -285,6 +285,36 @@ test('a second remote that cannot be seen is said by its name and holds up nothi
   assert.deepEqual([findings, needs.map(n => n.text)], [[], ["the active gh account cannot see this repository, or it is gone (remote 'upstream')"]])
 })
 
+test('the repository that a remote pushes to is asked who can see it, and for nothing else', async t => {
+  const mirror = 'example-org/mirror', s = setUp(t, { answers: { ...ALL_CLEAN(SLUG, PRIVATE), [mirror]: ok(REPO({ full_name: mirror })) } }), { r } = s
+  const push = (...urls) => { try { r.git('config', '--unset-all', 'remote.origin.pushurl') } catch { /* none yet */ } for (const url of urls) r.git('config', '--add', 'remote.origin.pushurl', url) }
+  const asked = from => s.calls().slice(from).map(({ args }) => args[4]).filter(x => !x.startsWith(`repos/${SLUG}`))
+  push(`https://github.com/${mirror}.git`)
+  let { facts, notChecked, findings } = await s.run('github')
+  assert.deepEqual([facts.visibility, notChecked, findings], [{ [SLUG]: 'private', [mirror]: 'public' }, [], []])
+  assert.deepEqual(asked(0), [`repos/${mirror}`])
+  // The same repository in another form, and a word that switches pushing off.
+  let from = s.calls().length
+  push(`git@github.com:${SLUG}.git`, 'no_push')
+  ;({ facts, notChecked } = await s.run('github'))
+  assert.deepEqual([facts.visibility, notChecked, asked(from)], [{ [SLUG]: 'private' }, [], []])
+  // One that is not seen or has another name now is told apart from the one that is fetched from.
+  push('https://github.com/example-org/gone'); ({ notChecked } = await s.run('github'))
+  assert.deepEqual(notChecked.map(n => n.text), ["the active gh account cannot see this repository, or it is gone (push address of 'origin')"])
+  push('https://github.com/old-org/mirror'); s.answer({ ...ALL_CLEAN(SLUG, PRIVATE), 'old-org/mirror': ok(REPO({ full_name: mirror })) }); ({ findings } = await s.run('github'))
+  assert.deepEqual(findings.map(f => [f.rule, next(f).command]), [['renamed origin push', `git remote set-url --push origin https://github.com/${mirror}`]])
+  assert.match(findings[0].text, /^The repository that the remote 'origin' pushes to has another name/)
+  // An ssh name of the owner's, which only the push address has.
+  s.answer({ ...ALL_CLEAN(SLUG, PRIVATE), [mirror]: ok(REPO({ full_name: mirror })) }); push(`work:${mirror}`)
+  script(path.join(s.bin, 'ssh'), 'echo hostname github.com; echo user git; echo port 22'); ({ facts, notChecked } = await s.run('github'))
+  assert.deepEqual([facts.visibility[mirror], notChecked], ['public', []])
+  script(path.join(s.bin, 'ssh'), 'exit 255'); ({ notChecked } = await s.run('github'))
+  assert.deepEqual(notChecked.map(n => [n.reason, n.text.includes("the push address of 'origin'")]), [['ssh-name', true]])
+  // Fetched from elsewhere: only the push address is on GitHub.
+  r.git('config', 'remote.origin.url', 'https://example.com/o/r'); push(`https://github.com/${mirror}`); ({ facts, notChecked } = await s.run('github'))
+  assert.deepEqual([facts.visibility, notChecked.map(n => n.reason)], [{ [mirror]: 'public' }, ['other-host']])
+})
+
 test('remotes that are not on GitHub, that ssh does not explain, and none at all', async t => {
   const s = setUp(t, { url: 'https://example.com/o/r', answers: {} })
   let r = await s.run('github')
