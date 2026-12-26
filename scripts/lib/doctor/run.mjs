@@ -103,7 +103,7 @@ const offerOf = ({ skill, args = '', mode, text, command }) => ({ skill: line(sk
 async function runOne(scan, check) {
   const { ctx, cutAt, end } = contextFor(scan, check)
   let timer
-  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('late'), { code: 'TIMEOUT' })), cutAt - Date.now()) })
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('late'), { code: 'TIMEOUT' })), Math.max(0, cutAt - Date.now())) })
   const work = async () => {
     if (!(await check.applies(ctx))) return null
     if (scan.offline && check.needsNetwork) return OFFLINE
