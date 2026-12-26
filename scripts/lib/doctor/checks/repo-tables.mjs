@@ -13,15 +13,17 @@ import { pause, SECURITY, shownName } from './config-common.mjs'
 import { eachText, fileTarget, gapsTold, hereHash, proof, someOf, trackedFiles } from './repo-common.mjs'
 import { count, fileNamed } from './work-common.mjs'
 
-const MIGRATION = /(?:^|\/)supabase\/migrations\/[^/]+\.sql$/i
+// Supabase applies only files named <timestamp>_name.sql and skips the others.
+const FILE = /(?:^|\/)supabase\/migrations\/[^/]+$/i, APPLIED = /\/\d+_[^/]*\.sql$/
+const isMigration = file => FILE.test(file) && APPLIED.test(file)
 const MAX_NAMED = 5
 
 export const supabaseRls = {
   ...SECURITY, id: 'supabase-rls',
   async run(ctx) {
-    const { files, gaps, isWhole } = await trackedFiles(ctx, { isWanted: file => MIGRATION.test(file), isFolder: file => /(?:^|\/)supabase(?:\/migrations)?$/i.test(file) })
+    const { files, gaps, isWhole } = await trackedFiles(ctx, { isWanted: isMigration, isFolder: file => /(?:^|\/)supabase(?:\/migrations)?$/i.test(file) })
     const folderOf = file => file.slice(0, file.lastIndexOf('/')), folders = new Map()
-    for (const { path } of [...files, ...gaps.filter(gap => MIGRATION.test(gap.path))]) folders.set(folderOf(path), tables())
+    for (const { path } of [...files, ...gaps.filter(gap => isMigration(gap.path))]) folders.set(folderOf(path), tables())
     await eachText(ctx, files, async (file, text) => {
       await pause(ctx)
       folders.get(folderOf(file.path)).take(file.path, text)

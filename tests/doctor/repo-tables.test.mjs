@@ -25,7 +25,7 @@ test('a table without row-level security is found, in one line; with it, it is c
   assert.equal(next(f).kind, 'tech-lead')
   await none(t, repo(t, `create table public.todos (id int);\n${ON('public.todos')}`), ID)
   await none(t, makeRepo(t, { files: { 'db/migrations/1.sql': 'create table a ();' } }), ID)
-  await one(t, makeRepo(t, { files: { 'apps/api/supabase/migrations/1.sql': 'create table a ();' } }), ID)
+  await one(t, makeRepo(t, { files: { 'apps/api/supabase/migrations/1_a.sql': 'create table a ();' } }), ID)
 })
 
 test('the ways to write it', () => {
@@ -54,7 +54,7 @@ test('secured in a later file is clean; secured, then disabled is found; dropped
 })
 
 test('files are taken in the order of their names', async t => {
-  const r = makeRepo(t, { files: { 'supabase/migrations/2.sql': ON('a'), 'supabase/migrations/10.sql': 'create table a ();', 'supabase/migrations/3.sql': 'alter table a disable row level security;' } })
+  const r = makeRepo(t, { files: { 'supabase/migrations/2_a.sql': ON('a'), 'supabase/migrations/10_a.sql': 'create table a ();', 'supabase/migrations/3_a.sql': 'alter table a disable row level security;' } })
   assert.equal((await one(t, r, ID)).count, 1)
 })
 
@@ -76,10 +76,17 @@ test('row level security switched on by execute inside a do block is needs-you',
   }
 })
 
+test('a file without the name of a migration is never applied: it secures nothing and makes no table', async t => {
+  const at = name => `supabase/migrations/${name}`, make = 'create table a ();'
+  for (const name of ['enable_rls.sql', '20260102.sql', '20260102-a.sql', '20260102_a.SQL']) assert.equal((await one(t, makeRepo(t, { files: { [at('20260101_a.sql')]: make, [at(name)]: ON('a') } }), ID)).count, 1, name)
+  await none(t, makeRepo(t, { files: { [at('20260101_a.sql')]: `${make} ${ON('a')}`, [at('more.sql')]: 'create table b ();', [at('open.sql')]: "select 'a" } }), ID)
+  await none(t, makeRepo(t, { files: { [at('20260101_a.sql')]: make, [at('20260102_.sql')]: ON('a') } }), ID)
+})
+
 test('a file that cannot be read or understood is needs-you by name, and no finding is made of the rest', async t => {
   for (const text of ["select 'a", '/* a', 'do $$ a', 'copy a from stdin;\n1\n\\.\n', 'create table u&"a" ()', `-- ${'x'.repeat(2 ** 20)}`]) {
     const r = repo(t, 'create table a ();', text)
-    r.write('apps/b/supabase/migrations/1.sql', 'create table b ();')
+    r.write('apps/b/supabase/migrations/1_a.sql', 'create table b ();')
     r.commit('b')
     const { findings, notChecked } = await look(t, r)
     assert.deepEqual([findings.map(f => f.path), notChecked.map(n => n.kind)], [['apps/b/supabase/migrations'], ['needs-you']], text.slice(0, 40))
@@ -102,7 +109,7 @@ test('a new table brings a dismissed item back, and what is not certain closes n
 
 test('a folder of migrations that is a link out of the repository closes nothing', async t => {
   const r = repo(t, 'create table a ();'), { env } = fakeHome(t), folder = path.join(r.dir, 'supabase')
-  r.write('apps/b/supabase/migrations/1.sql', 'select 1;') // still there, so the list of targets is not empty
+  r.write('apps/b/supabase/migrations/1_a.sql', 'select 1;') // still there, so the list of targets is not empty
   r.commit('b')
   await look(t, r, { env })
   fs.rmSync(folder, { recursive: true })

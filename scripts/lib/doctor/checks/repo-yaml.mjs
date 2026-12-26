@@ -1,12 +1,14 @@
 // scripts/lib/doctor/checks/repo-yaml.mjs
 // A reader for the YAML that people write in workflows and in front matter. It takes maps, lists, plain,
-// quoted and block text, and lists in brackets. What it does not take it names, so that nobody calls a file
-// clean that was not understood. Pure, and linear: each line is taken once, and nesting has a limit.
+// quoted and block text, lists in brackets, and braces on one line with nothing but plain or quoted values. What
+// it does not take it names, so that nobody calls a file clean that was not understood. Pure, and linear: each line
+// is taken once, and nesting has a limit.
 //
 // readYaml(text) -> {root, gaps: [{line, what, path}]}
 //   root   a node, or null for an empty text or when the reader had to stop
 //   gaps   the forms that it does not know: what is a fixed phrase, path the keys above it. With a gap and a
-//          root the rest of the file was read, and only the value there is missing
+//          root the rest of the file was read, and only the value there is missing. Without a root the last gap is
+//          where the reader stopped. The others are cut off after MAX_GAPS, except those with an empty path
 // node = {type: 'map', line, entries: [{key, line, value: node}]} | {type: 'list', line, items: [node]}
 //      | {type: 'text', line, text, isFolded, isExact}
 //   text      with a line break wherever the file has one. isFolded: YAML makes spaces of them. isExact:
@@ -53,8 +55,9 @@ function withoutComment(text) {
 export function readYaml(text) {
   const lines = text.replace(/^\ufeff/, '').split(/\r\n|\r|\n/), gaps = [], path = []
   let at = 0, depth = 0, isBegun = false
-  const gap = what => { if (gaps.length < MAX_GAPS) gaps.push({ line: Math.min(at + 1, lines.length), what, path: [...path] }) }
-  const stop = what => { gap(what); throw STOP }
+  const add = what => gaps.push({ line: Math.min(at + 1, lines.length), what, path: [...path] })
+  const gap = what => { if (gaps.length < MAX_GAPS || !path.length) add(what) }
+  const stop = what => { add(what); throw STOP }
   const textNode = (value, line, more) => ({ type: 'text', line, text: value, isFolded: false, isExact: true, ...more })
 
   function unquoted(inner, quote) {
@@ -197,17 +200,27 @@ export function readYaml(text) {
     return textNode(unquoted(parts.join('\n'), quote), line, { isFolded: parts.length > 1, isExact: quote === "'" })
   }
 
-  // [a, 'b']. Of braces and of lists in a list only the end is found.
+  // One `key: value` in braces, or null when it is anything else than two plain or quoted texts.
+  function pairOf(word) {
+    const found = /^[?-](?:\s|$)/.test(word) ? null : keyOf(word), text = found?.rest.trim()
+    if (!found || found.key === '<<' || /^(?:[&*!|>%@`#]|[?-](?:\s|$))/.test(text)) return null
+    const quote = /^["']/.exec(text)?.[0]
+    if (quote ? closing(text, 1, quote) !== text.length - 1 : /:(?:\s|$)/.test(text)) return null
+    return { key: found.key, line: at + 1, value: textNode(quote ? unquoted(text.slice(1, -1), quote) : text, at + 1, { isExact: quote !== '"' }) }
+  }
+
+  // [a, 'b'], and {a: b} on one line. Of other braces and of lists in a list only the end is found.
   function flow(own) {
-    const line = at + 1, items = [], isMap = own[0] === '{'
-    let text = own, open = 0, item = '', isBlank = true, isEmpty = true, isKnown = true, i = 0
+    const line = at + 1, items = [], pairs = [], isMap = own[0] === '{'
+    let text = own, open = 0, item = '', isBlank = true, isKnown = true, i = 0
     const take = () => {
       const word = item.trim()
+      item = ''
+      isBlank = true
+      if (isMap) { pairs.push(word); return }
       if (/^[&*!]/.test(word)) gap(word[0] === '*' ? 'an alias' : word[0] === '&' ? 'an anchor' : 'a tag')
       if (/^[^"'].*:(?:\s|$)/.test(word)) isKnown = false
       if (word !== '') items.push(textNode(/^["']/.test(word) ? unquoted(word.slice(1, -1), word[0]) : word, at + 1))
-      item = ''
-      isBlank = true
     }
     for (;;) {
       if (i >= text.length || (text[i] === '#' && (i === 0 || /[ \t]/.test(text[i - 1])))) {
@@ -223,21 +236,26 @@ export function readYaml(text) {
         if (end === -1) stop('an open quote')
         item += text.slice(i, end + 1)
         i = end
-        isBlank = isEmpty = false
+        isBlank = false
       } else if (c === '[' || c === '{') {
-        if (open++) isKnown = isEmpty = false
+        if (open++) isKnown = false
       } else if (c === ']' || c === '}') {
         if (--open === 0) break
-      } else if (c === ',' && open === 1 && !isMap) take()
+      } else if (c === ',' && open === 1) take()
       else {
         item += c
-        if (c !== ' ' && c !== '\t') isBlank = isEmpty = false
+        if (c !== ' ' && c !== '\t') isBlank = false
+        if (c === ':' && /^[ \t]?$/.test(text[i + 1] ?? '')) isBlank = true // a quote after it begins a value
       }
       i++
     }
-    if (isMap ? !isEmpty : !isKnown || (take(), !isKnown)) gap('braces')
+    if (isKnown) take()
+    if (isMap && pairs.at(-1) === '') pairs.pop() // {}, or a comma at the end
+    const entries = isMap && isKnown && at + 1 === line ? pairs.map(pairOf) : []
+    const isRead = isMap ? isKnown && entries.length === pairs.length && !entries.includes(null) : isKnown
+    if (!isRead) gap('braces')
     endOfLine(text.slice(i + 1))
-    return isMap ? { type: 'map', line, entries: [] } : { type: 'list', line, items }
+    return isMap ? { type: 'map', line, entries: isRead ? entries : [] } : { type: 'list', line, items }
   }
 
   try {

@@ -4,7 +4,7 @@
 // command that downloads a program and runs it at once.
 //
 // selfRunning: Check. One target. No command is ever shown: its kind, the file and the line are
-// downloadsAndRuns(command) -> boolean: curl or wget, whose output goes into a shell or an interpreter
+// downloadsAndRuns(command) -> boolean: curl or wget, whose output a shell or an interpreter takes as its program
 import { finding } from '../finding.mjs'
 import { hereTarget, jsonStrings, parsed, pause, SECURITY, shownName } from './config-common.mjs'
 import { eachText, gapsTold, hereHash, proof, someOf, trackedFiles } from './repo-common.mjs'
@@ -135,15 +135,24 @@ function thingsIn(file, text) {
 
 function inFrontMatter(text) {
   const [, own] = text.match(/^\ufeff?---[ \t]*\r?\n([^]*?)\r?\n---[ \t]*(?:\r?\n|$)/) ?? []
+  // Begun and never closed: nobody can tell what is taken from it.
+  if (own === undefined && /^\ufeff?---[ \t]*\r?\n(?!---)/.test(text) && NAMES_THEM.test(text)) return { things: [], why: UNKNOWN_FORM }
   if (!own || !/hooks|mcpServers|\\[xuU]/.test(own)) return { things: [] }
   const { root, gaps } = readYaml(own), strings = []
   // Most of a front matter is a description, with signs that the reader need not know.
-  const isAbout = root ? root.type === 'map' && root.entries.some(({ key }) => key === 'hooks' || key === 'mcpServers') : /^\s*["']?(?:hooks|mcpServers)["']?\s*:/m.test(own)
-  if (!isAbout) return { things: [], ...(root && gaps.some(gap => gap.what === 'an escaped character' && !gap.path.length) && { why: UNKNOWN_FORM }) }
+  const isAbout = root ? root.type === 'map' && root.entries.some(({ key }) => key === 'hooks' || key === 'mcpServers') : NAMES_THEM.test(own)
+  if (!isAbout) {
+    const lines = own.split(/\r\n|\r|\n/), first = lines.find(line => /^[ \t]*[^ \t#]/.test(line)) ?? ''
+    const mayHide = gaps.length > 0 && (gaps.some(gap => ['an escaped character', 'a merge key'].includes(gap.what) && !gap.path.length)
+      || HIDES_KEYS.test(first) || (!root && HIDES_KEYS.test(lines[gaps.at(-1).line - 1])))
+    return { things: [], ...(mayHide && { why: UNKNOWN_FORM }) }
+  }
   const near = gaps.filter(gap => !root || ['hooks', 'mcpServers', undefined].includes(gap.path[0]))
   const { hooks, mcpServers } = root ? plainOf(root, (value, line) => strings.push({ value, line: line + 1 })) : {}
   return { things: linesFor([...hooksIn(hooks), ...listOf(mcpServers).flatMap(serversIn)], () => strings), ...(near.length && { why: UNKNOWN_FORM }) }
 }
+const NAMES_THEM = /^[ \t]*["']?(?:hooks|mcpServers)["']?[ \t]*:/m
+const HIDES_KEYS = /^[ \t]*[?*&!{]/ // a line on which a key can stand in another form
 const UNKNOWN_FORM = 'its beginning has a form that the scan does not know'
 
 // The line of a command matters only when it is reported by itself.
@@ -159,18 +168,60 @@ function linesFor(things, strings) {
 // ---------------------------------------------------------------- downloads
 
 const FETCHES = /(?:^|[^\w.-])(?:curl|wget)(?![\w-]|\.\w)/
-const SHELL = '(?:(?:ba|z|da|k|fi)?sh|python[\\d.]*|node|bun|deno|ruby|perl|php|osascript|source|eval)'
-const TAKES_INPUT = new RegExp(`^[\\s"'({]{0,20}(?:(?:sudo|exec|env|command|nohup|xargs|time|\\w{1,50}=[^\\s]{0,200}|-\\w{1,20})\\s{1,20}){0,8}(?:[\\w./~-]{0,200}/)?${SHELL}(?![\\w./-])`)
-const AROUND = new RegExp(`(?:^|[^\\w.-])(?:${SHELL}|\\.)\\s[^;|\\n]{0,200}?(?:<\\(|\\$\\(|\`)\\s{0,20}(?:sudo\\s)?(?:curl|wget)(?![\\w-]|\\.\\w)`)
+const INTERPRETER = '(?:(?:ba|z|da|k|fi)?sh|\\$\\{?SHELL\\}?|python[\\d.]*|node|bun|deno|ruby|perl|php|osascript|source|\\.)'
+// A substitution that is itself the program: bash <(curl ...), sh -c "$(curl ...)", sh <<< "$(curl ...)", eval "$(curl ...)".
+const BEGIN = `(?:^|[^\\w.-])${INTERPRETER}"?(?:\\s{1,20}(?:[-+]\\w{0,10}o\\s{1,20}\\w{1,30}|[-+][\\w=.:-]{1,60})){0,8}`
+const FETCHED = '\\s{0,20}(?:sudo\\s)?(?:curl|wget)(?![\\w-]|\\.\\w)', TEXT = `["']?(?:\\$\\(|\`)${FETCHED}`
+const AS_PROGRAM = [`${BEGIN}\\s{0,20}(?:<\\s{1,20})?<\\(${FETCHED}`, `${BEGIN}\\s{1,20}-(?:\\w{0,10}[ceEr]|-eval)\\s{1,20}${TEXT}`, `${BEGIN}\\s{0,20}<<<\\s{0,20}${TEXT}`, `(?:^|[^\\w.-])eval\\s{1,20}${TEXT}`].map(source => new RegExp(source))
 
 export function downloadsAndRuns(command) {
   if (!FETCHES.test(command)) return false
-  if (AROUND.test(command)) return true // sh -c "$(curl ...)", bash <(curl ...)
+  if (AS_PROGRAM.some(re => re.test(command))) return true
   for (const line of command.replace(/\\\r?\n/g, ' ').split(/&&|\|\||[;\n]/)) {
     const stages = line.split(/\|&?/), first = stages.findIndex(stage => FETCHES.test(stage))
-    if (first !== -1 && stages.slice(first + 1).some(stage => TAKES_INPUT.test(stage))) return true
+    if (first !== -1 && stages.slice(first + 1).some(runsItsInput)) return true
   }
   return false
+}
+
+const MAX_STAGE = 4000 // characters of one command behind a pipe
+// Words in front of the program, and their options that take the next word.
+const WRAPPERS = { sudo: /^-(?:[ABbEeHiKknPSsVv]*[CDghpRrTtUu]|-(?:user|group|host|prompt|chdir|chroot|role|type|other-user|close-from|command-timeout))$/, exec: /^-[cl]*a$/, env: /^-(?:[CPu]|-(?:unset|chdir))$/, command: null, nohup: null, xargs: /^-[0rtpx]*[adEILnPRSs]$/, time: /^-[fo]$/ }
+// code: the program is this option or its value, not the input. value: the next word belongs to the option.
+const SHELLS = { code: /^-[A-Za-z]*c/, value: /^(?:[-+][A-Za-z]*[oO]|--(?:rcfile|init-file))$/ }
+const LANGUAGES = [
+  [/^python[\d.]*$/, { code: /^-[A-Za-z]*?[cm]/, value: /^-[A-Za-z]*[WX]$/ }],
+  [/^(?:node|bun|deno)$/, { code: /^(?:-[pe]+|-c|--(?:eval|print|check)(?:=.*)?)$/, value: /^(?:-[rC]|--(?:require|import|loader|experimental-loader|input-type|conditions|env-file))$/ }],
+  [/^ruby$/, { code: /^-(?![CEIKrTWx])\w*e/, value: /^-[CEIr]$/ }], [/^perl$/, { code: /^-(?![CDIMmx])\w*[eE]/, value: /^-I$/ }],
+  [/^php$/, { code: /^-[BEFRfr]/, value: /^-[cd]$/ }], [/^osascript$/, { code: /^-e/, value: /^-[ls]$/ }], [/^(?:source|\.)$/, { code: /^$/, value: /^$/ }],
+]
+const INPUT = /^(?:-|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)$/
+
+// Does this command, behind a pipe, take its program from there? Not when it is given a file or a text to run.
+function runsItsInput(stage) {
+  const [own] = stage.slice(0, MAX_STAGE).split(/(?<![<>])&(?!>)/) // up to a & that sends it to the background
+  const words = (own.match(/(?:"[^"]*"|'[^']*'|[^\s"']|["'])+/g) ?? []).map(word => (/^(?:""|'')$/.test(word) ? word : word.replace(/^["'`({]+|["'`)]+$/g, ''))).filter(Boolean)
+  const nameOf = word => word?.slice(word.lastIndexOf('/') + 1) ?? ''
+  let at = 0
+  for (let options; at < words.length; at++) {
+    const word = words[at], name = nameOf(word)
+    if (Object.hasOwn(WRAPPERS, name)) options = WRAPPERS[name]
+    else if (options?.test(word)) at++
+    else if (!word.startsWith('-') && !/^\w+=/.test(word)) break
+  }
+  const name = nameOf(words[at]), isShell = /^(?:(?:ba|z|da|k|fi)?sh|\$\{?SHELL\}?)$/.test(name)
+  const { code, value } = isShell ? SHELLS : LANGUAGES.find(([re]) => re.test(name))?.[1] ?? {}
+  if (!code) return false
+  for (at++; at < words.length; at++) {
+    const word = words[at]
+    if (word[0] === '#') return true
+    if (INPUT.test(word) || (isShell && /^-[A-Za-z]*s/.test(word) && !code.test(word))) return true
+    if (code.test(word)) return false
+    if (/^(?:\d*|&)[<>]/.test(word)) { if (/^[\d&]*[<>]+$/.test(word)) at++ } // a file for its output, no argument
+    else if (value.test(word)) at++
+    else if (!/^[-+]/.test(word) && !(word === 'run' && /^(?:bun|deno)$/.test(name))) return false
+  }
+  return true
 }
 
 // ---------------------------------------------------------------- findings

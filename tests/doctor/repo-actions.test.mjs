@@ -127,7 +127,7 @@ test('one of two workflows is in actions.lock: only the other one counts', async
 test('a form that the reader does not know is needs-you by name, never clean, and the other files still count', async t => {
   const body = flow('push', ['run: a'])
   const forms = {
-    braces: flow('push', ['{ run: a }']), 'braces in on': flow('{ push: { branches: [main] } }', ['run: a']), 'braces in with': flow('push', ['uses: actions/checkout@v4', 'with: { ref: a }']), anchor: flow('push', ['run: &a b']), alias: flow('push', ['run: *a']), 'alias in brackets': flow('[push, *a]', ['run: a']),
+    braces: flow('push', ['{ run: [a] }']), 'braces over two lines': flow('push', ['{ run: a,', '  name: b }']), 'braces with an alias': flow('push', ['{ run: *a }']), 'braces with a merge key': flow('push', ['{ <<: a }']), 'braces without a value': flow('push', ['{ run:a }']), 'open quote in braces': flow('push', ['{ run: "a }']), 'expression in braces': flow('push', ['{ run: ${{ a }} }']), 'braces in on': flow('{ push: { branches: [main] } }', ['run: a']), 'braces in with': flow('push', ['uses: actions/checkout@v4', 'with: { ref: { a: b } }']), anchor: flow('push', ['run: &a b']), alias: flow('push', ['run: *a']), 'alias in brackets': flow('[push, *a]', ['run: a']),
     merge: flow('push', ['<<: x']), tab: body.replace('      - run', '\t- run'), 'tab after the key': body.replace('run: a', 'run:\ta'), documents: `${body}---\n${body}`, tag: flow('push', ['run: !x a']), escape: flow('push', ['run: "\\x24{{ a }}"']),
     'key alone': `? a\n: b\n${body}`, 'wrong indentation': `${body}    x: y\n   z: a\n`, 'open quote': flow('push', ['run: "a']), 'open bracket': 'on: [push\n', 'no map': '- a\n', 'jobs without trigger': body.replace('on: push\n', ''), deep: `on: push\n${Array.from({ length: 60 }, (_, i) => `${' '.repeat(i)}a:`).join('\n')}`, directive: `%YAML 1.2\n---\n${body}`,
   }
@@ -139,6 +139,16 @@ test('a form that the reader does not know is needs-you by name, never clean, an
   // Where nothing runs, braces do no harm.
   await none(t, repo(t, { 'a.yml': body.replace('    steps:', '    strategy:\n      matrix:\n        include:\n          - { os: a, node: 1 }\n          - {os: b,\n             node: 2}\n    steps:').replace('on: push', 'on:\n  push: { branches: [main] }') }), ID)
   await none(t, repo(t, { 'a.yml': '# all of it is commented out\n', 'b.yml': '' }), ID)
+})
+
+test('braces on one line with plain or quoted values are read like the block form', async t => {
+  const bad = '${{ github.event.issue.title }}'
+  await none(t, repo(t, { 'a.yml': `permissions: { contents: read, 'packages': "write", }\n${flow('{ push: , pull_request: }', ['uses: actions/setup-node@v4', 'with: { node-version: 20, registry-url: https://example.dev/#a } # b'], ['{ run: a }'])}` }), ID)
+  assert.deepEqual(heads(flow('{ pull_request_target: }', ['uses: actions/checkout@v4', "with: { fetch-depth: 0, ref: '${{ github.head_ref }}' }"])), ['head branch'])
+  assert.deepEqual(fields(flow('issues', [`{ name: "a, b", run: "echo ${bad}" }`])), ['title'])
+  assert.deepEqual(fields(flow('issues', ['run: echo ${{ env.T }}', `env: { T: "${bad}" }`])), ['title'])
+  const { gaps, uses } = readWorkflow(flow('push', ['{ uses: example/a@v1 }']))
+  assert.deepEqual([gaps, uses.map(use => use.spec)], [[], ['example/a@v1']])
 })
 
 test('a known problem beside an unknown form is still shown', async t => {
@@ -177,8 +187,8 @@ test('a folder of workflows that is a link out of the repository closes nothing'
 
 test('readYaml: the forms that it takes', () => {
   const read = (...lines) => { const { root, gaps } = readYaml(lines.join('\n')); assert.deepEqual(gaps, []); return JSON.parse(JSON.stringify(plainOf(root))) }
-  assert.deepEqual(read('---', 'a: 1 # one', "'b c': 'it''s'", '"d": "x\\ny"', 'e:', '- 1', '-  f: 2', '   g:', '     - 3', 'h: http://x.dev/#y', 'i: [a, "b, c", \'d\'] # e', 'j: [', '  a, # b', '  c', ']', 'k: {}', 'l: a', '  b', '', '  c', 'm:'), {
-    a: '1', 'b c': "it's", d: 'x\ny', e: ['1', { f: '2', g: ['3'] }], h: 'http://x.dev/#y', i: ['a', 'b, c', 'd'], j: ['a', 'c'], k: {}, l: 'a b  c', m: '',
+  assert.deepEqual(read('---', 'a: 1 # one', "'b c': 'it''s'", '"d": "x\\ny"', 'e:', '- 1', '-  f: 2', '   g:', '     - 3', 'h: http://x.dev/#y', 'i: [a, "b, c", \'d\'] # e', 'j: [', '  a, # b', '  c', ']', 'k: {}', "k2: {a: b c, 'd e': 'it''s', \"f\": \"g}\", h: }", 'l: a', '  b', '', '  c', 'm:'), {
+    a: '1', 'b c': "it's", d: 'x\ny', e: ['1', { f: '2', g: ['3'] }], h: 'http://x.dev/#y', i: ['a', 'b, c', 'd'], j: ['a', 'c'], k: {}, k2: { a: 'b c', 'd e': "it's", f: 'g}', h: '' }, l: 'a b  c', m: '',
   })
   assert.deepEqual(read('a: |', '  b # c', '', '    d', '  \te', 'f:', '  - |-', '    g', '  - h', 'i: |+ # j', '', 'k: l'), { a: 'b # c\n\n  d\n\te', f: ['g', 'h'], i: '', k: 'l' })
   assert.deepEqual(read('- - a', '  - b', '- c: d\r', '  e: f'), [['a', 'b'], { c: 'd', e: 'f' }])
