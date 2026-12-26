@@ -315,6 +315,9 @@ test('onRemotes: a gone branch whose tip is damaged does not stop the answer for
 test('onRemotes: a key that only a gone branch or a tag held whose tip cannot be read may have been pushed', async t => {
   const LOST = {
     'the tip of the branch is missing': file => fs.rmSync(file), 'it is empty': file => { fs.chmodSync(file, 0o644); fs.writeFileSync(file, '') },
+    'it has other bytes': file => { fs.chmodSync(file, 0o644); fs.writeFileSync(file, 'other') },
+    'a commit that only its reflog has': (file, r) => { r.git('branch', '-q', '-f', 'feature', 'feature^'); fs.chmodSync(file, 0o644); fs.writeFileSync(file, 'other') },
+    'the tree below it is empty': (file, r, tip) => { const tree = r.git('rev-parse', `${tip}^^{tree}`), at = path.join(r.dir, '.git/objects', tree.slice(0, 2), tree.slice(2)); fs.chmodSync(at, 0o644); fs.writeFileSync(at, '') },
     'the branch itself is empty': (file, r) => fs.writeFileSync(path.join(r.dir, '.git/refs/heads/feature'), ''),
     'a tag': (file, r, tip) => { r.git('tag', 'v1', tip); r.git('branch', '-q', '-D', 'feature'); fs.rmSync(file) },
     'an annotated tag': (file, r, tip) => { r.git('tag', '-a', '-m', 'one', 'v1', tip); r.git('branch', '-q', '-D', 'feature'); fs.rmSync(file) },

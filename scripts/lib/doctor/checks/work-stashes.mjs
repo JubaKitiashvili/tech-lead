@@ -3,6 +3,7 @@
 // remote. An entry is up to three commits: the changed files, the staged ones (its second parent) and
 // the untracked ones (its third). Compared by content alone: a version under another name is kept too.
 import { finding } from '../finding.mjs'
+import { isRefusal, typesOf, walkApart } from '../git-tips.mjs'
 import { cannotTell, count, days, GONE, OLD, QUICK, rawLog, remotesOf, some } from './work-common.mjs'
 
 const TARGET = { wt: null, name: 'stashes' }
@@ -13,8 +14,8 @@ export const stashes = {
     const nothing = { done: [{ target: TARGET, findings: [] }], targets: [TARGET] }
     const old = (await entriesOf(ctx.repo)).filter(entry => ctx.now - entry.at >= OLD)
     if (!old.length) return nothing
-    const { unusable, args } = remotesOf(ctx.repo)
-    const alone = await onlyHere(ctx.repo, old, args)
+    const remotes = remotesOf(ctx.repo), { unusable } = remotes
+    const alone = await onlyHere(ctx.repo, old, remotes)
     if (!alone.length) return nothing
     if (unusable.length) {
       return { done: [], targets: null, notChecked: [cannotTell(unusable, `${count(alone.length, 'stash holds', 'stashes hold')} changes that may be only on this disk`)] }
@@ -45,7 +46,7 @@ async function entriesOf({ git }) {
 }
 
 // The entries with a version that nothing else holds, and in how many files: [{...entry, files}].
-async function onlyHere({ git }, entries, remotes) {
+async function onlyHere({ git }, entries, { args, holding }) {
   const versions = new Map(entries.flatMap(({ oid, parents: [, staged, untracked] }) => [oid, staged, untracked]).filter(Boolean).map(oid => [oid, []]))
   let commit
   // --first-parent with --diff-merges: the changes of a merge against its first parent. The untracked files are a
@@ -56,16 +57,24 @@ async function onlyHere({ git }, entries, remotes) {
   })
   const wanted = new Set([...versions.values()].flat().map(v => v.oid))
   if (wanted.size) {
-    let rest = ''
-    // --ignore-missing: before 2.45 a branch whose commit is not there ends git, whatever --missing says.
-    await git(['rev-list', '--ignore-missing', '--objects', '--no-object-names', '--missing=print', '--branches', ...remotes], {
-      timeoutMs: Infinity,
-      onStdout: piece => {
-        const lines = (rest + piece.toString('latin1')).split('\n')
-        rest = lines.pop()
-        for (const oid of lines) wanted.delete(oid.replace('?', ''))
-      },
-    })
+    const readFrom = (revs, input) => {
+      let rest = ''
+      // --ignore-missing: before 2.45 a branch whose commit is not there ends git, whatever --missing says.
+      return git(['rev-list', '--ignore-missing', '--objects', '--no-object-names', '--missing=print', ...revs], {
+        timeoutMs: Infinity, input,
+        onStdout: piece => {
+          const lines = (rest + piece.toString('latin1')).split('\n')
+          rest = lines.pop()
+          for (const oid of lines) wanted.delete(oid.replace('?', ''))
+        },
+      })
+    }
+    try { await readFrom(['--branches', ...args]) } catch (e) {
+      if (!isRefusal(e)) throw e
+      // One damaged branch: then without it. An entry that is told although a branch has it is no loss.
+      const tips = (await git(['for-each-ref', '--format=%(objectname)', 'refs/heads', ...holding.map(r => r.refs)])).split('\n').filter(Boolean), types = await typesOf(git, tips)
+      await walkApart(tips.filter((_, i) => types[i]), input => readFrom(['--stdin'], input))
+    }
   }
   return entries.map(entry => {
     const own = [entry.oid, ...entry.parents.slice(1)].flatMap(oid => versions.get(oid) ?? [])

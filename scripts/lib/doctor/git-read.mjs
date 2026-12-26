@@ -569,7 +569,8 @@ async function firstLook(session, here) {
     if (e.bare && e.code === 'UNSAFE_CONFIG') throw fail('NOT_A_REPO', 'no working folder here')
     if (typeof e.code !== 'number') throw e
     if (e.stderr.includes('dubious ownership')) throw fail('NOT_OWNED', 'the repository belongs to another user')
-    if (e.stderr.includes('not a git repository')) throw fail('NOT_A_REPO', 'not a git repository')
+    // The second is what git says since 2.56 when .git is a file and the folder that it names is gone.
+    if (/not a git repository|gitfile does not point to a valid repository/.test(e.stderr)) throw fail('NOT_A_REPO', 'not a git repository')
     throw fail('UNSAFE_CONFIG', 'git cannot read the configuration')
   }
   if (place.noWork) throw fail('NOT_A_REPO', 'no working folder here')

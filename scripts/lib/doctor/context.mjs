@@ -60,6 +60,7 @@ import path from 'node:path'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { childEnv, tool } from './exec.mjs'
 import { openRepo } from './git-read.mjs'
+import { isRefusal, typesOf } from './git-tips.mjs'
 import { readInside } from './read.mjs'
 import { isOffsite, parseRemote, sshHosts } from './remote.mjs'
 import { secretHash } from './secrets.mjs'
@@ -292,13 +293,18 @@ async function tipsPushed(git, remotes) {
   const followsOutside = ref => { const { remote, merge } = follows.get(ref) ?? {}; return Boolean(remote && merge && (names.has(remote) || isOffsite(remote))) }
   const isOwn = ref => ref.startsWith('refs/heads/') && !followsOutside(ref)
   const wanted = list.filter(([ref, , upstream]) => ref.startsWith('refs/tags/') || (followsOutside(ref) && !there.has(upstream)))
-  // One that cannot be read would end git, or be left out with its whole reflog. ^{} is what a tag leads to.
-  const types = wanted.length ? (await read(['cat-file', '--batch-check=%(objecttype)'], { input: wanted.map(([, oid]) => `${oid}^{}\n`).join('') })).split('\n') : []
-  const tips = wanted.filter((_, i) => /^[a-z]+$/.test(types[i])), gone = tips.filter(([ref]) => ref.startsWith('refs/heads/'))
+  // One that cannot be read would end git, or be left out with its whole reflog.
+  const types = await typesOf(git, wanted.map(([, oid]) => oid), { timeoutMs: Infinity })
+  const tips = wanted.filter((_, i) => types[i]), gone = tips.filter(([ref]) => ref.startsWith('refs/heads/'))
   const lines = (rows, column) => Buffer.from(rows.map(row => `${row[column]}\n`).join(''), 'latin1')
   // The tips by themselves too: a branch can be without a reflog.
-  const earlier = gone.length ? await git(['rev-list', '--walk-reflogs', '--ignore-missing', '--stdin'], { input: lines(gone, 0), buffer: true, timeoutMs: Infinity }) : Buffer.alloc(0)
-  return { tips: Buffer.concat([lines(tips, 1), earlier]), isWhole: tips.length === wanted.length && broken.every(isOwn) }
+  const earlier = gone.length ? await walked(git, ['rev-list', '--walk-reflogs', '--ignore-missing', '--stdin'], { input: lines(gone, 0), buffer: true }) : Buffer.alloc(0)
+  return { tips: Buffer.concat([lines(tips, 1), earlier ?? Buffer.alloc(0)]), isWhole: tips.length === wanted.length && broken.every(isOwn) && earlier !== null }
+}
+
+// What git says of reflogs, or null when a damaged commit in one of them ends it: then nobody knows what was there.
+async function walked(git, args, opts) {
+  try { return await git(args, { ...opts, timeoutMs: Infinity }) } catch (e) { if (isRefusal(e)) return null; throw e }
 }
 
 // [{name, has(oid), isWhole}], one for each address outside this computer. isWhole: what is not in it is not there, as far as
@@ -320,16 +326,16 @@ async function objectsAt(scan, git, { url, pushUrls, refs, ownRefs }) {
   }
   // What a force-push replaced was there, and somebody may have it. git leaves out what it cannot
   // read in a reflog, and says nothing when there is none.
-  const earlier = await git(['rev-list', '--walk-reflogs', `--glob=${refs}*`], { timeoutMs: Infinity })
-  const { has, size, isCut } = await objectsFrom(git, [`--glob=${refs}*`, '--stdin'], `${[...new Set(earlier.split('\n'))].join('\n')}\n`)
+  const earlier = await walked(git, ['rev-list', '--walk-reflogs', `--glob=${refs}*`])
+  const { has, size, isCut } = await objectsFrom(git, [`--glob=${refs}*`, '--stdin'], `${[...new Set((earlier ?? '').split('\n'))].join('\n')}\n`)
   // No ref at all: this clone has no record of what is there.
-  return [{ name: nameOf(url), has, isWhole: size > 0 && !isCut && !repo.shallow }]
+  return [{ name: nameOf(url), has, isWhole: size > 0 && !isCut && !repo.shallow && earlier !== null }]
 }
 
 // {fetched(oid), pushed(oid)}: what came from the address that a remote is fetched from, and what went to all addresses that
 // it pushes to. git writes into the reflog of a tracking ref which of the two it was, and nowhere else.
 async function notedIn(git, refs) {
-  const notes = (await git(['log', '--walk-reflogs', '--format=%H %gs', `--glob=${refs}*`], { timeoutMs: Infinity })).split('\n')
+  const notes = (await walked(git, ['log', '--walk-reflogs', '--format=%H %gs', `--glob=${refs}*`]) ?? '').split('\n')
   const objects = async word => {
     const tips = notes.filter(note => word.test(note.slice(note.indexOf(' ') + 1))).map(note => note.split(' ')[0])
     return tips.length ? (await objectsFrom(git, ['--stdin'], `${[...new Set(tips)].join('\n')}\n`)).has : () => false
@@ -338,12 +344,15 @@ async function notedIn(git, refs) {
   return { fetched, pushed }
 }
 
-// {has(oid), size, isCut}: every object that these revisions reach.
+// {has(oid), size, isCut}: every object that these revisions reach. isCut: not all of them, because this clone does not hold
+// something on the way, or git cannot read it.
 async function objectsFrom(git, revisions, input) {
   const seen = idSet()
   let rest = '', isCut = false
   await git(['rev-list', '--objects', '--no-object-names', '--missing=print', ...revisions], {
     timeoutMs: Infinity, input,
+    // Before 2.56 git goes on after an empty tree, and only says so.
+    onWarnings: text => { isCut ||= /^error: /m.test(text) },
     onStdout: piece => {
       const lines = (rest + piece.toString('latin1')).split('\n')
       rest = lines.pop()
@@ -353,7 +362,7 @@ async function objectsFrom(git, revisions, input) {
         seen.add(isMissing ? line.slice(1) : line)
       }
     },
-  })
+  }).catch(e => { if (!isRefusal(e)) throw e; isCut = true })
   return { has: seen.done(), size: seen.size(), isCut }
 }
 

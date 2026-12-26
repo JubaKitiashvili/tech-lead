@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { currentTexts, savedTexts } from '../../scripts/lib/doctor/checks/leak-texts.mjs'
-import { beside, fakeHome, makeRepo } from './fixture.mjs'
+import { beside, fakeHome, makeRepo, plainGit } from './fixture.mjs'
 import { scanIn } from './scan-fixture.mjs'
 
 const soon = () => Date.now() + 60000
@@ -71,9 +71,13 @@ test('saved versions: a damaged tip is counted, and all others are read, what it
   const DAMAGE = {
     'a branch': file => fs.rmSync(file),
     'a branch, its commit is empty': file => { fs.chmodSync(file, 0o644); fs.writeFileSync(file, '') },
+    'a branch, its commit has other bytes': file => { fs.chmodSync(file, 0o644); fs.writeFileSync(file, 'other') },
     'a branch, itself empty': (file, r) => fs.writeFileSync(path.join(r.dir, '.git/refs/heads/bad'), ''),
     'a tag': (file, r) => { r.git('tag', 'v1', 'bad'); r.git('branch', '-q', '-D', 'bad'); fs.rmSync(file) },
     'an annotated tag': (file, r) => { r.git('tag', '-a', '-m', 'one', 'v1', 'bad'); r.git('branch', '-q', '-D', 'bad'); fs.rmSync(file) },
+    'an annotated tag, its commit is empty': (file, r) => { r.git('tag', '-a', '-m', 'one', 'v1', 'bad'); r.git('tag', '-a', '-m', 'of a tag', 'v2', 'v1'); r.git('tag', '-d', 'v1'); r.git('branch', '-q', '-D', 'bad'); fs.chmodSync(file, 0o644); fs.writeFileSync(file, '') },
+    'a worktree without a branch, its commit has other bytes': (file, r) => { r.git('worktree', 'add', '-q', '--detach', beside(r, 'other'), 'bad'); r.git('branch', '-q', '-D', 'bad'); fs.chmodSync(file, 0o644); fs.writeFileSync(file, 'other') },
+    'only in a reflog, its commit has other bytes': (file, r) => { r.git('branch', '-q', '-f', 'bad', 'bad^'); fs.chmodSync(file, 0o644); fs.writeFileSync(file, 'other') },
     'a worktree without a branch': (file, r) => { r.git('worktree', 'add', '-q', '--detach', beside(r, 'other'), 'bad'); r.git('branch', '-q', '-D', 'bad'); fs.rmSync(file) },
     'a branch, and a commit that a whole one needs': (file, r) => { r.git('checkout', '-q', '-b', 'above', 'bad'); r.write('above', 'above'); r.commit('above'); r.git('checkout', '-q', 'main'); fs.rmSync(file) },
   }
@@ -87,6 +91,60 @@ test('saved versions: a damaged tip is counted, and all others are read, what it
     for (const text of ['a: a', 'healthy: healthy', 'earlier: earlier']) assert.ok(texts.includes(text), `${what}: ${text}`)
     assert.deepEqual([found.state.missing, found.state.isWhole, found.state.why], [1, true, undefined], what)
   }
+})
+
+// git ends at what it cannot read, and which damage that is differs between its versions.
+test('saved versions: damage below a tip is told, and every branch without it is read', async t => {
+  for (const what of ['earlier', 'tip^{tree}', 'tip:last']) for (const bytes of ['', 'other']) {
+    const r = makeRepo(t, { files: { a: 'a' } })
+    for (const n of [1, 2, 3]) { r.git('checkout', '-q', '-b', `healthy${n}`, 'main'); r.write(`healthy${n}`, `healthy${n}`); r.commit('healthy') }
+    r.git('checkout', '-q', '-b', 'bad', 'main'); r.write('earlier', 'earlier'); r.commit('earlier'); r.git('tag', 'earlier'); r.write('last', 'last'); r.commit('last'); r.git('tag', 'tip'); r.git('checkout', '-q', 'main')
+    const oid = r.git('rev-parse', what), file = path.join(r.dir, '.git/objects', oid.slice(0, 2), oid.slice(2)), about = `${what}: '${bytes}'`
+    r.git('tag', '-d', 'earlier')
+    fs.chmodSync(file, 0o644); fs.writeFileSync(file, bytes)
+    const found = await read(t, r, savedTexts), { state } = found, texts = shown(found)
+    for (const text of ['a: a', 'healthy1: healthy1', 'healthy2: healthy2', 'healthy3: healthy3']) assert.equal(texts.filter(x => x === text).length, 1, `${about}: ${text}`)
+    assert.ok(state.missing > 0 || (!state.isWhole && state.why === 'git'), `${about}: ${JSON.stringify(state)}`)
+    assert.equal(state.listed, new Set(found.found.versionsOf(new Set(['a', 'earlier', 'last', 'healthy1', 'healthy2', 'healthy3'])).map(v => v.oid)).size, about)
+  }
+})
+
+// A tip that is no file of this repository: it is read as if it were not there, so only git's refusal tells of it.
+test('saved versions: when git refuses and nothing tells why, the list is not whole', async t => {
+  const DAMAGE = {
+    'in a pack': (r, tip) => {
+      r.git('repack', '-adq')
+      const dir = path.join(r.dir, '.git/objects/pack'), [pack] = fs.readdirSync(dir).filter(name => name.endsWith('.pack')), file = path.join(dir, pack)
+      const at = Number(r.git('verify-pack', '-v', file).split('\n').find(line => line.startsWith(tip)).split(/\s+/)[4]), bytes = fs.readFileSync(file)
+      bytes[at] = 0; fs.chmodSync(file, 0o644); fs.writeFileSync(file, bytes) // no type
+    },
+    'in alternates': (r, tip) => {
+      const other = beside(r, 'store'), name = path.join(tip.slice(0, 2), tip.slice(2)), file = path.join(other, name)
+      fs.mkdirSync(path.dirname(file), { recursive: true }); fs.renameSync(path.join(r.dir, '.git/objects', name), file)
+      fs.chmodSync(file, 0o644); fs.writeFileSync(file, 'other'); fs.writeFileSync(path.join(r.dir, '.git/objects/info/alternates'), `${other}\n`)
+    },
+  }
+  for (const [what, damage] of Object.entries(DAMAGE)) {
+    const r = makeRepo(t, { files: { a: 'a' } })
+    r.git('checkout', '-q', '-b', 'bad'); r.write('last', 'last'); const tip = r.commit('last')
+    r.git('checkout', '-q', '-b', 'healthy', 'main'); r.write('healthy', 'healthy'); r.commit('healthy'); r.git('branch', '-q', '-f', 'bad', 'main')
+    damage(r, tip)
+    assert.equal(plainGit(r.dir, ['rev-list', '--all', '--reflog']).status, 128, `git itself: ${what}`)
+    const found = await read(t, r, savedTexts), texts = shown(found)
+    for (const text of ['a: a', 'healthy: healthy']) assert.ok(texts.includes(text), `${what}: ${text}`)
+    assert.deepEqual([found.state.isWhole, found.state.why], [false, 'git'], what)
+  }
+})
+
+// git itself reads the reflogs only together with the commits, so here the files are read.
+test('saved versions: with a damaged tip and reflogs that cannot be read, the branches are read and the list is not whole', async t => {
+  const r = makeRepo(t, { files: { a: 'a' } })
+  r.git('checkout', '-q', '-b', 'bad'); const tip = (r.write('last', 'last'), r.commit('last')); r.git('checkout', '-q', '-b', 'healthy', 'main'); r.write('healthy', 'healthy'); r.commit('healthy')
+  const file = path.join(r.dir, '.git/objects', tip.slice(0, 2), tip.slice(2)), log = path.join(r.dir, '.git/logs/refs/heads/bad')
+  fs.chmodSync(file, 0o644); fs.writeFileSync(file, 'other')
+  fs.writeFileSync(log, 'x'.repeat(17 * 1024 * 1024))
+  const found = await read(t, r, savedTexts)
+  assert.deepEqual([shown(found), found.state.missing, found.state.isWhole, found.state.why], [['a: a', 'healthy: healthy'], 1, false, 'git'])
 })
 
 test('saved versions: none in an empty repository, and after the deadline an end without an error', async t => {
