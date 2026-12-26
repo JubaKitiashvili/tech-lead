@@ -11,6 +11,8 @@
 // What bounds the time. The commands inside brackets and quotes are read again with each one around them, so the same
 // characters are read many times. Each loop here takes from the budget what it reads, through take(), and take() ends
 // everything when nothing is left. No pattern goes over the same characters again and again.
+import path from 'node:path'
+
 const FETCHES = /(?:^|[^\w.-])(?:curl|wget)(?![\w-]|\.\w)/
 const FETCHED = '\\s{0,20}(?:sudo\\s{1,20})?(?:[\\w./~-]{0,100}/)?(?:curl|wget)(?![\\w-]|\\.\\w)'
 const FETCHED_TEXT = new RegExp(`(?:^|[;&|\\n])\\s{0,20}(?:\\$\\(|\`)${FETCHED}`), FETCHED_FILE = new RegExp(`^<\\(${FETCHED}`)
@@ -95,7 +97,7 @@ function runsDownload(text, from, around, isPiped, budget) {
     take(budget, PER_WORD + words[at].length + (program?.text ?? program?.file ?? '').length)
     if (!program) continue
     if (FETCHED_TEXT.test(program.text ?? '') || FETCHED_FILE.test(program.file ?? '')) return true
-    if ((isFed || at === first) && !isData(program, isCut)) return true
+    if ((isFed || at === first) && !isData(program, isCut, budget)) return true
   }
   return false
 }
@@ -195,14 +197,42 @@ function programOf(words, at, budget) {
 
 // The excuses, a closed list: a script file, also in a folder that a command names, a text that does not run its input, and modules that only convert.
 const ONLY_VARIABLE = /^\$(?:\w+|\{[^}]*\}|[@*])$/
-const GOES_ON = /[)`]\/[^()`]*[^()`/]$/ // $(dirname "$0")/a.sh
-// Downloads, or reads the input: then the server names the folder.
-const READS = /(?:^|[^\w.-])(?:curl|wget|cat|tac|head|tail|tee|read|sed|awk|grep|jq|tr|cut|sort|uniq|xargs)(?![\w.-])|\/dev\/stdin|\/fd\/0|<&/
+// A command inside brackets has the same input: it could read the download, and then the server names the folder. So
+// only these are excused, which name a folder and read nothing.
+const NAMES_FOLDER = /^(?:CDPATH= +)?(?:git(?:\s+-C\s+(?:"[^"]*"|\S+))?\s+rev-parse|dirname|readlink|realpath|pwd|cd|npm\s+(?:root|prefix))(?![\w./=-])[^<>]*$/
+const INNERMOST = /\$\(([^()`]*)\)|`([^()`\\]*)`/g
+const TO_NOWHERE = /(?:\d|&)?>>?\s*(?:\/dev\/null|&\d)/g
+const FOLDER = '\0' // stands for one that is excused
+const IN_FOLDER = /\0\/[^()`*?[]*[^()`*?[/]$/ // $(dirname "$0")/a.sh
+const LEADS_BACK = /(?:^|\/)(?:stdin|\d+)$/ // /dev/stdin, /dev/fd/0, /proc/self/fd/0, also when the command went to /dev
+const UNCLEAR = /[{}]|(?:^|\/)(?:dev|proc|fd)\/[^/]*\$|\$[^/]*\/(?:dev|proc|fd)(?:\/|$)/ // once each ${name} is $name
+const NAMES_INPUT = /(?:^|[\s"'=])\/+(?:\.{1,2}\/+)*(?:dev|proc)(?![\w.-])|(?<![\w.-])(?:stdin|fd)(?![\w.-])/
+const TAKES_ONE = /^(?:dirname|readlink|realpath)\s/, WORD = /(?:"[^"]*"|'[^']*'|[^\s"'])+/g
 const CONVERTS = /^(?:json|json\.tool|base64|gzip|zipfile|tarfile|quopri)$/
 const RUNS_MORE = /\$\(|`|<\(|\{\}|\/dev\/stdin|\/dev\/fd\/0|(?:^|[^\w.-])(?:(?:ba|z|da|k|fi)?sh|\$\{?SHELL|python[\d.]*|node|bun|deno|ruby|perl|php|osascript|source|eval|\.)(?![\w./=-])/
 
-function isData({ text, file, isShell, isModule }, isCut) {
-  if (file !== undefined) return !ONLY_VARIABLE.test(file) && !/<\(|\{\}/.test(file) && (!/\$\(|`/.test(file) || (GOES_ON.test(file) && !READS.test(file)))
+const isExcused = command => NAMES_FOLDER.test(command) && !NAMES_INPUT.test(command)
+  && (!TAKES_ONE.test(command) || command.match(WORD).slice(1).filter(word => !word.startsWith('-')).length < 2)
+
+// A name that is no folder of its own, and no way back to the input.
+function isScript(file, budget) {
+  let rest = file, before, isFolder = true
+  const reduced = (_, inside, quoted) => {
+    isFolder &&= (inside ?? quoted).replace(TO_NOWHERE, '').split(/&&|\|\||[;&|\n]/).every(command => isExcused(command.trim()))
+    return FOLDER
+  }
+  do {
+    take(budget, 8 * rest.length)
+    before = rest
+    rest = rest.replace(INNERMOST, reduced)
+  } while (isFolder && rest !== before)
+  const level = path.posix.normalize(rest)
+  if (!isFolder || LEADS_BACK.test(level)) return false
+  return !/[\0`]|\$\(/.test(level) || (IN_FOLDER.test(level) && !UNCLEAR.test(level.replace(/\$\{(\w+)\}/g, '$$$1')))
+}
+
+function isData({ text, file, isShell, isModule }, isCut, budget) {
+  if (file !== undefined) return !ONLY_VARIABLE.test(file) && !/<\(|\{\}/.test(file) && isScript(file, budget)
   if (!text || ONLY_VARIABLE.test(text)) return false
   if (isModule) return CONVERTS.test(text)
   return isShell ? !isCut && !RUNS_MORE.test(text) : !/^\s*(?:\$\(|`|\{\}$)|(?<![.\w])(?:eval|exec)\b/.test(text)

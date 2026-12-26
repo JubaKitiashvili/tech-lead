@@ -28,6 +28,8 @@
 //   as a name
 // maskText(text) -> string: known secrets, and what looks like one, as `<secret 40 chars lower+digits>`
 // cleanText(s, max = 200) -> string: one masked line without control or invisible characters
+// cleanPath(path) -> string: the same for a path. From `~/` or `/` on it is one of this Mac, which the project did not
+//   choose: each name in it counts alone, and an id such as a program gives to a folder is no secret
 //
 // now: milliseconds, a Date or an ISO instant; the real clock when absent. scanString and judgeValue
 // also take localDefaults, SHA-256 of keys that are the same on every machine, for the test.
@@ -202,6 +204,18 @@ const PIECE = new RegExp(`^(?:[a-z]+(?:\\d{1,4}(?:[a-z]+\\d{0,2})?)?|[A-Z]?[a-z]
 const isReadable = run => run.split(/[^A-Za-z0-9]+/).every(piece =>
   piece === '' || (piece.length <= 40 && !(piece.length >= 16 && mixes(piece)) && !/(?:[A-Z][a-z]){4}/.test(piece) && PIECE.test(piece)))
 
+// An app password of Google: 16 small letters by chance, shown in four groups. Words are none: more than 6 of their 15 pairs
+// of neighbours are among the 120 pairs that English has most (97 of 100 times), and by chance hardly ever (2 of 100).
+const PAIRS = new Set(Object.entries({
+  a: 'bcdglmnprst', b: 'aeil', c: 'aehiort', d: 'aeio', e: 'acdlmnprst', g: 'ei', h: 'aeioy', i: 'acdlmnost', k: 'e', l: 'aeiloy', m: 'aeio', n: 'acdegiost', o: 'cdglmnprstu',
+  p: 'aehior', r: 'aeioty', s: 'acehimopstu', t: 'aehiory', u: 'lmnrst', v: 'e',
+}).flatMap(([a, all]) => [...all].map(b => a + b)))
+const GROUPS = /[a-z]{4}(?: [a-z]{4}){3}(?![\w-]| [a-z])/y
+const isAppPassword = v => {
+  const letters = /^(?:[a-z]{16}|[a-z]{4}(?: [a-z]{4}){3})$/.test(v) ? [...v.replaceAll(' ', '')] : []
+  return letters.length === 16 && letters.filter((a, i) => PAIRS.has(a + letters[i + 1])).length <= 6
+}
+
 export function valueKind(value) {
   const v = norm(value)
   if (v === '') return 'empty'
@@ -215,6 +229,7 @@ export function valueKind(value) {
   if (rest !== v && (/\s/.test(v) || !(SIGNS.test(rest) || /["'`()]/.test(rest)))) return isReadable(rest) ? 'ref' : mixes(rest) ? 'real' : 'word'
   if (PLACEHOLDER.test(v)) return 'placeholder'
   if (v.length <= 40 && DEV.test(v)) return 'dev'
+  if (isAppPassword(v)) return 'real'
   if (/\s/.test(v)) return 'word'
   if (v.length < 20 && /^\d+(?:\.\d+)*$/.test(v)) return 'word'
   if (/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/.test(v) && !/\d\d/.test(v)) return 'word'
@@ -633,7 +648,8 @@ function* find(text, options) {
   // An unclosed quote is not searched to the end each time: the next one of its kind closes it.
   const named = (pos, name, isPlace, kind, isShell, maskOnly = false) => {
     pos = matchAt(SCHEME, text, pos) ? SCHEME.lastIndex : pos
-    const { start, end, quoted } = valueAt(text, pos, isShell), value = text.slice(start, end)
+    const { start, end: wordEnd, quoted } = valueAt(text, pos, isShell), groups = quoted ? null : matchAt(GROUPS, text, start)
+    const end = groups && isAppPassword(groups[0]) ? start + groups[0].length : wordEnd, value = text.slice(start, end)
     // Nothing that a shell would take: `(`, `{`. Only worth a mask, see wordMask.
     return value === '' ? { start, end, quoted, maskOnly: true, kind, value, name } : { start, end, quoted, maskOnly, kind, ...judged(value, isPlace), value, name }
   }
@@ -754,15 +770,21 @@ function wordMask(text) {
   }
 }
 
-function secretRanges(text) {
+const NAME_IN_PATH = /[^/]+/g, ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+
+function secretRanges(text, isPath) {
   const ranges = [], maskEndOf = wordMask(text)
   for (const hit of [...find(text)].sort((a, b) => a.end - b.end)) {
     const { start, end, quoted, why, value } = hit, maskEnd = quoted === undefined ? why === 'ref' ? start : hit.maskEnd ?? end : maskEndOf(hit)
     if (maskEnd > start && why !== 'empty' && !OWN_MASK.test(value)) ranges.push([start, maskEnd])
   }
-  for (const m of text.matchAll(RUN)) {
-    // Digits and letters mixed, or both cases in a way that no name has.
-    if ((mixes(m[0]) || /[a-z][A-Z].*[a-z][A-Z]/.test(m[0])) && !isReadable(m[0])) ranges.push([m.index + m[0].match(LEAD)[0].length, m.index + m[0].length])
+  for (const part of isPath ? text.matchAll(NAME_IN_PATH) : [{ index: 0, 0: text }]) {
+    if (isPath && ID.test(part[0])) continue
+    for (const m of part[0].matchAll(RUN)) {
+      const at = part.index + m.index
+      // Digits and letters mixed, or both cases in a way that no name has.
+      if ((mixes(m[0]) || /[a-z][A-Z].*[a-z][A-Z]/.test(m[0])) && !isReadable(m[0])) ranges.push([at + m[0].match(LEAD)[0].length, at + m[0].length])
+    }
   }
   return ranges
 }
@@ -794,9 +816,9 @@ function uncut(text, re) {
   return { text: out, from, to }
 }
 
-function masked(text, cuts) {
-  const ranges = secretRanges(text), whole = uncut(text, cuts)
-  if (whole) for (const [a, z] of secretRanges(whole.text)) ranges.push([whole.from[a], whole.to[z - 1]])
+function masked(text, cuts, isPath = false) {
+  const ranges = secretRanges(text, isPath), whole = uncut(text, cuts)
+  if (whole) for (const [a, z] of secretRanges(whole.text, isPath)) ranges.push([whole.from[a], whole.to[z - 1]])
   ranges.sort((a, b) => a[0] - b[0])
   let out = '', at = 0
   for (let i = 0; i < ranges.length;) {
@@ -814,3 +836,4 @@ const UNSEEN = new RegExp(`${ANSI}|${INVISIBLE}`, 'gv')
 const oneLine = s => s.replace(UNSEEN, '').replace(/[\s\u0085]+/g, ' ').trim()
 const cut = (s, max) => (/[\ud800-\udbff]$/.test(s.slice(0, max)) ? s.slice(0, max - 1) : s.slice(0, max))
 export const cleanText = (s, max = 200) => cut(oneLine(masked(String(s ?? ''), CUT_IN_NAME)), max)
+export const cleanPath = path => (/^~?\//.test(path) ? cut(oneLine(masked(path, CUT_IN_NAME, true)), 200) : cleanText(path))

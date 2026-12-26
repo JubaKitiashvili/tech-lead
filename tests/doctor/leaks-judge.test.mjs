@@ -1,9 +1,12 @@
 // What a hit of gitleaks is worth: which value, how sure, or nothing.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { budgetOf, judgeHit, ownHits } from '../../scripts/lib/doctor/checks/leak-judge.mjs'
+import fs from 'node:fs'
+import { budgetOf, fitsPath, judgeHit, ownHits } from '../../scripts/lib/doctor/checks/leak-judge.mjs'
+import { childEnv, tool } from '../../scripts/lib/doctor/exec.mjs'
+import { searchTexts } from '../../scripts/lib/doctor/gitleaks.mjs'
 import { json, made, MARK, privateKey, token } from './config-fixture.mjs'
-import { REAL } from './leaks-fixture.mjs'
+import { NEEDS, REAL } from './leaks-fixture.mjs'
 
 const NOW = Date.parse('2026-12-24T10:00:00Z'), HEX = '0123456789abcdef'
 const judge = (hit, text) => judgeHit({ line: 1, match: hit.value, ...hit }, { lines: text?.split('\n'), now: NOW }).map(({ kind, certainty, value }) => [kind, certainty, value])
@@ -32,8 +35,8 @@ test('a password in an address: not of this machine, not a reference, and the wh
 
 test('a regular expression for addresses is no address with escaped slashes', () => {
   const url = match => judge({ rule: 'tl-password-in-url', value: match }), pw = made(16, 'pw')
-  for (const text of ['(?:[^/]*[@.])?(?:github|gitlab)', '[^:]+:[^@]+@[^/]+', '(\\w+):(\\w+)@(.*)', '.*:.*@.*', '\\S+:\\S+@host']) assert.deepEqual(url(`:\\/\\/${text}`), [], text)
-  for (const user of ['me+shop%40acme.dev', 'alerts+prod', 'DOMAIN\\\\user', 'DOMAIN\\\\worker', 'a(b)', 'x*']) assert.deepEqual(url(`:\\/\\/${user}:${pw}@db.acme.dev`), [['password-in-url', 'look', pw]], user)
+  for (const text of ['(?:[^/]*[@.])?(?:github|gitlab)', '[^:]+:[^@]+@[^/]+', '(\\w+):(\\w+)@(.*)', '.*:.*@.*', '\\S+:\\S+@host', '(\\S{1,20}):(\\S{1,20})@', '(.{1,40}):(.{1,40})@host', '\\w{2,}:\\w{2,}@host']) assert.deepEqual(url(`:\\/\\/${text}`), [], text)
+  for (const user of ['me+shop%40acme.dev', 'alerts+prod', 'DOMAIN\\\\user', 'DOMAIN\\\\worker', 'a(b)', 'x*', 'a{1}', 'me{x']) assert.deepEqual(url(`:\\/\\/${user}:${pw}@db.acme.dev`), [['password-in-url', 'look', pw]], user)
   assert.deepEqual(url(`:\\/\\/[^:]+:${token()}@github.com`), [['github-token', 'certain', token()]])
   assert.deepEqual(url(`:\\/\\/my.user%40x:${pw}@db.acme.dev`), [['password-in-url', 'look', pw]])
 })
@@ -87,4 +90,13 @@ test('our own: private keys', () => {
   const rules = found(json({ allow: ['Bash(ls)', ...lines.map(line => `Bash(${line}:*)`)] }))
   assert.deepEqual([rules.length, rules[0][1], rules[0][2]], [1, 4, key])
   assert.deepEqual(found(`${MARK('BEGIN')}\n...\n${MARK('END')}`), [])
+})
+
+test('the sources of the doctor hold nothing that it would take for a secret', NEEDS, async () => {
+  const root = new URL('../../', import.meta.url).pathname, files = ['scripts', 'skills'].flatMap(folder => fs.readdirSync(`${root}${folder}`, { recursive: true, withFileTypes: true })).filter(e => e.isFile()).map(e => `${e.parentPath}/${e.name}`)
+  assert.ok(files.length > 50)
+  const texts = files.map(path => ({ path, text: fs.readFileSync(path, 'utf8') })), lines = new Map(texts.map(({ path, text }) => [path, text.split('\n')]))
+  const { hits, healthy } = await searchTexts(texts, { run: (args, { vars, ...options }) => tool('gitleaks', args, { roots: [], ...options, env: { ...childEnv(process.env, []), ...vars } }), processes: 2, deadline: Date.now() + 60000, generic: true })
+  assert.equal(healthy, true)
+  assert.deepEqual(hits.filter(hit => fitsPath(hit.rule, hit.source.path) && judgeHit(hit, { lines: lines.get(hit.source.path), now: NOW }).length).map(hit => `${hit.source.path.slice(root.length)}:${hit.line} ${hit.rule}`), [])
 })

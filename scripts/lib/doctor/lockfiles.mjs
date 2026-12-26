@@ -238,7 +238,7 @@ function readNpm(text, graph) {
   // As node looks: from the folder of the package upwards.
   const find = (from, name) => {
     for (let folder = from; graph.spend(folder.length + 20);) {
-      const place = `${folder ? `${folder}/` : ''}node_modules/${name}`
+      const place = `${folder && folder + '/'}node_modules/${name}`
       if (entries.has(place)) return place
       if (folder === '') return null
       const up = folder.slice(0, Math.max(0, folder.lastIndexOf('/')))

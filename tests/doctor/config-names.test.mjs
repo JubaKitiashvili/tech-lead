@@ -7,7 +7,7 @@ import path from 'node:path'
 import { nameKind, publicNames, readsOf } from '../../scripts/lib/doctor/checks/config-names.mjs'
 import { anthropic, certainties, home, made, noLeak, password, token } from './config-fixture.mjs'
 import { makeRepo, pushed } from './fixture.mjs'
-import { scanIn } from './scan-fixture.mjs'
+import { noSlower, scanIn } from './scan-fixture.mjs'
 import { look as lookFor, next, none, one, URL } from './work-fixture.mjs'
 
 const ID = 'public-names'
@@ -48,11 +48,9 @@ test("shipped: the dot form of each framework; not brackets, not another framewo
   assert.deepEqual([...readsOf(`/*\n\n*/ 'a'\nx['${name}']`).names], [[name, 4]])
 })
 
-test('hostile code is read once', () => {
+test('hostile code is read once', async () => {
   for (const piece of ["'", '`', '`${', '=/', '=/[', "'a\\", '<!--', '/*', 'import {', 'process.', 'process ', '{', '}', VITE, `import{${PUBLIC}`, '=/a\\/', '"\\\n']) {
-    const begun = performance.now()
-    readsOf(piece.repeat(1e6 / piece.length))
-    assert.ok(performance.now() - begun < 1500, `${piece}: ${performance.now() - begun}`)
+    await noSlower(piece, 'const a = 1\n', async text => () => { readsOf(text.repeat(1e6 / text.length)) })
   }
 })
 

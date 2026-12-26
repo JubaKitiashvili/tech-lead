@@ -146,7 +146,7 @@ A pick is the yes for what that item's "Next:" says, and for nothing more.
 |---|---|
 | `owner` | Give the exact steps and `next.command`. Only the user can do it, or they ask you to run the command |
 | `edit` | Say what will change, then make the edit here, or run `next.command` |
-| `quick` | `tech-lead:quick` through the Skill tool. It asks before it pushes. A file outside the repository is an `edit` instead |
+| `quick` | `tech-lead:quick` through the Skill tool. It asks before it pushes |
 | `tech-lead` | `tech-lead` through the Skill tool, with stakes `high`; `tech-lead:panel` when a choice that is hard to reverse comes first |
 | `skill` | The skill in `next.skill`, `security-review` for example, through the Skill tool |
 

@@ -202,6 +202,30 @@ test('onRemotes is unsure when a remote was never fetched, cannot be believed, o
   assert.deepEqual(await ask(shallow), { on: [], unsure: true })
 })
 
+test('onRemotes: git notes which commits were pushed, so also what is at a push address of its own is known', async t => {
+  const { env } = fakeHome(t), r = makeRepo(t, { files: { 'a.txt': 'fetched\n' } }), byOid = [commitObject(r, 'a.txt')]
+  const note = (commit, message) => r.git('update-ref', '--create-reflog', '-m', message, 'refs/remotes/origin/main', commit)
+  r.git('remote', 'add', 'origin', 'https://github.com/me/app'); note('HEAD', 'fetch origin: storing head')
+  for (const text of ['key', 'without', 'local']) {
+    r.write('a.txt', `${text}\n`); r.commit(text); byOid.push(commitObject(r, 'a.txt'))
+    if (text !== 'local') note('HEAD', 'update by push')
+  }
+  const ask = async () => { const { ctx } = await scanIn(r.dir, env); return Promise.all(byOid.map(ctx.onRemotes)) }
+  const push = (...urls) => { try { r.git('config', '--unset-all', 'remote.origin.pushurl') } catch { /* none yet */ } for (const url of urls) r.git('config', '--add', 'remote.origin.pushurl', url) }
+  const at = (...on) => ({ on, unsure: true })
+  push('https://github.com/me/Mirror')
+  assert.deepEqual(await ask(), [{ on: ['me/app', 'me/mirror'], unsure: false }, at('me/mirror'), at('me/mirror'), at()])
+  // A push goes to all of them; a folder on this Mac and a word that switches pushing off are no place outside.
+  push('git@github.com:me/mirror.git', 'https://github.com/me/app', '/srv/copy', 'no_push')
+  assert.deepEqual(await ask(), [{ on: ['me/app', 'me/mirror'], unsure: false }, { on: ['me/app', 'me/mirror'], unsure: false }, { on: ['me/app', 'me/mirror'], unsure: false }, at()])
+  // Fetched from a folder on this Mac.
+  r.git('config', 'remote.origin.url', '/srv/copy'); push('https://github.com/me/mirror')
+  assert.deepEqual(await ask(), [{ on: ['me/mirror'], unsure: false }, { on: ['me/mirror'], unsure: false }, { on: ['me/mirror'], unsure: false }, at()])
+  // Refs that another remote writes too say nothing.
+  r.git('config', '--add', 'remote.other.fetch', '+refs/heads/*:refs/remotes/origin/*'); r.git('config', 'remote.other.url', 'https://github.com/me/other')
+  assert.deepEqual((await ask())[1].on, [])
+})
+
 // A key that was pushed inside a branch of two commits, and then replaced by a force-push.
 function forcePushed(t, config = []) {
   const r = makeRepo(t, { files: { 'a.txt': 'first\n' } })

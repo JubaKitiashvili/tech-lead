@@ -24,19 +24,22 @@ const HISTORY = Object.freeze({ wt: null, name: 'history' })
 const VERSION_MS = 5000
 const ANSWER_MS = 2000 // the hits so far always came within 0.4 s
 const REST_MS = 2000 // for the findings
-const LOOK_MS = 8000 // for judging and the second look, or a quarter of the time
+const LOOK_MS = 8000 // for judging and the second look, or a quarter of the time; half of it is for judging
+// A list of a thousand passwords says all there is to say, and each one costs time in every step that comes after.
+const MAX_IN_TEXT = 1000, MAX_IN_ALL = 20000
+const AT_ONCE = 50 // hits between two looks at the clock
 // Made to be public: Google limits what they may be used for by the app.
 const FIREBASE = /(?:^|\/)(?:google-services\.json|GoogleService-Info\.plist|firebase_options\.dart)$/i
 
 export const LEAKS = {
   ...SECURITY, id: 'leaks', when: 'full', timeoutMs: 45000,
-  async run(ctx, { savedTexts = texts.savedTexts } = {}) {
+  async run(ctx, { savedTexts = texts.savedTexts, judge = judgeHit } = {}) {
     const refusal = await gitleaksIsMissing(ctx)
     if (refusal) return { done: [], targets: null, notChecked: [refusal] }
-    const deadline = Date.now() + ctx.left() - Math.min(LOOK_MS, ctx.left() / 4) - ANSWER_MS
+    const lookMs = Math.min(LOOK_MS, ctx.left() / 4), deadline = Date.now() + ctx.left() - lookMs - ANSWER_MS
     const files = await searched(ctx, texts.currentTexts(ctx, deadline), { deadline, isCurrent: true })
     const history = await searched(ctx, savedTexts(ctx, deadline), { deadline })
-    await judgeAll(ctx, files, history)
+    await judgeAll(ctx, { judge, endMs: lookMs / 2 }, files, history)
     await placeAll(ctx, files, history)
     return resultOf(ctx, files, history)
   },
@@ -73,24 +76,35 @@ async function searched(ctx, from, { deadline, isCurrent = false }) {
 // ---------------------------------------------------------------- judging
 
 // Gives both searches `found`, a Map of path -> Map of hash -> Found, and `unclear`, the same for values whose rule wants
-// another file name. Found = {hash, hit, line, oid?, needle, allowComment, oids: Set}
-async function judgeAll(ctx, ...searches) {
+// another file name. Also what was not judged: `crowded`, the paths with too many hits, `odd`, those with a hit at which the
+// judge failed, and `unjudged`: {why, sources, of}, or nothing. Found = {hash, hit, line, oid?, needle, allowComment, oids: Set}
+async function judgeAll(ctx, { judge, endMs }, ...searches) {
   for (const search of searches) {
-    Object.assign(search, { found: new Map(), unclear: new Map() })
+    Object.assign(search, { found: new Map(), unclear: new Map(), crowded: new Set(), odd: new Set() })
     const bySource = Map.groupBy(search.hits, hit => hit.source)
+    let judgedSoFar = 0, isJudged = 0
     const lines = await linesOf(ctx, [...bySource].filter(([, hits]) => hits.some(hit => NEEDS_TEXT.has(hit.rule))).map(([source]) => source))
-    for (const [source, hits] of bySource) {
+    for (const [source, all] of bySource) {
       await pause(ctx)
-      const fits = [], others = [], budget = budgetOf()
-      for (const hit of hits) {
+      const fits = [], others = [], budget = budgetOf(), hits = all.slice(0, MAX_IN_TEXT)
+      let why
+      for (const [i, hit] of hits.entries()) {
+        if (i % AT_ONCE === 0) why = ctx.left() < endMs ? 'timeout' : judgedSoFar > MAX_IN_ALL ? 'too-many' : null
+        if (why) break
+        judgedSoFar++
         const isFit = fitsPath(hit.rule, source.path)
         // The name of a current file is known. One old version can have had several.
         if (!isFit && search.isCurrent) continue
-        const judged = hit.rule === 'private-key' ? [{ kind: 'private-key', certainty: 'certain', value: hit.value, needle: hit.value }] : judgeHit(hit, { lines: lines.get(source), now: ctx.now, budget })
+        let judged
+        // Anything can be in a text. One hit must not cost all others.
+        try { judged = hit.rule === 'private-key' ? [{ kind: 'private-key', certainty: 'certain', value: hit.value, needle: hit.value }] : judge(hit, { lines: lines.get(source), now: ctx.now, budget }) } catch { search.odd.add(source.path); continue }
         for (const one of judged) (isFit ? fits : others).push({ hash: ctx.hash(one.value), hit: { ...one, line: hit.line }, needle: one.needle, line: hit.line, oid: source.oid, allowComment: Boolean(hit.allowComment), oids: new Set(hit.oids ?? (source.oid ? [source.oid] : [])) })
       }
       for (const one of withoutParts(fits)) add(search.found, source.path, one)
       for (const one of others) add(search.unclear, source.path, one)
+      if (why) { search.unjudged = { why, sources: bySource.size - isJudged, of: bySource.size }; break }
+      if (all.length > hits.length) search.crowded.add(source.path)
+      isJudged++
     }
     for (const [path, values] of search.unclear) for (const hash of values.keys()) if (search.found.get(path)?.has(hash)) values.delete(hash)
   }
@@ -125,6 +139,8 @@ async function linesOf(ctx, sources) {
   return found
 }
 
+const late = () => Object.assign(new Error('late'), { code: 'TIMEOUT' })
+
 // work(deadline), which may be cut off by the end of the time or by git; then false.
 async function inTime(ctx, work) {
   const deadline = Date.now() + ctx.left() - REST_MS
@@ -146,6 +162,7 @@ async function placeAll(ctx, files, history) {
       const text = bytes?.toString('utf8') ?? ''
       let keys
       for (const one of byPath.get(path)) {
+        if (Date.now() > deadline) throw late()
         // A key can have other line breaks or escapes in each version.
         const isThere = text.includes(one.needle) || (one.hit.kind === 'private-key' && (keys ??= new Set(ownHits(text).map(hit => ctx.hash(hit.value)))).has(one.hash))
         // Not found where it came from (in base64, or escaped): then nobody can say which other versions hold it.
@@ -158,7 +175,7 @@ async function placeAll(ctx, files, history) {
   isWhole = await inTime(ctx, async deadline => {
     if (!ctx.repo.remotes.length) return
     for (const values of byPath.values()) for (const { oids } of values) for (const oid of oids) {
-      if (Date.now() > deadline) throw Object.assign(new Error('late'), { code: 'TIMEOUT' })
+      if (Date.now() > deadline) throw late()
       if (!places.has(oid)) places.set(oid, await ctx.onRemotes(oid))
     }
   }) && isWhole && history.isListed()
@@ -179,7 +196,7 @@ async function resultOf(ctx, files, history) {
   // What was found earlier in a file that could not be searched now stays open. In one line without an id it is nothing to ask for.
   const unread = files.state.unread.map(pathIdOf), asked = new Set(ctx.saved('leaks').filter(f => f.target.wt !== null && f.cls !== 'collapsed').map(f => f.pathId))
   const results = [[here, files], [HISTORY, history]].map(([target, search]) => ({
-    target, isDone: search.healthy && search.isWhole && !search.state.missing && !search.state.gaps?.length, ...(search === files && { unread }),
+    target, isDone: search.healthy && search.isWhole && !search.crowded.size && !search.odd.size && !search.unjudged && !search.state.missing && !search.state.gaps?.length, ...(search === files && { unread }),
     findings: [...search.found].flatMap(([path, values]) => findingsOf(target, path, isTestPath(path, appOf(packages, path)), [...values.values()])),
   }))
   const given = isDone => results.filter(result => result.isDone === isDone).map(({ isDone: _, ...result }) => result)
@@ -252,6 +269,14 @@ function gapsOf(ctx, files, history, unread) {
   if (why === 'git') entries.push(needsYou('not-read', 'git could not read all old versions, so not all were searched for secrets'))
   else if (files.healthy && history.healthy && !(files.isWhole && history.isWhole)) {
     entries.push(needsYou('timeout', `${files.isWhole ? '' : 'not all files were searched for secrets in time; '}searched ${searched.toLocaleString('en-US')} ${history.isListed() ? `of ${listed.toLocaleString('en-US')} ` : ''}old versions in time`))
+  }
+  const crowded = [...new Set([...files.crowded, ...history.crowded])], left = [files, history].map(search => search.unjudged), max = MAX_IN_TEXT.toLocaleString('en-US')
+  if (crowded.length) entries.push(needsYou('too-many', `${some(crowded.map(path => fileNamed(path)))} ${crowded.length === 1 ? 'has' : 'have'} more than ${max} places that look like a secret; only the first ${max} of a text were looked at`))
+  const odd = [...new Set([...files.odd, ...history.odd])]
+  if (odd.length) entries.push(needsYou('not-judged', `gitleaks found something in ${some(odd.map(path => fileNamed(path)))} that the doctor could not judge`))
+  if (left.some(Boolean)) {
+    const why = left.some(x => x?.why === 'timeout') ? 'timeout' : 'too-many', places = left.flatMap((x, i) => (x ? [`${x.sources.toLocaleString('en-US')} of ${count(x.of, i ? 'old version' : 'file')}`] : []))
+    entries.push(needsYou(why, `${why === 'timeout' ? 'there was no time to look at all' : 'nobody looked at all'} that gitleaks found: what it found in ${places.join(' and ')} was left out`))
   }
   if (ctx.repo.shallow) entries.push({ reason: 'shallow', kind: 'not-available', text: 'only the downloaded history was searched for secrets, because this clone is shallow' })
   return entries

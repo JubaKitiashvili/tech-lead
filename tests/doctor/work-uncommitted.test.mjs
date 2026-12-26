@@ -6,7 +6,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { beside, fakeHome } from './fixture.mjs'
 import { branch, cloned, gitAt, lacks, look, names, next, none, one, save, touch } from './work-fixture.mjs'
-import { cleanText } from '../../scripts/lib/doctor/secrets.mjs'
+import { noSlower } from './scan-fixture.mjs'
+import { cleanPath } from '../../scripts/lib/doctor/secrets.mjs'
 
 // ---------------------------------------------------------------- uncommitted
 
@@ -19,7 +20,7 @@ test('uncommitted: tracked files changed 7 days ago or more, and the clean twin'
   r.write('old.txt', 'also\n'); touch(r, 'old.txt', 12)
   r.write('new.txt', 'never added\n'); touch(r, 'new.txt', 50)
   const f = await one(t, r, 'uncommitted')
-  assert.deepEqual([f.cls, f.path, f.target.wt], ['important', cleanText(r.dir), null])
+  assert.deepEqual([f.cls, f.path, f.target.wt], ['important', cleanPath(r.dir), null])
   names(f, 'base.txt', 'old.txt')
   assert.match(f.text, /2 changed files/); assert.match(f.text, /40 days/); assert.match(f.text, /12 days/); assert.match(f.text, /1 file was never added/)
   touch(r, 'base.txt', 200); touch(r, 'old.txt', 91)
@@ -121,12 +122,12 @@ test('uncommitted: every worktree is looked at, each on its own', async t => {
   r.git('worktree', 'add', '-q', wt, '-b', 'side')
   fs.writeFileSync(path.join(wt, 'old.txt'), 'side\n'); touch(r, '../side/old.txt', 30)
   const f = await one(t, r, 'uncommitted', { env })
-  assert.equal(f.path, cleanText(wt))
+  assert.equal(f.path, cleanPath(wt))
   // One that cannot be read does not cost the others, and its finding stays.
   r.write('base.txt', 'changed\n'); touch(r, 'base.txt', 30)
   fs.writeFileSync(path.join(r.dir, '.git/worktrees/side/index'), 'broken')
   const { findings, notChecked } = await look(t, r, 'uncommitted', { env })
-  assert.deepEqual(findings.map(f => [f.path, Boolean(f.stale)]).sort(), [[cleanText(r.dir), false], [cleanText(wt), true]].sort())
+  assert.deepEqual(findings.map(f => [f.path, Boolean(f.stale)]).sort(), [[cleanPath(r.dir), false], [cleanPath(wt), true]].sort())
   assert.equal(notChecked.length, 1); assert.match(notChecked[0].text, /side/)
   // A folder that is gone may be on a disk that is not connected: nothing to read, nothing to forget.
   fs.rmSync(wt, { recursive: true })
@@ -150,8 +151,13 @@ test('uncommitted: a large folder is counted in time, and one with more files th
   fs.mkdirSync(path.join(r.dir, 'data/deep/er'), { recursive: true })
   for (let i = 0; i < 30000; i++) fs.closeSync(fs.openSync(path.join(r.dir, 'data/deep/er', `f${i}`), 'w'))
   touch(r, 'data/deep/er/f1', 60)
-  const begun = Date.now(), f = await one(t, r, 'uncommitted')
-  assert.ok(Date.now() - begun < 5000, `${Date.now() - begun} ms`)
+  const { env } = fakeHome(t)
+  let f
+  // Compared with the same folder when git leaves it out.
+  await noSlower('', 'data/\n', async text => {
+    r.write('.git/info/exclude', text)
+    return text ? () => none(t, r, 'uncommitted', { env }) : async () => { f = await one(t, r, 'uncommitted', { env }) }
+  }, { isWall: true })
   assert.match(f.text, /^30,000 files .* 29,999 more$/)
   assert.ok(f.evidence.length <= 200)
   // More than are looked at, and those that were young.

@@ -59,7 +59,7 @@ const MAX_VERSIONS = 20
 const MAX_TEXT = 1024 * 1024
 const MAX_ASKED = 40000 // names of versions in one question to git
 const MAX_ANSWER = 48 * 1024 * 1024 // of versions together
-const SHORTEST = 12 // `a://b:cdef@h`: nothing shorter says of itself that it holds a secret
+const SHORTEST = 12 // an address of one sign for each part and a password of four: nothing shorter says of itself that it holds a secret
 const SHORTEST_NAMED = 8 // nothing shorter is one because of its name; saves time in a long file of short lines
 
 export async function pause(ctx) {

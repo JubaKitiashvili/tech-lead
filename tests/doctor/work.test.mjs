@@ -9,7 +9,7 @@ import { NOW, ago, branch, cloned, gitAt, lacks, look, next, none, one, touch, w
 import { doctor } from './scan-fixture.mjs'
 import { CHECKS } from '../../scripts/lib/doctor/checks/index.mjs'
 import { shared } from '../../scripts/lib/doctor/checks/work-common.mjs'
-import { cleanText } from '../../scripts/lib/doctor/secrets.mjs'
+import { cleanPath } from '../../scripts/lib/doctor/secrets.mjs'
 import { keyOf } from '../../scripts/lib/loop-paths.mjs'
 import { buildPlan } from '../../scripts/lib/plan-graph.mjs'
 
@@ -109,7 +109,7 @@ test('unfinished-plan: also that of another worktree', async t => {
   const r = cloned(t), { env, state } = fakeHome(t), dir = beside(r, 'side')
   r.git('worktree', 'add', '-q', dir, '-b', 'side')
   plan({ dir }, state)
-  assert.equal((await one(t, r, 'unfinished-plan', { env })).path, cleanText(dir))
+  assert.equal((await one(t, r, 'unfinished-plan', { env })).path, cleanPath(dir))
 })
 
 test('a plan in a store of another project is not reported', async t => {

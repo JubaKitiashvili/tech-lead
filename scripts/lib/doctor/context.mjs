@@ -85,7 +85,7 @@ export function insideOf(ctx) {
 
 export async function openProject(dir, { env = process.env, now = Date.now(), deadline = Infinity, order = [] } = {}) {
   const repo = await openRepo(dir, { env, deadline })
-  const resolveSshHost = await sshHosts(repo.remotes.map(r => r.url), { env, roots: repo.roots, timeoutMs: Math.min(SSH_MS, deadline - Date.now()) })
+  const resolveSshHost = await sshHosts(repo.remotes.flatMap(r => [r.url, ...r.pushUrls]), { env, roots: repo.roots, timeoutMs: Math.min(SSH_MS, deadline - Date.now()) })
   return { repo, resolveSshHost, store: openState(repo, { env, now, order, resolveSshHost }) }
 }
 
@@ -258,12 +258,12 @@ async function stagedText(repo, oid) {
 // {remotes: [{name, has(oid), isWhole}], maybe(oid)}: what each remote outside this Mac holds, and what
 // was perhaps pushed although none of them is known to hold it.
 async function heldOutside(scan, { git }) {
-  const offsite = scan.repo.remotes.filter(r => r.offsite)
+  const offsite = scan.repo.remotes.filter(r => [r.url, ...r.pushUrls].some(isOffsite))
   const known = offsite.filter(r => r.refs).map(r => `--glob=${r.refs}*`)
   // A clone gets tags from its remote, and keeps no record of the ones that it pushed.
   const others = async () => objectsFrom(git, [...(offsite.length ? ['--tags'] : []), '--stdin', '--not', ...known], await tipsOfGone(git, offsite))
   const [{ has: maybe }, ...remotes] = await Promise.all([others(), ...offsite.map(r => objectsAt(scan, git, r))])
-  return { remotes, maybe }
+  return { remotes: remotes.flat(), maybe }
 }
 
 // The tips, now and earlier, of the local branches that follow a branch outside this Mac which has no
@@ -293,17 +293,41 @@ async function tipsOfGone(git, remotes) {
   return Buffer.concat([lines(1), await git(['rev-list', '--walk-reflogs', '--ignore-missing', '--stdin'], { input: lines(0), buffer: true, timeoutMs: Infinity })])
 }
 
-// isWhole: what is not in it is not there, as far as this clone knows.
-async function objectsAt({ repo, store, resolveSshHost }, git, { url, refs }) {
-  const { kind, owner, repo: slug, host, path: place } = parseRemote(url, resolveSshHost)
-  const name = kind === 'github' ? `${owner}/${slug}`.toLowerCase() : secretHash(store.key, `remote ${host ? `${host} ${place}` : url}`)
-  if (!refs) return { name, has: () => false, isWhole: false }
+// [{name, has(oid), isWhole}], one for each address outside this Mac. isWhole: what is not in it is not there, as far as
+// this clone knows.
+async function objectsAt(scan, git, { url, pushUrls, refs, ownRefs }) {
+  const { repo, store, resolveSshHost } = scan
+  const nameOf = address => {
+    const { kind, owner, repo: slug, host, path: place } = parseRemote(address, resolveSshHost)
+    return kind === 'github' ? `${owner}/${slug}`.toLowerCase() : secretHash(store.key, `remote ${host ? `${host} ${place}` : address}`)
+  }
+  if (!refs) {
+    const { fetched, pushed } = ownRefs ? await notedIn(git, ownRefs) : { fetched: () => false, pushed: () => false }, places = new Map()
+    for (const [address, has] of [...(url ? [[url, fetched]] : []), ...pushUrls.map(to => [to, pushed])]) {
+      if (!isOffsite(address)) continue
+      const name = nameOf(address), known = places.get(name)
+      places.set(name, known ? oid => known(oid) || has(oid) : has)
+    }
+    return [...places].map(([name, has]) => ({ name, has, isWhole: false }))
+  }
   // What a force-push replaced was there, and somebody may have it. git leaves out what it cannot
   // read in a reflog, and says nothing when there is none.
   const earlier = await git(['rev-list', '--walk-reflogs', `--glob=${refs}*`], { timeoutMs: Infinity })
   const { has, size, isCut } = await objectsFrom(git, [`--glob=${refs}*`, '--stdin'], `${[...new Set(earlier.split('\n'))].join('\n')}\n`)
   // No ref at all: this clone has no record of what is there.
-  return { name, has, isWhole: size > 0 && !isCut && !repo.shallow }
+  return [{ name: nameOf(url), has, isWhole: size > 0 && !isCut && !repo.shallow }]
+}
+
+// {fetched(oid), pushed(oid)}: what came from the address that a remote is fetched from, and what went to all addresses that
+// it pushes to. git writes into the reflog of a tracking ref which of the two it was, and nowhere else.
+async function notedIn(git, refs) {
+  const notes = (await git(['log', '--walk-reflogs', '--format=%H %gs', `--glob=${refs}*`], { timeoutMs: Infinity })).split('\n')
+  const objects = async word => {
+    const tips = notes.filter(note => word.test(note.slice(note.indexOf(' ') + 1))).map(note => note.split(' ')[0])
+    return tips.length ? (await objectsFrom(git, ['--stdin'], `${[...new Set(tips)].join('\n')}\n`)).has : () => false
+  }
+  const [fetched, pushed] = await Promise.all([objects(/^(?:fetch|pull|clone)\b/), objects(/^update by push$/)])
+  return { fetched, pushed }
 }
 
 // {has(oid), size, isCut}: every object that these revisions reach.

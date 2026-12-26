@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, createHmac, generateKeyPairSync } from 'node:crypto'
 import {
-  cleanText, envLines, facts, joinedKeys, judgeValue, jwtKind, maskText, norm, pemKind, scanString, secretHash,
+  cleanPath, cleanText, envLines, facts, joinedKeys, judgeValue, jwtKind, maskText, norm, pemKind, scanString, secretHash,
   secretName, valueKind,
 } from '../../scripts/lib/doctor/secrets.mjs'
 
@@ -226,6 +226,19 @@ test('one hit never hides another, and hits do not overlap', () => {
   assert.deepEqual(hits.filter(h => h.certainty === 'certain').map(h => h.value), [a, b, a])
   assert.deepEqual(scan(`${MARK('BEGIN')}\n...\n${MARK('END')}`), [])
   for (let i = 1; i < hits.length; i++) assert.ok(hits[i - 1].end <= hits[i].start)
+})
+
+test('an app password of four groups of four letters is one, with spaces and without; other words are none', () => {
+  const LOWER = 'abcdefghijklmnopqrstuvwxyz', spaced = v => v.match(/.{4}/g).join(' '), many = Array.from({ length: 300 }, (_, i) => made(16, LOWER, `app ${i}`))
+  // Letters by chance look like words now and then.
+  for (const form of [v => v, spaced]) assert.ok(many.filter(v => valueKind(form(v)) === 'real').length > 285)
+  const value = many.find(v => valueKind(v) === 'real')
+  for (const v of [value, spaced(value)]) for (const text of [`SMTP_PASSWORD=${v}\n`, `SMTP_PASSWORD="${v}"\n`, `smtp_password: ${v}\n`, `{"smtp_password": "${v}"}`, `const smtpPassword = '${v}'`, `A=1\nGMAIL_APP_PASSWORD=${v} # mail\n`]) {
+    assert.deepEqual(scan(text).map(h => [h.certainty, h.value]), [['look', v]], text.replace(v, '…'))
+    assert.equal(sharesPiece(maskText(text), v, 4), false, text.replace(v, '…'))
+  }
+  assert.equal(judgeValue(spaced(value), { name: 'password' }).certainty, 'look')
+  for (const v of ['adminmasterlogin', 'staginglocalhost', 'correcthorsebatt', 'pleasesetthisone', 'this must have some', 'then they must know', 'pass word goes here', `${spaced(value)} abcd`, spaced(value).slice(0, -1), spaced(value).toUpperCase(), value.slice(1)]) assert.equal(['word', 'placeholder'].includes(valueKind(v)), true, v)
 })
 
 test('values: what is real and what is not', () => {
@@ -656,7 +669,7 @@ test('a value that ends in backslashes ends at its quote', () => {
 
 // ---- fix round 3
 
-const EXPORTS = { cleanText, envLines, facts: v => facts({ kind: 'x', name: v, value: v }), joinedKeys: v => joinedKeys([v, v, MARK('END')]), judgeValue: v => judgeValue(v, { name: 'TOKEN' }), jwtKind, maskText, norm, pemKind,
+const EXPORTS = { cleanPath, cleanText, envLines, facts: v => facts({ kind: 'x', name: v, value: v }), joinedKeys: v => joinedKeys([v, v, MARK('END')]), judgeValue: v => judgeValue(v, { name: 'TOKEN' }), jwtKind, maskText, norm, pemKind,
   scanString, secretHash: v => secretHash(Buffer.alloc(32), v), secretName, valueKind }
 test('no text makes an export throw, and a broken key hides nothing beside it', () => {
   const token = FAKES['github-token'], key = (label, body) => `${MARK('BEGIN', label)}\n${body}\n${MARK('END', label)}`

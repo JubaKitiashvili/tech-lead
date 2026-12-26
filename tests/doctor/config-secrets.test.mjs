@@ -5,11 +5,14 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { cli } from '../../scripts/doctor.mjs'
+import { CHECKS } from '../../scripts/lib/doctor/checks/index.mjs'
 import { configFiles, jsonStrings, pathOf } from '../../scripts/lib/doctor/checks/config-common.mjs'
 import { isTestPath } from '../../scripts/lib/doctor/test-paths.mjs'
 import { anthropic, certainties, home, json, kinds, made, MARK, noLeak, password, privateKey, token } from './config-fixture.mjs'
 import { makeRepo, pushed, tempDir } from './fixture.mjs'
-import { doctor, scanIn } from './scan-fixture.mjs'
+import { NEEDS } from './leaks-fixture.mjs'
+import { doctor, noSlower, scanIn, unhurried } from './scan-fixture.mjs'
 import { look as lookFor, next, none, one, URL } from './work-fixture.mjs'
 
 const ID = 'permission-rules', LOCAL = '.claude/settings.local.json'
@@ -205,16 +208,16 @@ test('a home folder that is a repository too: a link into it is not one into the
 
 test('a file with thousands of values: what is printed stays short, and the finding is known again', async t => {
   const r = makeRepo(t, { files: { '.env': Array.from({ length: 15000 }, (_, i) => `K${i}=${['gh', 'p_', made(36, `n${i}`)].join('')}\n`).join('') } }), at = home(t)
-  const scan = () => doctor(at.env, ['scan', 'security', '--quick', '--dir', r.dir])
-  const first = scan(), item = first.json.items.find(x => x.check === 'tracked-secrets')
-  assert.ok(first.stdout.length < 20000, `${first.stdout.length} characters`)
+  const run = async (...args) => { const { code, out } = await cli([...args, '--dir', r.dir], at.env, { checks: CHECKS.map(unhurried), limitMs: 60000 }); assert.equal(code, 0, JSON.stringify(out).slice(0, 500)); return out }
+  const scan = () => run('scan', 'security', '--quick')
+  const first = await scan(), item = first.items.find(x => x.check === 'tracked-secrets'), { length } = JSON.stringify(first)
+  assert.ok(length < 20000, `${length} characters`)
   assert.deepEqual([item.count, item.seen.values.length, item.seen.more], [15000, 20, 14980])
-  const judged = doctor(at.env, ['judge', '--dir', r.dir, '--json', JSON.stringify([{ id: item.id, rev: item.rev, as: 'dismissed', reason: 'test-data' }])])
-  assert.equal(judged.status, 0, judged.stdout)
-  assert.deepEqual(scan().json.items, [])
+  await run('judge', '--json', JSON.stringify([{ id: item.id, rev: item.rev, as: 'dismissed', reason: 'test-data' }]))
+  assert.deepEqual((await scan()).items, [])
   // One value more, which is not among the printed ones: the finding is open again.
   fs.appendFileSync(path.join(r.dir, '.env'), `NEW=${token('new')}\n`)
-  assert.equal(scan().json.items.length, 1)
+  assert.equal((await scan()).items.length, 1)
 })
 
 test('paths with spaces, quotes, a line break and other letters', async t => {
@@ -227,11 +230,13 @@ test('paths with spaces, quotes, a line break and other letters', async t => {
 })
 
 test('large and hostile settings are read in time', async t => {
-  const r = makeRepo(t, { files: { a: 'a\n' } }), begun = Date.now(), n = 1000000
+  const n = 1000000
   const texts = [`${'['.repeat(n / 2)}${']'.repeat(n / 2)}`, `[${'"aaaaaaaaaaaa",'.repeat(n / 16)}"b"]`, `{"a":"${'\\\\'.repeat(n / 2 - 10)}"}`, `["${MARK('BEGIN')}",${'"AAAA",'.repeat(n / 8)}"b"]`]
-  for (const [i, text] of texts.entries()) r.write(`${i}/.claude/settings.json`, text)
-  await none(t, r, ID)
-  assert.ok(Date.now() - begun < 8000)
+  await noSlower(texts, texts.map(text => json({ a: 'a b '.repeat(text.length / 4) })), async all => {
+    const r = makeRepo(t, { files: { a: 'a\n' } })
+    for (const [i, text] of all.entries()) r.write(`${i}/.claude/settings.json`, text)
+    return () => none(t, r, ID)
+  })
 })
 
 test('without time nothing is called done', async t => {
@@ -268,8 +273,8 @@ test('no planted value is in stdout, stderr or any state file', t => {
   r.write('.env.local', `${publicOne}=${anthropic('pub')}\n`)
   const out = doctor(at.env, ['scan', 'security', '--all', '--dir', r.dir])
   assert.equal(out.status, 0, out.stdout + out.stderr)
-  // With gitleaks installed `leaks` adds the key in the file that is no JSON.
-  assert.deepEqual(new Set(out.json.items.map(item => item.check).filter(check => check !== 'leaks')), new Set(['permission-rules', 'mcp-config', 'tracked-secrets', 'public-names']))
+  // `leaks` finds the key in the file that is no JSON, when gitleaks is there.
+  assert.deepEqual(new Set(out.json.items.map(item => item.check)), new Set(['permission-rules', 'mcp-config', 'tracked-secrets', 'public-names', ...(NEEDS.skip ? [] : ['leaks'])]))
   const state = fs.readdirSync(at.state, { recursive: true, withFileTypes: true }).filter(e => e.isFile() && e.name !== 'key').map(e => `${e.name}\n${fs.readFileSync(path.join(e.parentPath, e.name), 'utf8')}`)
   assert.ok(state.length > 5)
   for (const value of values) noLeak(value.replace(/^(?:gh.{2}|sk-ant-api03-)/, ''), out.stdout, out.stderr, ...state)

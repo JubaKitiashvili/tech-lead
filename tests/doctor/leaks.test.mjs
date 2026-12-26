@@ -67,15 +67,15 @@ test('an ignored .env is not read; an ignored .claude/settings.local.json is', N
   assert.deepEqual(short(await open(t, r)), ['.claude/settings.local.json now 2 1'])
 })
 
-test('a deleted nuget.config that shares its content with a.txt is counted, not lost', NEEDS, async t => {
-  const text = `<add key="ClearTextPassword" value="${password()}" />\n`, r = makeRepo(t, { files: { 'a.txt': text, 'nuget.config': text } })
-  r.git('rm', '-q', 'a.txt', 'nuget.config'); r.commit('gone')
+test('a deleted main.tf that shares its content with a.txt is counted, not lost', NEEDS, async t => {
+  const text = `password = "${made(16, 'tf')}q7"\n`, r = makeRepo(t, { files: { 'a.txt': text, 'main.tf': text } })
+  r.git('rm', '-q', 'a.txt', 'main.tf'); r.commit('gone')
   const found = await open(t, r)
   assert.deepEqual([found.findings, found.collapsed], [[], [{ text: "1 possible password in old versions, file name not certain ('a.txt')", count: 1 }]])
   // With its own name it is a finding, and in a file of another name nothing.
-  const s = makeRepo(t, { files: { 'a.txt': text.replace('Clear', 'Clear') } })
-  s.write('nuget.config', text.replace('"ClearText', '"ClearText')); s.commit('two'); s.git('rm', '-q', 'a.txt'); s.commit('one')
-  assert.deepEqual((await open(t, s)).findings.filter(f => !OLD(f)).map(f => f.path), ['nuget.config'])
+  const s = makeRepo(t, { files: { 'a.txt': text } })
+  s.write('main.tf', text); s.commit('two'); s.git('rm', '-q', 'a.txt'); s.commit('one')
+  assert.deepEqual((await open(t, s)).findings.filter(f => !OLD(f)).map(f => f.path), ['main.tf'])
 })
 
 test('five files with the same content, one of them named x.png: five findings', NEEDS, async t => {
@@ -218,8 +218,23 @@ test('a password in an address with options behind it or with escaped slashes, a
 test('a secret access key of AWS and a token of a Telegram bot in old versions', NEEDS, async t => {
   const aws = made(40, 'aws'), bot = REAL['telegram-bot-token']
   for (const text of [`aws_secret_access_key = ${aws}`, `AWS_SECRET_ACCESS_KEY="${aws}"`, `  secretAccessKey: '${aws}',`, `{"secretAccessKey": "${aws}"}`, JSON.stringify(`{"SecretAccessKey": "${aws}"}`), `os.environ["AWS_SECRET_ACCESS_KEY"] = "${aws}"`, `aws configure --secret-access-key ${aws}`, `x --secret-access-key="${aws}"`, `<secretAccessKey>${aws}</secretAccessKey>`,
-    `const secretAccessKey: string = "${aws}"`, `var secretAccessKey string = "${aws}"`, `export K="\${AWS_SECRET_ACCESS_KEY:-${aws}}"`, `define('AWS_SECRET_ACCESS_KEY', '${aws}');`, `url = "https://api.telegram.org/bot${bot}/getMe"`]) assert.deepEqual(await linesIn(t, `a\n${text}\n`, 'x\n'), ['x.sh old 2 1'], text)
+    `const secretAccessKey: string = "${aws}"`, `var secretAccessKey string = "${aws}"`, `export K="\${AWS_SECRET_ACCESS_KEY:-${aws}}"`, `define('AWS_SECRET_ACCESS_KEY', '${aws}');`, `url = "https://api.telegram.org/bot${bot}/getMe"`,
+    `const AWS_SECRET_ACCESS_KEY: &str = "${aws}";`, `static AWS_SECRET_ACCESS_KEY: &'static str = "${aws}";`, `string AwsSecretAccessKey = @"${aws}";`, `ENV['AWS_SECRET_ACCESS_KEY'] ||= '${aws}'`]) assert.deepEqual(await linesIn(t, `a\n${text}\n`, 'x\n'), ['x.sh old 2 1'], text)
   for (const text of ['aws_secret_access_key = $(op read op://a/b/c/ddddddddddddddddddddddddddddd)', `n = 1${bot}`, `n = ${bot}x`]) assert.deepEqual(await linesIn(t, `${text}\n`, 'x\n'), [], text)
+})
+
+test('a name and its value in two entries, as in Kubernetes and in JSON, are read together', NEEDS, async t => {
+  const aws = made(40, 'aws pair'), pw = password('pair')
+  const texts = (name, value) => [`- name: ${name}\n  value: ${value}`, `- name: "${name}"\n  value: '${value}'`, `{\n"name": "${name}",\n"value": "${value}"\n}`, `a\n{ "name": "${name}", "value": "${value}" }`, `a\n{ name = "${name}", value = "${value}" }`, `<add key="${name}" value="${value}"/>`, `<env name='${name}'  value='${value}' />`]
+  const all = pairs => pairs.flatMap(([name, value]) => texts(name, value).map(text => ({ text: `${text}\n`, line: text.split('\n').findIndex(x => x.includes(value)) + 1 })))
+  const secret = all([['AWS_SECRET_ACCESS_KEY', aws], ['DB_PASSWORD', pw], ['stripe.apiKey', pw]])
+  const harmless = all([['LOG_LEVEL', pw], ['PUBLIC_KEY', pw], ['PASSWORD_MIN_LENGTH', pw], ['DB_PASSWORD', '$(cat /run/x)'], ['DB_PASSWORD', 'changeme'], ['API_TOKEN', '${API_TOKEN}']])
+  const r = makeRepo(t, { files: Object.fromEntries([...secret, ...harmless].map(({ text }, i) => [`f${i}`, text])) }), lines = when => secret.map(({ line }, i) => `f${i} ${when} ${line} 1`).sort()
+  assert.deepEqual(short(await open(t, r)), lines('now'))
+  for (let i = 0; i < secret.length + harmless.length; i++) r.write(`f${i}`, 'x\n')
+  r.commit('gone')
+  assert.deepEqual(short(await open(t, r)), lines('old'))
+  assert.deepEqual(await linesIn(t, `- name: DB_PASSWORD\n  valueFrom:\n    secretKeyRef: { name: ${pw} }\n- name: DB_PASSWORD\n- name: A\n  value: ${pw}\nthe name: DB_PASSWORD value: ${pw}\n`, 'x\n'), [])
 })
 
 test('the key of a Firebase client is one line, a key in a test file is an item, a private key there one line', NEEDS, async t => {

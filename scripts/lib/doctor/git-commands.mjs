@@ -34,7 +34,7 @@ const COMMANDS = {
   log: {
     options: only(
       RANGE, '--raw', '--name-only', '--name-status', '-z', '-c', '-m', '--root', '--no-renames', '--no-abbrev',
-      '--diff-filter=\\w+', '--ignore-submodules=\\w+', `--(?:format|pretty)=${FORMAT}`,
+      '--diff-filter=\\w+', '--ignore-submodules=\\w+', '--walk-reflogs', `--(?:format|pretty)=${FORMAT}`,
     ),
     first: ['--no-ext-diff', '--no-textconv', '--format=medium'],
     // Alone, -c and -m ask for a patch.

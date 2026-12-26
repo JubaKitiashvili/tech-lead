@@ -2,11 +2,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
+import { judgeHit } from '../../scripts/lib/doctor/checks/leak-judge.mjs'
 import { LEAKS } from '../../scripts/lib/doctor/checks/leaks.mjs'
 import { runChecks } from '../../scripts/lib/doctor/run.mjs'
-import { token } from './config-fixture.mjs'
+import { made, password, token } from './config-fixture.mjs'
 import { fakeHome, makeRepo, pushed, tempDir } from './fixture.mjs'
-import { ALIVE, fakeGitleaks } from './leaks-fixture.mjs'
+import { ALIVE, fakeGitleaks, NEEDS } from './leaks-fixture.mjs'
 import { scanIn } from './scan-fixture.mjs'
 import { URL } from './work-fixture.mjs'
 
@@ -71,4 +72,40 @@ test('no time or no answer for the question where a version was pushed: nobody c
 test('settings for gitleaks in the shell of the owner do not count', async t => {
   const r = makeRepo(t, { files: { a: 'a\n' } }), env = fakeGitleaks(t, `[ -z "$GITLEAKS_CONFIG" ] || exit 1\n${ALIVE()}`)
   assert.deepEqual((await look(r, { ...env, GITLEAKS_CONFIG: '/dev/null' })).notChecked, [])
+})
+
+const address = (file, i) => `postgres://u:${password(`${file} ${i}`)}@h.acme.dev/x\n`
+const manyIn = (file, n) => Array.from({ length: n }, (_, i) => address(file, i)).join('')
+
+test('of thousands of hits in one text the first are looked at, and the rest is told', NEEDS, async t => {
+  const r = makeRepo(t, { files: { few: manyIn('few', 3), many: manyIn('many', 2500) } }), { findings, notChecked } = await look(r, fakeHome(t).env)
+  assert.deepEqual(findings.map(f => [f.path, f.target.name, f.count, Boolean(f.partial)]).sort(), [['few', 'files', 3, true], ['many', 'files', 1000, true]])
+  assert.deepEqual(notChecked.map(n => [n.reason, n.kind, n.text]), [['too-many', 'needs-you', "'many' has more than 1,000 places that look like a secret; only the first 1,000 of a text were looked at"]])
+})
+
+test('when the time ends while the hits are judged, what was not looked at is told, and nothing is called done', NEEDS, async t => {
+  const r = makeRepo(t, { files: Object.fromEntries(['a', 'b', 'c'].map(file => [file, manyIn(file, 400)])) }), { ctx } = await scanIn(r.dir, fakeHome(t).env, { limitMs: 90000 })
+  // The time jumps when the judge has asked for it some times.
+  let asked = 0, isJudging = false
+  const late = { ...ctx, get now() { isJudging = true; return ctx.now }, left: () => (isJudging && ++asked > 5 ? 2500 : 30000) }
+  const { done, partial, notChecked } = await LEAKS.run(late), found = partial.flatMap(result => result.findings)
+  assert.deepEqual(done, [])
+  const judged = found.reduce((sum, f) => sum + f.count, 0)
+  assert.ok(judged > 0 && judged < 1200, `${judged} values`)
+  assert.deepEqual(notChecked.map(n => [n.reason, n.kind]), [['timeout', 'needs-you']])
+  assert.match(notChecked[0].text, /^there was no time to look at all that gitleaks found: what it found in [123] of 3 files and 3 of 3 old versions was left out$/)
+  // Nobody can say then where they are.
+  assert.ok(found.every(f => f.values.every(v => v.on.length === 0)))
+})
+
+test('a hit that cannot be judged is told, and all others are reported', NEEDS, async t => {
+  // To gitleaks this is an s: its (?i) knows two more signs than ours.
+  const long = '\u017f', files = { odd: `- name: DB_${long}ecret\n  value: ${password('odd')}\n${long}ecret_access_key = ${made(40, 'odd')}\n- name: API_TO\u212aEN\n  value: ${password('kelvin')}\n`, plain: `${token()}\n` }
+  const r = makeRepo(t, { files }), { env } = fakeHome(t), first = await look(r, env)
+  assert.deepEqual([first.notChecked, first.findings.map(f => [f.path, f.count]).sort()], [[], [['odd', 3], ['plain', 1]]])
+  // Whatever else may be in a text.
+  const { ctx } = await scanIn(r.dir, env, { limitMs: 90000 }), judge = (hit, ...rest) => { if (hit.source.path === 'odd') throw new TypeError(token()); return judgeHit(hit, ...rest) }
+  const { done, partial, notChecked } = await LEAKS.run(ctx, { judge })
+  assert.deepEqual([done, partial.map(x => x.findings.map(f => f.path))], [[], [['plain'], ['plain']]])
+  assert.deepEqual(notChecked.map(n => [n.reason, n.kind, n.text]), [['not-judged', 'needs-you', "gitleaks found something in 'odd' that the doctor could not judge"]])
 })
