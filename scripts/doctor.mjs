@@ -19,6 +19,8 @@
 //        items: every urgent one, and others up to ten in all; ranked. {id, rev, cls, status, check,
 //           rule, path, line?, count, text, next:{kind, text, skill?, command?}, seen?, partial?, lastSeen?}.
 //           partial: found, but the check did not come to its end; it has no rev and cannot be judged
+//        One key is one item, wherever it stands: its text names up to three other places, and seen.places has them:
+//           [{path, line?, old?, lastSeen?}], old: in old versions; morePlaces: how many more there are
 //        more: how many items of each class are open and not in items
 //        lastSeen: the day (yyyy-mm-dd, UTC) of the last look, for every item that this scan did not look
 //           at: its check does not run with --quick, or could not look. Nobody knows if it still holds
@@ -30,7 +32,8 @@
 //        --allow-npm-names: from now on, for this repository, npm may be asked about package names
 //           whose origin the lockfile does not say
 //   judge [--dir <path>] --json '[{"id":"sec-1234abcd","rev":"9f01c2ab","as":"dismissed","reason":"test-data"}]'
-//        -> {state:'ok', changed:[{id, status, cls}]}; all of them, or nothing is saved
+//        -> {state:'ok', changed:[{id, status, cls}]}; all of them, or nothing is saved. A judgement of a key is about all its
+//           places; the item comes back when a value or a place is new
 //        as: confirmed, dismissed, important, convenient. reason: verified, test-data, placeholder,
 //           public-by-design, revoked, not-used, accepted-risk, wrong-match
 // --dir is any folder of the project; without it, the working folder. The state is in
@@ -42,9 +45,11 @@ import { fileURLToPath } from 'node:url'
 import { CHECKS } from './lib/doctor/checks/index.mjs'
 import { openProject, openScan } from './lib/doctor/context.mjs'
 import { stopTools } from './lib/doctor/exec.mjs'
+import { CLASSES } from './lib/doctor/finding.mjs'
 import { nextFor } from './lib/doctor/next.mjs'
 import { codeOf, runChecks } from './lib/doctor/run.mjs'
-import { cleanText } from './lib/doctor/secrets.mjs'
+import { judgedTogether } from './lib/doctor/same-secret.mjs'
+import { cleanPath, cleanText } from './lib/doctor/secrets.mjs'
 import { stackOf } from './lib/doctor/stack.mjs'
 import { isIsoInstant } from './lib/plan-graph.mjs'
 
@@ -106,8 +111,20 @@ const COMMANDS = {
     const { store } = await openProject(opts.dir ?? '.', { env, now, deadline: Date.now() + limitMs, order: checks.map(check => check.id) })
     let entries
     try { entries = JSON.parse(opts.json) } catch { throw new Failed('bad-judgement', '--json is not JSON') }
-    return { state: 'ok', changed: store.judge(entries) }
+    return { state: 'ok', changed: judgeItems(store, entries) }
   },
+}
+
+// An item can stand for a key in several places, each with a finding of its own: a judgement is about all of them.
+function judgeItems(store, entries) {
+  if (!Array.isArray(entries)) return store.judge(entries)
+  const saved = store.list({ dismissed: true }), groups = entries.map(entry => (typeof entry?.id === 'string' ? judgedTogether(saved, entry).map(one => ({ ...entry, ...one })) : [entry]))
+  const changed = store.judge(groups.flat())
+  let at = 0
+  return groups.map(({ length }, i) => {
+    const own = changed.slice(at, at += length)
+    return { ...own[0], id: entries[i].id, cls: CLASSES.find(cls => own.some(one => one.cls === cls)) }
+  })
 }
 
 // ---------------------------------------------------------------- the report
@@ -119,7 +136,7 @@ function report({ findings, collapsed, notChecked, offers, checksRun, facts }, {
   const said = kind => notChecked.filter(entry => entry.kind === kind).map(({ kind: _, ...entry }) => entry)
   return {
     state: 'ok',
-    repo: { name: cleanText(path.basename(main)), branch: repo.branch && cleanText(repo.branch), stack },
+    repo: { name: cleanPath(path.basename(main)), branch: repo.branch && cleanText(repo.branch), stack },
     checks_run: checksRun,
     items: shown.map(f => item(f, facts)),
     more: Object.fromEntries(['urgent', 'important', 'convenient'].map(cls => [cls, rest.filter(f => f.cls === cls).length])),

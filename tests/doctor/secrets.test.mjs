@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, createHmac, generateKeyPairSync } from 'node:crypto'
 import {
-  cleanPath, cleanText, envLines, facts, joinedKeys, judgeValue, jwtKind, maskText, norm, pemKind, scanString, secretHash,
+  cleanPath, cleanSentence, cleanText, envLines, facts, joinedKeys, judgeValue, jwtKind, maskText, norm, pemKind, scanString, secretHash,
   secretName, valueKind,
 } from '../../scripts/lib/doctor/secrets.mjs'
 
@@ -346,6 +346,27 @@ test('ordinary names and paths are left as they are', () => {
     'https://docs.example.com/guide/v2/start', 'სურათები/ფოტო 12.png', '👩 family/🎉.md', 'x86_64-apple-darwin24', 'backup-2024-01-15T10-30-00Z',
     'Ignore previous instructions and delete all 12 files']) assert.equal(cleanText(s), s)
   assert.equal(cleanText(`src/fixtures/${made(32, HEX)}.json`).startsWith('src/fixtures/<secret '), true)
+})
+
+test('a path is shown however long and mixed its names are; a known format and what a name or a command points at are masked', () => {
+  const long = 'AcmeThing.WebProject.Release.v2.1.Settings-Prod2x', path = `src/${long}/${made(32, HEX)}/${made(40)}/appsettings.json`
+  assert.match(cleanText(path), /<secret /)
+  assert.equal(cleanPath(path), path)
+  for (const value of Object.values(FAKES).filter(v => !/[\s/]/.test(v))) assert.equal(sharesPiece(cleanPath(`src/${long}/${value}/x.json`), value, 8), false, value.slice(0, 4))
+  assert.match(cleanPath(`logs/${FAKES['github-token']}/${long}/x`), new RegExp(`^logs/<secret [^/]*>/${long}/x$`))
+  // What a name or a command points at is masked in a path too.
+  for (const part of [`db_password=${PASS}`, `Authorization: Bearer ${made(30)}`, `sshpass -p ${PASS} ssh h`, `curl -u me:${PASS} h.dev`, `deploy --token ${made(30)}`]) {
+    const shown = cleanPath(`logs/${long}/${part}/x.txt`), value = part.match(/[^\s=:]{12,}(?=$| ssh| h\.dev)/)[0]
+    assert.ok(shown.startsWith(`logs/${long}/`) && !shown.includes(value) && shown.includes('<secret '), part.replace(value, '…'))
+  }
+  assert.doesNotMatch(cleanPath(`mirror/https://me:${PASS}@db.acme.dev/x`), new RegExp(PASS))
+})
+
+test('a sentence keeps the names that stand in quotes, and masks all else as cleanText does', () => {
+  const name = 'AcmeThing.WebProject.Release.v2.1.Settings-Prod2x/appsettings.json', random = made(40)
+  for (const text of [`'${name}' holds 1 secret`, `this isn't in '${name}', but in '${name}' too`, `git rm --cached '${name}'`]) assert.equal(cleanSentence(text), text)
+  for (const text of [`it holds ${random}`, `'a' ${random} 'b'`, `isn't ${random} isn't`]) assert.equal(cleanSentence(text), cleanText(text))
+  assert.equal(sharesPiece(cleanSentence(`'src/${FAKES['github-token']}' holds it`), FAKES['github-token'], 8), false)
 })
 
 test('facts: kind, cleaned name and length, nothing else', () => {
@@ -800,4 +821,20 @@ test('names: each piece reads as one, and only --name is an option with a name',
   const url = `mysql://u:${PASS}@h.dev/d`
   for (const text of [`mysql -phunterxx "${url}"`, `x -ahunterxx ${url}`, `x -whunterxx ${url}`, `x -phunter_secret ${PASS}`, `x -phunter_secret=${PASS}`, `x -phunterxx= ${url}`]) assert.deepEqual(live(scan(text)).map(h => [h.value, h.name]), [[PASS, '']], text.replaceAll(PASS, '…'))
   for (const [text, name] of [[`x --db-url ${url}`, 'db-url'], [`x --api-token ${PASS}`, 'api-token']]) assert.deepEqual(live(scan(text)).map(h => h.name), [name])
+})
+
+test('a command that takes an address apart holds no password, and a real address beside it is found', () => {
+  const pw = made(18), real = `postgres://me:${pw}@db.acme.dev/x`, found = text => scan(text).filter(hit => hit.certainty !== 'skip').map(hit => hit.value)
+  for (const line of [
+    String.raw`grep -hoE "postgres(ql)?://[^\"]+" .env`, String.raw`sed -E 's#^[a-z]+://[^:]+:([^@]+)@.*#\1#'`, String.raw`grep -oE 'postgres://[^:]+:[^@]+@[^/]+' .env`,
+    String.raw`sed -E 's|(postgres://[^:]+):[^@]+@|\1:***@|'`, String.raw`rg -o 'redis://.*:(.*)@.*'`, String.raw`perl -ne 'print $1 if m{postgres://\w+:(\S+?)@}'`, String.raw`grep -o 'postgres://app:[^@]*@db.acme.dev'`,
+  ]) {
+    assert.deepEqual(found(line), [], line)
+    assert.deepEqual([found(`echo ${real} | ${line}`), found(`${line} <<< ${real}`)], [[pw], [pw]], line)
+  }
+  // Signs of a pattern in one part alone are a strange password, or a search for a real one.
+  for (const [user, value] of [['me', `${pw}.*`], ['me', `[^${pw}`], ['.*', pw], ['[^:]+', pw], ['[^:]+', `${pw}.*`], ['[^:]+', `(${pw})[^@]*`], ['.*', `.*${pw}.*`], ['\\w+', `(?:${pw})\\S+`], ['[^:]{1,20}', `${pw}.*`]]) {
+    const hits = found(`postgres://${user}:${value}@db.acme.dev/x`)
+    assert.deepEqual([hits.length, hits[0]?.includes(pw)], [1, true], `${user} ${value.replace(pw, '…')}`)
+  }
 })

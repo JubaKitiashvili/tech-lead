@@ -4,17 +4,19 @@ import assert from 'node:assert/strict'
 import { generateKeyPairSync } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { judgeHit } from '../../scripts/lib/doctor/checks/leak-judge.mjs'
+import { LEAKS } from '../../scripts/lib/doctor/checks/leaks.mjs'
 import { json, kinds, made, noLeak, password, privateKey, token } from './config-fixture.mjs'
 import { beside, deletedBranch, fakeHome, makeRepo, pushed } from './fixture.mjs'
 import { NEEDS, REAL } from './leaks-fixture.mjs'
-import { doctor } from './scan-fixture.mjs'
-import { look as lookFor, next, URL } from './work-fixture.mjs'
+import { doctor, scanIn } from './scan-fixture.mjs'
+import { eachPlace, look as lookFor, next, URL } from './work-fixture.mjs'
 
 const look = (t, r, options) => lookFor(t, r, 'leaks', { limitMs: 90000, ...options })
 const holds = value => `k = "${value}"\n`
 const OLD = f => f.target.name === 'history'
 // [path, old or not, line, how many values] of each finding, sorted
-const short = ({ findings }) => findings.map(f => `${f.path} ${OLD(f) ? 'old' : 'now'} ${f.line} ${f.count}`).sort()
+const short = ({ findings }) => eachPlace(findings).map(f => `${f.path} ${OLD(f) ? 'old' : 'now'} ${f.line} ${f.count}`).sort()
 async function open(t, r, options) {
   const found = await look(t, r, options)
   assert.deepEqual(found.notChecked, [], 'nothing is left open')
@@ -78,9 +80,10 @@ test('a deleted main.tf that shares its content with a.txt is counted, not lost'
   assert.deepEqual((await open(t, s)).findings.filter(f => !OLD(f)).map(f => f.path), ['main.tf'])
 })
 
-test('five files with the same content, one of them named x.png: five findings', NEEDS, async t => {
+test('five files with the same content, one of them named x.png: five places of one item', NEEDS, async t => {
   const files = ['a.js', 'b.js', 'c/d.js', 'package-lock.json', 'x.png'], r = makeRepo(t, { files: Object.fromEntries(files.map(file => [file, holds(token())])) })
-  assert.deepEqual(short(await open(t, r)), files.map(file => `${file} now 1 1`))
+  const found = await open(t, r)
+  assert.deepEqual([found.findings.length, short(found)], [1, files.map(file => `${file} now 1 1`)])
 })
 
 test('a key staged in another worktree is not reported here', NEEDS, async t => {
@@ -159,7 +162,7 @@ test('a key-shaped text in a shell script is dropped; eight real key kinds, also
   const chosen = ['anthropic-key', 'openai-key', 'github-token', 'slack-token', 'stripe-live', 'supabase-token', 'resend-key', 'telegram-bot-token']
   const script = ['API_KEY="${MY_KEY:-$(get-key my-service)}"', 'TOKEN=$1', 'SECRET_KEY="your-secret-key-goes-here"', `COMMIT_KEY=${made(40, 'c', '0123456789abcdef')}`, 'export AUTH_TOKEN="$(op read op://a/b/c)"', 'curl -u "$USER:$PASS" https://x.example.dev'].join('\n')
   const r = makeRepo(t, { files: { 'run.sh': script, 'plain.txt': chosen.map(kind => holds(REAL[kind])).join(''), 'escaped.json': `${JSON.stringify({ text: JSON.stringify(chosen.map(kind => REAL[kind])) })}\n` } })
-  const { findings } = await open(t, r)
+  const findings = eachPlace((await open(t, r)).findings)
   assert.deepEqual([...new Set(findings.map(f => f.path))].sort(), ['escaped.json', 'plain.txt'])
   for (const file of ['escaped.json', 'plain.txt']) assert.deepEqual(findings.filter(f => f.path === file).flatMap(kinds).sort(), [...chosen].sort(), file)
 })
@@ -196,13 +199,13 @@ const MORE = [['sk', '-proj-', made(20, 'p1'), 'T3Blbk', 'FJ', made(20, 'p2')], 
 test('each kind before each sign that can stand behind a value, in a current and in a deleted file', NEEDS, async t => {
   const values = [...Object.values(REAL), ...MORE], around = ['><', '()', ',,', '=&', '[]', ' .', '**', ':@', '""', '  ']
   const files = Object.fromEntries(around.map(([a, b], i) => [`f${i}`, values.map(value => `a${a}${value}${b}b\n`).join('')]))
-  const lost = ({ findings }) => around.flatMap((signs, i) => values.flatMap((value, n) => (findings.some(f => f.path === `f${i}` && f.values.some(v => v.seen.line === n + 1)) ? [] : [`${signs} ${value.slice(0, 5)}`])))
+  const lost = ({ findings }) => around.flatMap((signs, i) => values.flatMap((value, n) => (eachPlace(findings).some(f => f.path === `f${i}` && f.values.some(v => v.seen.line === n + 1)) ? [] : [`${signs} ${value.slice(0, 5)}`])))
   const r = makeRepo(t, { files }), now = await open(t, r)
   assert.deepEqual(lost(now), [])
   for (const file of Object.keys(files)) r.git('rm', '-q', file)
   r.commit('gone')
   const old = await open(t, r)
-  assert.ok(old.findings.every(OLD))
+  assert.ok(eachPlace(old.findings).every(OLD))
   assert.deepEqual(lost(old), [])
 })
 
@@ -242,6 +245,40 @@ test('the key of a Firebase client is one line, a key in a test file is an item,
   const { findings, collapsed } = await open(t, r)
   assert.deepEqual(findings.map(f => f.path).sort(), ['src/maps.js', 'tests/a.js'])
   assert.deepEqual(collapsed.map(line => line.text), ["1 Google key in files of a Firebase client, which are made to be public ('android/app/google-services.json')", "'tests/key.txt' holds 1 secret (private key, line 1)"])
+})
+
+test('the licence key of JW Player is made for the browser: one line; another secret in the same file is an item', NEEDS, async t => {
+  const files = { 'web/player.js': `jwplayer.key = "${made(44, 'jw')}";\n`, 'web/embed.html': `<script>window.jwplayer.key="${made(44, 'jw')}"</script>\n`, 'web/other.js': `jwplayer.key = "${made(44, 'jw2')}";\nconst clientSecret = "${password()}"\n` }
+  const { findings, collapsed } = await open(t, makeRepo(t, { files }))
+  assert.deepEqual(findings.map(f => [f.path, f.line, f.count]), [['web/other.js', 2, 1]])
+  assert.deepEqual(collapsed, [{ text: "2 licence keys of JW Player, which are made for the browser ('web/embed.html', 'web/other.js' and 'web/player.js')", count: 2 }])
+})
+
+test('a value of a known format under the name of the player licence is an item', NEEDS, async t => {
+  const r = makeRepo(t, { files: { 'player.js': `jwplayer.key = "${token()}";\n` } }), { ctx } = await scanIn(r.dir, fakeHome(t).env, { limitMs: 90000 })
+  // Whatever rule finds it and tells its name.
+  for (const judge of [judgeHit, (hit, ...rest) => judgeHit(hit, ...rest).map(one => ({ ...one, name: 'jwplayer.key' }))]) {
+    const { done, collapsed } = await LEAKS.run(ctx, { judge })
+    assert.deepEqual([done.map(({ findings }) => findings.map(f => [f.path, f.values.map(v => v.certainty)])), collapsed], [[[['player.js', ['certain']]], [['player.js', ['certain']]]], []])
+  }
+})
+
+test('shell lines that take an address apart hold no password, a real address on such a line does', NEEDS, async t => {
+  const line = String.raw`grep -hoE "postgres(ql)?://[^\"]+" .env | sed -E 's#^[a-z]+://[^:]+:([^@]+)@.*#\1#'`
+  const r = makeRepo(t, { files: { 'a.sh': `${line}\n${String.raw`sed 's/:\/\/[^:]*:[^@]*@/:\/\/***@/'`}\n`, 'b.sh': `#!/bin/sh\necho 'postgres://me:${password()}@db.acme.dev/x' | ${line}\n` } })
+  assert.deepEqual(short(await open(t, r)), ['b.sh now 2 1'])
+})
+
+test('an app password of four small groups in an ordinary file, with spaces and without, now and in an old version', NEEDS, async t => {
+  // By chance, and with none of the pairs that words are made of.
+  const all = Array.from({ length: 60 }, (_, i) => made(16, `app ${i}`, 'bcdfghjklmnpqrstvwxz')), spaced = v => v.match(/.{4}/g).join(' ')
+  const ways = { 'settings.py': v => `EMAIL_HOST_PASSWORD = '${v}'`, 'mail.js': v => `const smtpPassword = "${v}"`, 'mail.ts': v => `const smtpPassword: string = "${v}";`, 'send.js': v => `auth: { user: 'me', pass: '${v}' },`, 'app.yml': v => `  password: ${v}`, 'app.properties': v => `spring.mail.password=${v}`, 'compose.yml': v => `  SMTP_PASSWORD: "${v}"`, 'mail.sh': v => `SMTP_PASSWORD=${v} # mail`, 'mail.xml': v => `<password>${v}</password>`, 'mail.php': v => `'smtp_password' => '${v}',`, 'esc.json': v => `"{\\"password\\":\\"${v}\\"}"` }
+  const names = Object.keys(ways), files = Object.fromEntries(names.map((name, i) => [name, [0, 1].map(k => `${ways[name](k ? spaced(all[2 * i + k]) : all[2 * i + k])}\n`).join('x\n')]))
+  const r = makeRepo(t, { files })
+  assert.deepEqual(short(await open(t, r)), names.map(name => `${name} now 1 2`).sort())
+  for (const name of names) r.git('rm', '-q', name)
+  r.write('words.yml', 'password: correcthorsebatt\npassword: this must have some\npassword: staginglocalhost\npasswordHint: "qzxw kvjb wqxz pkvj"\ncompass: northnorthwester\npassword: qzxw kvjb wqxz pkvj and more\n'); r.commit('gone')
+  assert.deepEqual(short(await open(t, r)), names.map(name => `${name} old 1 2`).sort())
 })
 
 test('generic-api-key counts for the files of this checkout only', NEEDS, async t => {
@@ -360,4 +397,61 @@ test('a branch that was merged and deleted on the remote: nobody can say where i
   r.git('checkout', '-q', 'feature'); r.write('k', holds(token())); r.commit('key'); r.git('checkout', '-q', 'main')
   const { findings: [f] } = await open(t, r)
   assert.deepEqual([f.path, f.values[0].unsure], ['k', true])
+})
+
+test('a folder with a long, mixed name is shown in the path and in the sentence; one that holds a token is masked in both', NEEDS, async t => {
+  const long = 'AcmeThing.WebProject.Release.v2.1.Settings-Prod2x', other = token('folder')
+  const { findings } = await open(t, makeRepo(t, { files: { [`${long}/x.json`]: holds(token()), [`${other}/a.js`]: holds(token(2)), [`${other}.js`]: holds(token(3)) } }))
+  const at = path => findings.find(f => f.path === path) ?? assert.fail(findings.map(f => f.path).join())
+  assert.ok(at(`${long}/x.json`).text.startsWith(`'${long}/x.json' holds 1 secret`))
+  assert.ok(at('<secret 40 chars lower+upper+digits+symbols>/a.js').text.startsWith("'…/a.js' holds 1 secret"))
+  assert.ok(findings.every(f => !`${f.path} ${f.text}`.includes(other)))
+})
+
+test('one key in two files and in old versions is one item, and the text tells of old versions only when there are some', NEEDS, async t => {
+  const r = makeRepo(t, { files: { 'a.js': holds(token()), 'b.js': `b\n${holds(token())}`, 'c.js': holds(token(2)), 'package.json': '{}\n' } }), { env } = fakeHome(t), END = '; no copy found outside this Mac, as far as this clone knows'
+  const texts = async () => (await open(t, r, { env })).findings.map(f => f.text.replace(/ holds 1 secret \([^)]*\)/, '')).sort()
+  // The version that git has is the one of now.
+  assert.deepEqual(await texts(), [`'a.js'; it is also in 'b.js'${END}`, `'c.js'${END}`])
+  r.write('c.js', `changed\n${holds(token(2))}`); r.commit('c')
+  assert.deepEqual(await texts(), [`'a.js'; it is also in 'b.js'${END}`, `'c.js'; old versions hold it too${END}`])
+  r.git('rm', '-q', 'b.js'); r.commit('b')
+  assert.deepEqual(await texts(), [`'a.js'; old versions hold it too${END}`, `'c.js'; old versions hold it too${END}`])
+})
+
+test('installed packages and machine-made folders that git tracks: one line for all of them, the .env of the owner in one counts', NEEDS, async t => {
+  const installed = {
+    'venv/lib/python3.12/site-packages/lib_a/docs.py': holds(token('doc')), 'venv/lib/python3.12/site-packages/lib_a/tests/key.pem': privateKey(), 'web/node_modules/pkg/index.js': holds(token('js')),
+    'node_modules/pkg/.env': `A_TOKEN=${token('env')}\n`, 'web/bower_components/x/x.js': holds(token('bower')), '.vs/app/config.json': `{"clientSecret": "${password('vs')}"}\n`, '.venv/lib/python3.12/site-packages/lib_a/docs.py': holds(token('doc')),
+  }
+  const own = { 'venv/.env': `DB_PASSWORD=${password('own')}\n`, 'PubTmp/Out/.env.local': `B_TOKEN=${token('own 2')}\n`, 'my-venv/a.js': holds(token('own 3')) }
+  const line = n => `${n} possible secrets in installed packages that git tracks ('.venv', '.vs', 'node_modules' and 3 more); such a folder does not belong in git`
+  const r = makeRepo(t, { files: { ...installed, ...own } }), { env } = fakeHome(t), ids = ['tracked-secrets', 'leaks'], options = { env, limitMs: 90000 }
+  pushed(r, URL)
+  const first = await lookFor(t, r, ids, options)
+  assert.deepEqual([first.notChecked, [...new Set(first.findings.map(f => f.path))].sort()], [[], Object.keys(own).sort()])
+  assert.deepEqual(first.collapsed, [{ text: line(6), count: 6 }])
+  // Out of git and away: old versions still hold them. A name alone counts in the files of now.
+  for (const file of Object.keys(installed)) r.git('rm', '-q', file)
+  r.commit('gone')
+  const { findings, collapsed } = await lookFor(t, r, ids, options)
+  assert.deepEqual([...new Set(findings.map(f => f.path))].sort(), Object.keys(own).sort())
+  assert.deepEqual(collapsed, [{ text: "5 possible secrets in installed packages that old versions hold ('.venv', 'node_modules', 'venv' and 2 more); such a folder does not belong in git", count: 5 }])
+})
+
+test('a known token in a folder that a tool filled: a line in packages of other people, an item in all others', NEEDS, async t => {
+  const inside = (folder, file = 'x/a.js') => [`${folder}/${file}`, holds(token(folder))]
+  for (const folder of ['node_modules', 'site-packages', 'bower_components', 'venv/lib/python3.12/site-packages', '.venv/lib/python3.12/site-packages']) {
+    const { findings, collapsed } = await open(t, makeRepo(t, { files: Object.fromEntries([inside(folder)]) }))
+    assert.deepEqual([findings, collapsed.map(line => line.count)], [[], [1]], folder)
+  }
+  for (const folder of ['PubTmp', '.vs', 'venv', '.venv']) {
+    const [name, text] = inside(folder), r = makeRepo(t, { files: { [name]: text, [`${folder}/url.txt`]: `postgres://me:${password('url')}@db.acme.dev/x\n`, [`${folder}/named.js`]: `const clientSecret = "${password('named')}"\n` } })
+    const { findings, collapsed } = await open(t, r), isOwn = folder === 'PubTmp'
+    assert.deepEqual(findings.map(f => f.path).sort(), [name, `${folder}/url.txt`, ...(isOwn ? [`${folder}/named.js`] : [])].sort(), folder)
+    assert.deepEqual(collapsed.map(line => line.count), isOwn ? [] : [1], folder)
+  }
+  // What was published and its source: one key.
+  const { findings } = await open(t, makeRepo(t, { files: { 'app/appsettings.json': holds(token()), 'app/obj/PubTmp/Out/appsettings.json': `\n${holds(token())}` } }))
+  assert.deepEqual(findings.map(f => [f.path, f.seen.places.map(place => place.path)]), [['app/appsettings.json', ['app/obj/PubTmp/Out/appsettings.json']]])
 })

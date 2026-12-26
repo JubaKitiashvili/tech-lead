@@ -7,7 +7,7 @@
 // scanString(text, {now}?) -> [{start, end, kind, certainty: 'certain'|'look'|'skip', why, value,
 //   name}]: in order of start, never overlapping; where two match, the first in list order wins,
 //   and a skipped one is only there where nothing else is.
-//   why: a valueKind, or 'service', 'other', 'expired', 'local', 'local-default', 'short', 'encrypted'.
+//   why: a valueKind, or 'service', 'other', 'expired', 'local', 'local-default', 'short', 'encrypted', 'pattern'.
 // envLines(text) -> [{name, value, line}]: an env file, without expansion. The value is the rest of
 //   the line, or what is in the quotes, which may go over several lines. For env files and `env`
 //   maps use this and judgeValue, not scanString, which has to follow the rules of a shell.
@@ -28,8 +28,10 @@
 //   as a name
 // maskText(text) -> string: known secrets, and what looks like one, as `<secret 40 chars lower+digits>`
 // cleanText(s, max = 200) -> string: one masked line without control or invisible characters
-// cleanPath(path) -> string: the same for a path. From `~/` or `/` on it is one of this Mac, which the project did not
-//   choose: each name in it counts alone, and an id such as a program gives to a folder is no secret
+// cleanPath(path, max?) -> string: the same for a path. A folder or file can have any name, so nothing is masked there
+//   because it is long and mixed; a known format and what a name or a command points at are
+// cleanSentence(s, max?) -> string: the same for a sentence of ours. The names that it quotes were cleaned before, as a path or a
+//   text, and stay as long and mixed as they are
 //
 // now: milliseconds, a Date or an ISO instant; the real clock when absent. scanString and judgeValue
 // also take localDefaults, SHA-256 of keys that are the same on every machine, for the test.
@@ -388,6 +390,18 @@ function* knownFormats(text, options = {}) {
   yield* urlPasswords(text, options)
 }
 
+// `://[^:]+:([^@]+)@`: a regular expression for addresses, in a command that takes one apart. What a pattern has and hardly any
+// password: `(?:`, `[^`, `.*`, `\w+`, `[a-z]+`. Such a value counts for what is left without the signs, so that a real password
+// between them is found. Of a class that was cut at its colon (`[^:]+:`) the rest stands before the password.
+// A search for a closing bracket would begin again at each open one, so nothing long is looked at.
+const PATTERN = /\(\?:|\[\^|\.[*+{]|\\[SwWdD][*+{]|\[[^\]]*\][*+?{]/, IN_PATTERN = /\[\^?[^\]]*\]|\\[SwWdD\d]|\{\d*,?\d*\}|\(\?[:=!]|[().*+?|]/g
+const CUT_CLASS = /^[^[\]]*\](?:[*+?]|\{\d*,?\d*\})?\)?:/
+function isPattern(user, value, options) {
+  if (value.length > 200) return false
+  const own = /\[[^\]]*$/.test(user) ? value.replace(CUT_CLASS, '') : value
+  return (own !== value || PATTERN.test(value)) && judgePlain(own.replace(IN_PATTERN, ''), true, options)[0] === 'skip'
+}
+
 // scheme://user:password@host. The rest of the address is only looked at, not consumed, and ends
 // before the next ://, so each part of the text is read once.
 function* urlPasswords(text, options) {
@@ -404,7 +418,7 @@ function* urlPasswords(text, options) {
     if (at < 1) continue
     const value = address.slice(0, at), start = m.index + m[0].length
     const hosts = address.slice(at + 1).split(/[/?#]/, 1)[0].split(',').filter(Boolean)
-    const [certainty, why] = hosts.length && hosts.every(isLocalHost) ? ['skip', 'local'] : judgePlain(value, true, options)
+    const [certainty, why] = hosts.length && hosts.every(isLocalHost) ? ['skip', 'local'] : isPattern(user, value, options) ? ['skip', 'pattern'] : judgePlain(value, true, options)
     const maskEnd = start + Math.max(at, address.split('/', 1)[0].lastIndexOf('@'))
     yield { start, end: start + at, maskEnd, kind: 'password-in-url', certainty, why, value, at: m.index }
   }
@@ -770,21 +784,23 @@ function wordMask(text) {
   }
 }
 
-const NAME_IN_PATH = /[^/]+/g, ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+// Names that a sentence quotes. An apostrophe inside a word is no quote.
+const QUOTED = /(?<![\p{L}\d])'[^']+'(?![\p{L}\d])/gu
 
-function secretRanges(text, isPath) {
+// kind: undefined for any text; 'path': a folder or file can be called anything, so a run of signs is no secret because it is long and mixed;
+// 'sentence': our own words around names that were cleaned before they were quoted, so in these no run of signs is looked at.
+function secretRanges(text, kind) {
   const ranges = [], maskEndOf = wordMask(text)
   for (const hit of [...find(text)].sort((a, b) => a.end - b.end)) {
     const { start, end, quoted, why, value } = hit, maskEnd = quoted === undefined ? why === 'ref' ? start : hit.maskEnd ?? end : maskEndOf(hit)
     if (maskEnd > start && why !== 'empty' && !OWN_MASK.test(value)) ranges.push([start, maskEnd])
   }
-  for (const part of isPath ? text.matchAll(NAME_IN_PATH) : [{ index: 0, 0: text }]) {
-    if (isPath && ID.test(part[0])) continue
-    for (const m of part[0].matchAll(RUN)) {
-      const at = part.index + m.index
-      // Digits and letters mixed, or both cases in a way that no name has.
-      if ((mixes(m[0]) || /[a-z][A-Z].*[a-z][A-Z]/.test(m[0])) && !isReadable(m[0])) ranges.push([at + m[0].match(LEAD)[0].length, at + m[0].length])
-    }
+  if (kind === 'path') return ranges
+  const names = kind === 'sentence' ? [...text.matchAll(QUOTED)].map(m => [m.index, m.index + m[0].length]) : []
+  for (const m of text.matchAll(RUN)) {
+    if (names.some(([from, to]) => from < m.index && m.index < to)) continue
+    // Digits and letters mixed, or both cases in a way that no name has.
+    if ((mixes(m[0]) || /[a-z][A-Z].*[a-z][A-Z]/.test(m[0])) && !isReadable(m[0])) ranges.push([m.index + m[0].match(LEAD)[0].length, m.index + m[0].length])
   }
   return ranges
 }
@@ -816,9 +832,9 @@ function uncut(text, re) {
   return { text: out, from, to }
 }
 
-function masked(text, cuts, isPath = false) {
-  const ranges = secretRanges(text, isPath), whole = uncut(text, cuts)
-  if (whole) for (const [a, z] of secretRanges(whole.text, isPath)) ranges.push([whole.from[a], whole.to[z - 1]])
+function masked(text, cuts, kind) {
+  const ranges = secretRanges(text, kind), whole = uncut(text, cuts)
+  if (whole) for (const [a, z] of secretRanges(whole.text, kind)) ranges.push([whole.from[a], whole.to[z - 1]])
   ranges.sort((a, b) => a[0] - b[0])
   let out = '', at = 0
   for (let i = 0; i < ranges.length;) {
@@ -835,5 +851,7 @@ export const maskText = text => masked(String(text), CUT)
 const UNSEEN = new RegExp(`${ANSI}|${INVISIBLE}`, 'gv')
 const oneLine = s => s.replace(UNSEEN, '').replace(/[\s\u0085]+/g, ' ').trim()
 const cut = (s, max) => (/[\ud800-\udbff]$/.test(s.slice(0, max)) ? s.slice(0, max - 1) : s.slice(0, max))
-export const cleanText = (s, max = 200) => cut(oneLine(masked(String(s ?? ''), CUT_IN_NAME)), max)
-export const cleanPath = path => (/^~?\//.test(path) ? cut(oneLine(masked(path, CUT_IN_NAME, true)), 200) : cleanText(path))
+const cleanedAs = kind => (s, max = 200) => cut(oneLine(masked(String(s ?? ''), CUT_IN_NAME, kind)), max)
+export const cleanText = cleanedAs()
+export const cleanPath = cleanedAs('path')
+export const cleanSentence = cleanedAs('sentence')

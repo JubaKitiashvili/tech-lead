@@ -8,12 +8,11 @@ import path from 'node:path'
 import { cli } from '../../scripts/doctor.mjs'
 import { CHECKS } from '../../scripts/lib/doctor/checks/index.mjs'
 import { configFiles, jsonStrings, pathOf } from '../../scripts/lib/doctor/checks/config-common.mjs'
-import { isTestPath } from '../../scripts/lib/doctor/test-paths.mjs'
+import { installedIn, isTestPath } from '../../scripts/lib/doctor/test-paths.mjs'
 import { anthropic, certainties, home, json, kinds, made, MARK, noLeak, password, privateKey, token } from './config-fixture.mjs'
 import { makeRepo, pushed, tempDir } from './fixture.mjs'
-import { NEEDS } from './leaks-fixture.mjs'
 import { doctor, noSlower, scanIn, unhurried } from './scan-fixture.mjs'
-import { look as lookFor, next, none, one, URL } from './work-fixture.mjs'
+import { eachPlace, look as lookFor, next, none, one, URL } from './work-fixture.mjs'
 
 const ID = 'permission-rules', LOCAL = '.claude/settings.local.json'
 const look = (t, r, options) => lookFor(t, r, ID, options)
@@ -62,14 +61,17 @@ test('hooks, env, statusLine and a key that is there twice are read too; names a
 
 test('a variable has one hash, in an env file as in the env of the settings', async t => {
   const value = `abc=${password()}&API_KEY=${password('k')}`, r = makeRepo(t, { files: { '.env': `MY_TOKEN='${value}'\n`, '.claude/settings.json': json({ env: { MY_TOKEN: value } }) } })
-  const { findings } = await lookFor(t, r, [ID, 'tracked-secrets'])
+  const found = (await lookFor(t, r, [ID, 'tracked-secrets'])).findings, findings = eachPlace(found)
+  assert.equal(found.length, 1)
   assert.deepEqual([findings.length, new Set(findings.map(f => f.values[0].hash)).size], [2, 1])
 })
 
 test('one value in a rule and in env: both places are named', async t => {
   const r = makeRepo(t, { files: { a: 'a\n' } })
   r.write(LOCAL, json({ permissions: { allow: [bearer(token())] }, env: { GH: token() } }))
-  assert.deepEqual((await look(t, r)).findings.map(f => f.rule).sort(), ['rule', 'setting'])
+  const [item, ...more] = (await look(t, r)).findings
+  assert.deepEqual([more, eachPlace([item]).map(f => f.rule).sort()], [[], ['rule', 'setting']])
+  assert.match(item.text, / holds 1 secret .*; it is also in another place of this file \(line \d+\); no copy found/)
 })
 
 test('a settings file that is not JSON is needs-you, not clean, and a certain key in it is shown', async t => {
@@ -78,7 +80,7 @@ test('a settings file that is not JSON is needs-you, not clean, and a certain ke
   await one(t, r, ID, { env: at.env })
   r.write(LOCAL, text.replace('"\n    ]', '",\n    ]'))
   const broken = await look(t, r, { env: at.env })
-  assert.ok(broken.findings.some(f => f.partial && kinds(f)[0] === 'github-token'))
+  assert.ok(eachPlace(broken.findings).some(f => f.partial && kinds(f)[0] === 'github-token'))
   assert.match(broken.notChecked[0].text, /'\.claude\/settings\.local\.json': not valid JSON/)
   // Nothing found in it: the earlier finding stays, because nobody knows.
   r.write(LOCAL, '{ // nothing\n}')
@@ -273,8 +275,8 @@ test('no planted value is in stdout, stderr or any state file', t => {
   r.write('.env.local', `${publicOne}=${anthropic('pub')}\n`)
   const out = doctor(at.env, ['scan', 'security', '--all', '--dir', r.dir])
   assert.equal(out.status, 0, out.stdout + out.stderr)
-  // `leaks` finds the key in the file that is no JSON, when gitleaks is there.
-  assert.deepEqual(new Set(out.json.items.map(item => item.check)), new Set(['permission-rules', 'mcp-config', 'tracked-secrets', 'public-names', ...(NEEDS.skip ? [] : ['leaks'])]))
+  // `leaks` finds the key in the file that is no JSON, when gitleaks is there: the same place, so the item is that of the first check.
+  assert.deepEqual(new Set(out.json.items.map(item => item.check)), new Set(['permission-rules', 'mcp-config', 'tracked-secrets', 'public-names']))
   const state = fs.readdirSync(at.state, { recursive: true, withFileTypes: true }).filter(e => e.isFile() && e.name !== 'key').map(e => `${e.name}\n${fs.readFileSync(path.join(e.parentPath, e.name), 'utf8')}`)
   assert.ok(state.length > 5)
   for (const value of values) noLeak(value.replace(/^(?:gh.{2}|sk-ant-api03-)/, ''), out.stdout, out.stderr, ...state)
@@ -303,4 +305,12 @@ test('a folder of docs or examples above an app says nothing about the files of 
 test('test data by its path', () => {
   for (const file of ['tests/a.pem', 'app/__tests__/x.ts', 'test/fixtures/id_rsa', 'src/a.test.ts', 'a_test.go', 'test_a.py', 'docs/x.env', 'README.md', '.env.example', 'app/.env.local.sample', '.env.test', 'example.env', 'examples/a/.env', 'e2e/.env']) assert.ok(isTestPath(file), file)
   for (const file of ['.env', '.env.production', 'src/latest.ts', 'contest/a.ts', 'attestation.pem', 'src/testimonials.ts', 'app/doctor/a.ts', 'my-samples.ts', 'tests.ts', 'src/protest/x', '.env.local', 'template.ts/x']) assert.ok(!isTestPath(file), file)
+})
+
+test('the folder of a tool on the way to a file; an env file in one is the owner\'s, unless a package brought it', () => {
+  for (const [file, folder] of [['a/venv/x.py', 'a/venv'], ['.vs/a/b.json', '.vs'], ['venv/lib/site-packages/a/b.py', 'venv'], ['web/bower_components/a.js', 'web/bower_components']]) assert.equal(installedIn(file, { isNamed: true }), folder, file)
+  for (const file of ['venv', 'src/venv.py', 'my-venv/a', 'node_modules.js', 'PubTmp/a', 'a.js']) assert.equal(installedIn(file), '', file)
+  for (const [file, folder] of [['venv/.env', ''], ['node_modules/.env', ''], ['.vs/x/.env', ''], ['node_modules/a/.env', 'node_modules'], ['venv/lib/site-packages/a/.env', 'venv']]) assert.equal(installedIn(file, { isEnv: true, isNamed: true }), folder, file)
+  // What is known by its form is the owner's in a folder that no package brought.
+  for (const [file, folder] of [['.vs/a/b.json', ''], ['venv/x.py', ''], ['venv/lib/site-packages/a/b.py', 'venv'], ['node_modules/a.js', 'node_modules']]) assert.equal(installedIn(file), folder, file)
 })

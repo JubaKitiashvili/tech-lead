@@ -14,8 +14,9 @@ import { finding } from '../finding.mjs'
 import { isRecent, OLDEST, searchTexts } from '../gitleaks.mjs'
 import { readInside, statInside } from '../read.mjs'
 import { facts } from '../secrets.mjs'
-import { appOf, isTestPath, packagesIn } from '../test-paths.mjs'
-import { hereTarget, pause, SECURITY, shownName, told } from './config-common.mjs'
+import { appOf, installedIn, isTestPath, packagesIn } from '../test-paths.mjs'
+import { envHits } from './config-secrets.mjs'
+import { ENV_FILE, hereTarget, isNamed, pause, SECURITY, shownName, told } from './config-common.mjs'
 import { budgetOf, fitsPath, judgeHit, NEEDS_TEXT, ownHits } from './leak-judge.mjs'
 import * as texts from './leak-texts.mjs'
 import { count, fileNamed, some } from './work-common.mjs'
@@ -27,18 +28,24 @@ const REST_MS = 2000 // for the findings
 const LOOK_MS = 8000 // for judging and the second look, or a quarter of the time; half of it is for judging
 // A list of a thousand passwords says all there is to say, and each one costs time in every step that comes after.
 const MAX_IN_TEXT = 1000, MAX_IN_ALL = 20000
+const ENV_LINE = 'env-line' // judged where it was found
 const AT_ONCE = 50 // hits between two looks at the clock
-// Made to be public: Google limits what they may be used for by the app.
+// Made to be public. Google limits what its keys may be used for by the app; the licence of JW Player stands in every page that plays.
 const FIREBASE = /(?:^|\/)(?:google-services\.json|GoogleService-Info\.plist|firebase_options\.dart)$/i
+const PUBLIC = [
+  { isOne: (path, { kind, value }) => FIREBASE.test(path) && kind === 'google-key' && value.startsWith('AIza'), told: n => `${count(n, 'Google key')} in files of a Firebase client, which are made to be public` },
+  // Only what was judged by this name: a value that has the form of another key is that one.
+  { isOne: (_, hit) => isNamed(hit) && /\bjwplayer\.key$/i.test(hit.name ?? ''), told: n => `${count(n, 'licence key')} of JW Player, which ${n === 1 ? 'is' : 'are'} made for the browser` },
+]
 
 export const LEAKS = {
   ...SECURITY, id: 'leaks', when: 'full', timeoutMs: 45000,
-  async run(ctx, { savedTexts = texts.savedTexts, judge = judgeHit } = {}) {
+  async run(ctx, { savedTexts = texts.savedTexts, judge = judgeHit, envJudge = envHits } = {}) {
     const refusal = await gitleaksIsMissing(ctx)
     if (refusal) return { done: [], targets: null, notChecked: [refusal] }
     const lookMs = Math.min(LOOK_MS, ctx.left() / 4), deadline = Date.now() + ctx.left() - lookMs - ANSWER_MS
     const files = await searched(ctx, texts.currentTexts(ctx, deadline), { deadline, isCurrent: true })
-    const history = await searched(ctx, savedTexts(ctx, deadline), { deadline })
+    const history = await searched(ctx, savedTexts(ctx, deadline), { deadline, envJudge })
     await judgeAll(ctx, { judge, endMs: lookMs / 2 }, files, history)
     await placeAll(ctx, files, history)
     return resultOf(ctx, files, history)
@@ -54,14 +61,29 @@ async function gitleaksIsMissing(ctx) {
 
 // ---------------------------------------------------------------- searching
 
-// {state, hits, healthy, isWhole, isCurrent, versionsOf, isListed}
-async function searched(ctx, from, { deadline, isCurrent = false }) {
-  const own = new Map(), cores = os.availableParallelism()
+// {state, hits, healthy, isWhole, isCurrent, oids: Set of the versions that were read,
+// cut: Set of the paths of env files with more hits in one version than are looked at, versionsOf, isListed}
+async function searched(ctx, from, { deadline, isCurrent = false, envJudge }) {
+  const own = new Map(), oids = new Set(), cut = new Set(), cores = os.availableParallelism(), inTime = { ...ctx, left: () => deadline - Date.now() }
+  // A password without a known form is only told by its name. In an env file every name counts, as in one of now, which
+  // `tracked-secrets` reads.
+  const envLinesOf = async (path, text) => {
+    if (!envJudge || !ENV_FILE.test(path)) return []
+    const { hits } = await envJudge(inTime, text), lines = hits.length ? text.split('\n') : []
+    // Known ones count too: which values of this version are left out is not known.
+    if (hits.length > MAX_IN_TEXT) cut.add(path)
+    return hits.slice(0, MAX_IN_TEXT).map(hit => ({ ...hit, rule: ENV_LINE, allowComment: Boolean(lines[hit.line - 1]?.includes('gitleaks:allow')) }))
+  }
   async function* all() {
     for await (const { text, ...source } of from.texts) {
-      for (const hit of ownHits(text)) {
+      let ofEnv
+      // Out of time: this version and all later ones were not searched.
+      try { ofEnv = await envLinesOf(source.path, text) } catch (e) { if (e?.code !== 'TIMEOUT') throw e; Object.assign(from.state, { isWhole: false, why: 'timeout' }); return }
+      if (source.oid) oids.add(source.oid)
+      for (const hit of [...ownHits(text), ...ofEnv]) {
         // A key is in many versions of its file. One hit is enough, but each version counts: it can be the one that was pushed.
         const key = `${ctx.hash(hit.value)} ${source.path}`
+        if (!own.has(key) && own.size > 2 * MAX_IN_ALL) continue // more than anybody judges, which is told
         if (!own.has(key)) own.set(key, { ...hit, source, oids: [] })
         if (source.oid) own.get(key).oids.push(source.oid)
       }
@@ -70,7 +92,7 @@ async function searched(ctx, from, { deadline, isCurrent = false }) {
   }
   const run = (args, { vars, ...options }) => ctx.tool('gitleaks', args, { ...options, env: { ...childEnv(ctx.env, ctx.repo.roots), ...vars } })
   const { hits, healthy, finished } = await searchTexts(all(), { run, processes: cores < 7 ? Math.max(1, cores - 2) : 5, deadline, endMs: ANSWER_MS, generic: isCurrent })
-  return { ...from, isCurrent, healthy, isWhole: finished && from.state.isWhole !== false, hits: [...own.values(), ...hits] }
+  return { ...from, isCurrent, oids, cut, healthy, isWhole: finished && from.state.isWhole !== false, hits: [...own.values(), ...hits] }
 }
 
 // ---------------------------------------------------------------- judging
@@ -80,7 +102,7 @@ async function searched(ctx, from, { deadline, isCurrent = false }) {
 // judge failed, and `unjudged`: {why, sources, of}, or nothing. Found = {hash, hit, line, oid?, needle, allowComment, oids: Set}
 async function judgeAll(ctx, { judge, endMs }, ...searches) {
   for (const search of searches) {
-    Object.assign(search, { found: new Map(), unclear: new Map(), crowded: new Set(), odd: new Set() })
+    Object.assign(search, { found: new Map(), unclear: new Map(), crowded: new Set(search.cut), odd: new Set() })
     const bySource = Map.groupBy(search.hits, hit => hit.source)
     let judgedSoFar = 0, isJudged = 0
     const lines = await linesOf(ctx, [...bySource].filter(([, hits]) => hits.some(hit => NEEDS_TEXT.has(hit.rule))).map(([source]) => source))
@@ -97,8 +119,8 @@ async function judgeAll(ctx, { judge, endMs }, ...searches) {
         if (!isFit && search.isCurrent) continue
         let judged
         // Anything can be in a text. One hit must not cost all others.
-        try { judged = hit.rule === 'private-key' ? [{ kind: 'private-key', certainty: 'certain', value: hit.value, needle: hit.value }] : judge(hit, { lines: lines.get(source), now: ctx.now, budget }) } catch { search.odd.add(source.path); continue }
-        for (const one of judged) (isFit ? fits : others).push({ hash: ctx.hash(one.value), hit: { ...one, line: hit.line }, needle: one.needle, line: hit.line, oid: source.oid, allowComment: Boolean(hit.allowComment), oids: new Set(hit.oids ?? (source.oid ? [source.oid] : [])) })
+        try { judged = hit.rule === ENV_LINE ? [{ ...hit, needle: hit.value }] : hit.rule === 'private-key' ? [{ kind: 'private-key', certainty: 'certain', value: hit.value, needle: hit.value }] : judge(hit, { lines: lines.get(source), now: ctx.now, budget }) } catch { search.odd.add(source.path); continue }
+        for (const one of judged) (isFit ? fits : others).push({ hash: ctx.hash(one.value), hit: { ...one, line: hit.line }, needle: one.needle, line: hit.line, oid: source.oid, allowComment: Boolean(hit.allowComment), oids: new Set(hit.oids ?? (source.oid ? [source.oid] : [])), isCounted: hit.rule === ENV_LINE && !search.cut.has(source.path) })
       }
       for (const one of withoutParts(fits)) add(search.found, source.path, one)
       for (const one of others) add(search.unclear, source.path, one)
@@ -115,6 +137,7 @@ function add(map, path, one) {
   const values = map.get(path), known = values.get(one.hash)
   if (!known) { values.set(one.hash, one); return }
   known.allowComment ||= one.allowComment
+  known.isCounted ||= one.isCounted
   for (const oid of one.oids) known.oids.add(oid)
   if (known.hit.certainty !== 'certain' && one.hit.certainty === 'certain') known.hit = one.hit
 }
@@ -152,7 +175,7 @@ async function inTime(ctx, work) {
 
 // ---------------------------------------------------------------- the second look
 
-// Gives each value `on`, `unsure` and all versions of its file that hold it.
+// Gives each value `on`, `unsure`, in old versions `older`: not only the version of now holds it, and all versions of its file that hold it.
 async function placeAll(ctx, files, history) {
   const byPath = new Map()
   for (const { found } of [files, history]) for (const [path, values] of found) byPath.set(path, [...(byPath.get(path) ?? []), ...values.values()])
@@ -166,11 +189,13 @@ async function placeAll(ctx, files, history) {
         // A key can have other line breaks or escapes in each version.
         const isThere = text.includes(one.needle) || (one.hit.kind === 'private-key' && (keys ??= new Set(ownHits(text).map(hit => ctx.hash(hit.value)))).has(one.hash))
         // Not found where it came from (in base64, or escaped): then nobody can say which other versions hold it.
-        if (!isThere && one.oids.has(oid)) one.isHidden = true
+        // In an env file each version was judged, so that this is known.
+        if (!isThere && one.oids.has(oid) && !one.isCounted) one.isHidden = true
         if (isThere) one.oids.add(oid)
       }
     }
   })
+  for (const values of history.found.values()) for (const one of values.values()) one.older = [...one.oids].some(oid => !files.oids.has(oid))
   const places = new Map()
   isWhole = await inTime(ctx, async deadline => {
     if (!ctx.repo.remotes.length) return
@@ -192,49 +217,54 @@ const pathIdOf = path => sha256Hex(path).slice(0, 16)
 
 async function resultOf(ctx, files, history) {
   const { tracked, untracked } = await ctx.files(), packages = packagesIn([...tracked.map(entry => entry.path), ...untracked])
-  const here = hereTarget(ctx, 'files'), firebase = takeFirebase([files, history])
+  const here = hereTarget(ctx, 'files'), known = takePublic([files, history])
   // What was found earlier in a file that could not be searched now stays open. In one line without an id it is nothing to ask for.
   const unread = files.state.unread.map(pathIdOf), asked = new Set(ctx.saved('leaks').filter(f => f.target.wt !== null && f.cls !== 'collapsed').map(f => f.pathId))
+  // The same goes for a text with too many hits: what the rest of it holds is not known, and says nothing about other files.
+  const isTracked = new Set(tracked.map(entry => entry.path)), isInGit = (path, search) => search === history || isTracked.has(path)
   const results = [[here, files], [HISTORY, history]].map(([target, search]) => ({
-    target, isDone: search.healthy && search.isWhole && !search.crowded.size && !search.odd.size && !search.unjudged && !search.state.missing && !search.state.gaps?.length, ...(search === files && { unread }),
-    findings: [...search.found].flatMap(([path, values]) => findingsOf(target, path, isTestPath(path, appOf(packages, path)), [...values.values()])),
+    target, isDone: search.healthy && search.isWhole && !search.odd.size && !search.unjudged && !search.state.missing && !search.state.gaps?.length, unread: [...(search === files ? unread : []), ...[...search.crowded].map(pathIdOf)],
+    findings: [...search.found].flatMap(([path, values]) => findingsOf(target, path, { test: isTestPath(path, appOf(packages, path)), isInGit: isInGit(path, search) }, [...values.values()])),
   }))
   const given = isDone => results.filter(result => result.isDone === isDone).map(({ isDone: _, ...result }) => result)
   return {
     done: given(true), partial: given(false).filter(({ findings }) => findings.length), targets: [here, HISTORY],
-    collapsed: [...firebase, ...unclearLines(history), ...hiddenLines(ctx, [files, history]), ...unreadLines(files.state, history.state)],
+    collapsed: [...known, ...unclearLines(history), ...hiddenLines(ctx, [files, history]), ...unreadLines(files.state, history.state)],
     notChecked: gapsOf(ctx, files, history, files.state.unread.filter(path => asked.has(pathIdOf(path)))),
   }
 }
 
-function takeFirebase(searches) {
-  const hashes = new Set(), paths = new Set()
-  for (const { found } of searches) for (const [path, values] of found) {
-    if (!FIREBASE.test(path)) continue
-    for (const { hash, hit } of values.values()) if (hit.kind === 'google-key' && hit.value.startsWith('AIza')) { hashes.add(hash); paths.add(path); values.delete(hash) }
-  }
-  return hashes.size ? [{ text: `${count(hashes.size, 'Google key')} in files of a Firebase client, which are made to be public (${some([...paths].map(path => fileNamed(path)))})`, count: hashes.size }] : []
+// One line for each kind of key that is made to be public.
+function takePublic(searches) {
+  return PUBLIC.flatMap(({ isOne, told: words }) => {
+    const hashes = new Set(), paths = new Set()
+    for (const { found } of searches) for (const [path, values] of found) {
+      for (const { hash, hit } of values.values()) if (isOne(path, hit)) { hashes.add(hash); paths.add(path); values.delete(hash) }
+    }
+    return hashes.size ? [{ text: `${words(hashes.size)} (${some([...paths].sort().map(path => fileNamed(path)))})`, count: hashes.size }] : []
+  })
 }
 
 const WORDS = { 'named-secret': 'value under a secret name', jwt: 'login token (JWT)' }
 
 // One for each file and kind.
-function findingsOf(target, path, test, values) {
+function findingsOf(target, path, { test, isInGit }, values) {
   return [...Map.groupBy(values, one => one.hit.kind)].map(([kind, list]) => {
     const isOld = target === HISTORY, isSure = list.some(one => one.hit.certainty === 'certain')
     const secrets = list.sort((a, b) => a.line - b.line).map(one => ({ hit: one.hit, value: valueOf(one, isOld) }))
+    const installed = isInGit ? installedIn(path, { isEnv: ENV_FILE.test(path), isNamed: list.every(one => isNamed(one.hit)) }) : ''
     return finding({
-      check: 'leaks', group: 'security', family: 'secret', rule: kind, path, target, test, line: list[0].line, count: list.length, values: secrets.map(({ value }) => value), fix: isOld ? 'revoke' : 'key-in-code',
+      check: 'leaks', group: 'security', family: 'secret', rule: kind, path, target, test, installed, line: list[0].line, count: list.length, values: secrets.map(({ value }) => value), fix: isOld ? 'revoke' : 'key-in-code',
       // {count}: values can be taken out later. No colon after `secret`: cleaning takes what follows for one.
       text: isOld ? `Old versions of ${fileNamed(path)} hold ${isSure ? 'a secret' : 'what looks like a secret'}, ${WORDS[kind] ?? kind.replaceAll('-', ' ')} ({count} in all)` : `${fileNamed(path)} holds ${told(secrets)}`,
     })
   })
 }
 
-function valueOf({ hash, hit, on, unsure, line, oid, oids }, isOld) {
+function valueOf({ hash, hit, on, unsure, line, oid, oids, older }, isOld) {
   const { kind, name, length } = facts({ kind: hit.kind, name: hit.name, value: hit.value }), shown = shownName(name)
   const where = isOld ? `version ${oid.slice(0, 10)}` : 'this checkout'
-  return { hash, certainty: hit.certainty, on, unsure, seen: { kind, ...(shown && { name: shown }), length, line, where, versions: oids.size } }
+  return { hash, certainty: hit.certainty, on, unsure, older, seen: { kind, ...(shown && { name: shown }), length, line, where, versions: oids.size } }
 }
 
 // ---------------------------------------------------------------- one line each

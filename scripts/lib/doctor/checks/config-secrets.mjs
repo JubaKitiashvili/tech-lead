@@ -4,11 +4,13 @@
 // in config-common.mjs.
 //
 // CONFIG: Check[], in the order of the report.
+// envHits(ctx, text) -> Promise<{hits}>: the secrets in the text of an env file, also in lines with a sign for a comment.
+//   Stops with the code TIMEOUT when ctx.left() is over
 import path from 'node:path'
 import { finding } from '../finding.mjs'
 import { statInside } from '../read.mjs'
 import { envLines, joinedKeys } from '../secrets.mjs'
-import { appOf, isSamplePath, isTestPath, packagesIn } from '../test-paths.mjs'
+import { appOf, installedIn, isSamplePath, isTestPath, packagesIn } from '../test-paths.mjs'
 import {
   certainIn, common, configFiles, ENV_FILE, fileOf, findIn, hitsIn, jsonStrings, lookAt, NOT_LISTED, parsed, pathOf, pause, resultOf, SECURITY, told, userFile, variableHits,
 } from './config-common.mjs'
@@ -138,7 +140,7 @@ const trackedSecrets = {
   ...SECURITY, id: 'tracked-secrets',
   async run(ctx) {
     const { tracked } = await ctx.files(), packages = packagesIn(tracked.map(({ path: file }) => file))
-    const isWanted = file => !/(?:^|\/)node_modules\//.test(file) && (ENV_FILE.test(file) || KEY_FILE.test(file) || (KEY_STORE.test(file) && !HARMLESS_STORE.test(file)))
+    const isWanted = file => !(file.includes('node_modules/') && installedIn(file, { isEnv: ENV_FILE.test(file) })) && (ENV_FILE.test(file) || KEY_FILE.test(file) || (KEY_STORE.test(file) && !HARMLESS_STORE.test(file)))
     const files = tracked.filter(entry => isWanted(entry.path)).map(entry => ({ ...fileOf(ctx, entry.path, entry), kind: kindOf(entry.path), isTest: isTestData(packages, entry.path) }))
     // What is in a key store is not read.
     const read = files.map(file => (file.kind === 'store' ? { ...file, read: async () => ({ texts: [] }) } : file))
@@ -164,7 +166,7 @@ function findTracked(ctx, file, texts, refused) {
 // What a framework ships, and what is made to be public, is no secret because of its look alone.
 const isMeant = ({ certainty, kind, name = '' }) => certainty !== 'certain' && kind !== 'password-in-url' && PREFIX.test(name) && nameKind(name) === null
 
-async function envHits(ctx, text) {
+export async function envHits(ctx, text) {
   const { now } = ctx, hits = []
   for (const [i, { name, value, line }] of [...envLines(text), ...commentedOut(text)].entries()) {
     if (i % PER_TURN === 0) await pause(ctx)

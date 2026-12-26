@@ -22,11 +22,11 @@
 //                   in all, when names is not the whole list
 // count(n, noun, nouns?) -> '1 file', '30,000 files'. days(ms) -> '1 day', '12 days'.
 // since(ms) -> 'today', '12 days ago'
-// fileNamed(path, max?) -> like named, for a path: when it is too long, or cleaning takes a part of it
-//                   for a secret (letter cases and digits mixed), the last name in it is still shown
+// fileNamed(path, max?) -> like named, for a path: when it is too long, or a folder in it is called like a
+//                   token, the last name in it is still shown
 // placeOf(ctx, path, max?) -> a folder like that, with ~ for the home folder
 // quoted(text) -> text for a command line, or null when it cannot stand in single quotes as it is
-import { cleanText } from '../secrets.mjs'
+import { cleanPath, cleanText } from '../secrets.mjs'
 
 export const DAY = 86400000
 export const OLD = 7 * DAY
@@ -100,8 +100,8 @@ export const since = ms => (ms < DAY ? 'today' : `${days(ms)} ago`)
 
 // The end of a path says more than its beginning.
 export function fileNamed(file, max = MAX_NAME) {
-  const text = cleanText(file), last = file.replace(/\/+$/, '').split('/').at(-1)
-  return text.length <= max && !text.includes('<secret ') ? `'${text}'` : named(last === file ? file : `…/${last}`, max)
+  const text = cleanPath(file), last = file.replace(/\/+$/, '').split('/').at(-1)
+  return `'${text.length <= max && !text.includes('<secret ') ? text : short(cleanPath(last === file ? file : `…/${last}`), max)}'`
 }
 export const placeOf = ({ home }, folder, max = MAX_NAME + 20) => fileNamed(folder.startsWith(`${home}/`) ? `~${folder.slice(home.length)}` : folder, max)
 

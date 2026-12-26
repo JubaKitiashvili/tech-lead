@@ -3,6 +3,7 @@
 // there are, how a JSON file is read string by string, and how the secrets of one file become findings.
 //
 // SECURITY          the fields that these checks have in common
+// isNamed(hit)      whether only its name says that a value is a secret
 // ENV_FILE          matches the path of an env file
 // configFiles(ctx, test) -> Promise<{files: [File], isWhole, packages}>: those that test(path) wants of the tracked,
 //                   untracked and those ignored files that may hold settings, none in node_modules. isWhole: false
@@ -40,7 +41,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises'
 import { sha256Hex } from '../../canonical.mjs'
 import { readOwners, statInside } from '../read.mjs'
 import { cleanText, facts, joinedKeys, judgeValue, scanString, secretName } from '../secrets.mjs'
-import { packagesIn } from '../test-paths.mjs'
+import { installedIn, packagesIn } from '../test-paths.mjs'
 import { keyRule, readsAsName } from './key-names.mjs'
 import { byNul, count, fileNamed, QUICK, shared, some, textOf } from './work-common.mjs'
 
@@ -363,9 +364,13 @@ async function contentsOf(ctx, oids) {
   return out
 }
 
+// Nothing but its name says that it is a secret.
+export const isNamed = ({ kind, certainty }) => kind === 'named-secret' && certainty !== 'certain'
+
 export const common = (check, file, secrets) => ({
   check, group: 'security', family: 'secret', path: file.path, target: file.target, line: secrets.find(({ hit }) => hit.line)?.hit.line,
   count: secrets.length, values: secrets.map(({ value }) => value),
+  ...(file.entry && { installed: installedIn(file.path, { isEnv: ENV_FILE.test(file.path), isNamed: secrets.every(({ hit }) => isNamed(hit)) }) }),
 })
 
 // ---------------------------------------------------------------- words

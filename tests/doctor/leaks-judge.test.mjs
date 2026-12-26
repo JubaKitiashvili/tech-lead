@@ -35,10 +35,16 @@ test('a password in an address: not of this machine, not a reference, and the wh
 
 test('a regular expression for addresses is no address with escaped slashes', () => {
   const url = match => judge({ rule: 'tl-password-in-url', value: match }), pw = made(16, 'pw')
-  for (const text of ['(?:[^/]*[@.])?(?:github|gitlab)', '[^:]+:[^@]+@[^/]+', '(\\w+):(\\w+)@(.*)', '.*:.*@.*', '\\S+:\\S+@host', '(\\S{1,20}):(\\S{1,20})@', '(.{1,40}):(.{1,40})@host', '\\w{2,}:\\w{2,}@host']) assert.deepEqual(url(`:\\/\\/${text}`), [], text)
+  for (const text of ['(?:[^/]*[@.])?(?:github|gitlab)', '[^:]+:[^@]+@[^/]+', '(\\w+):(\\w+)@(.*)', '.*:.*@.*', '\\S+:\\S+@host', '(\\S{1,20}):(\\S{1,20})@', '(.{1,40}):(.{1,40})@host', '\\w{2,}:\\w{2,}@host']) assert.deepEqual([url(`:\\/\\/${text}`), url(`://${text}`)], [[], []], text)
   for (const user of ['me+shop%40acme.dev', 'alerts+prod', 'DOMAIN\\\\user', 'DOMAIN\\\\worker', 'a(b)', 'x*', 'a{1}', 'me{x']) assert.deepEqual(url(`:\\/\\/${user}:${pw}@db.acme.dev`), [['password-in-url', 'look', pw]], user)
   assert.deepEqual(url(`:\\/\\/[^:]+:${token()}@github.com`), [['github-token', 'certain', token()]])
   assert.deepEqual(url(`:\\/\\/my.user%40x:${pw}@db.acme.dev`), [['password-in-url', 'look', pw]])
+})
+
+test('a colour under the name of a design token is no secret, a value under the name of a login is', () => {
+  const found = (name, value) => judge({ rule: 'tl-named-value', value, match: `name":"${name}","value":"${value}` }).length
+  for (const value of ['#1a2b3c4d', '#1A2B3C4D', '0x1A2B3C4D', 'var(--blue-500)', '$blue-500']) assert.equal(found('token.color.primary', value), 0, value)
+  for (const [name, value] of [['DB_PASSWORD', '#1a2b3c4d'], ['token.client_secret', '#1a2b3c4d'], ['token.color.primary', made(24, 'login')], ['API_TOKEN', '1a2b3c4d5e']]) assert.equal(found(name, value), 1, name)
 })
 
 test('a login of curl: the password alone, and nothing when the command talks to this machine', () => {

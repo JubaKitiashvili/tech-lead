@@ -1,6 +1,7 @@
 // The check `leaks` when gitleaks is missing, old, broken or too slow: never clean, and nothing is closed.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import path from 'node:path'
 import { judgeHit } from '../../scripts/lib/doctor/checks/leak-judge.mjs'
 import { LEAKS } from '../../scripts/lib/doctor/checks/leaks.mjs'
@@ -81,8 +82,17 @@ const manyIn = (file, n) => Array.from({ length: n }, (_, i) => address(file, i)
 
 test('of thousands of hits in one text the first are looked at, and the rest is told', NEEDS, async t => {
   const r = makeRepo(t, { files: { few: manyIn('few', 3), many: manyIn('many', 2500) } }), { findings, notChecked } = await look(r, fakeHome(t).env)
-  assert.deepEqual(findings.map(f => [f.path, f.target.name, f.count, Boolean(f.partial)]).sort(), [['few', 'files', 3, true], ['many', 'files', 1000, true]])
+  assert.deepEqual(findings.map(f => [f.path, f.target.name, f.count, Boolean(f.partial)]).sort(), [['few', 'files', 3, false], ['many', 'files', 1000, false]])
   assert.deepEqual(notChecked.map(n => [n.reason, n.kind, n.text]), [['too-many', 'needs-you', "'many' has more than 1,000 places that look like a secret; only the first 1,000 of a text were looked at"]])
+})
+
+test('one crowded file keeps no other finding open, and none of its own is closed', NEEDS, async t => {
+  const r = makeRepo(t, { files: { a: 'a\n' } }), { env } = fakeHome(t), open = async () => { const { findings, notChecked } = await look(r, env); return [findings.map(f => [f.path, f.count, Boolean(f.stale), Boolean(f.partial)]).sort(), notChecked.map(n => n.reason)] }
+  r.write('few', manyIn('few', 3)); r.write('many', address('last', 1))
+  assert.deepEqual(await open(), [[['few', 3, false, false], ['many', 1, false, false]], []])
+  fs.rmSync(path.join(r.dir, 'few')); r.write('many', manyIn('many', 1200) + address('last', 1))
+  // The value of `many` that is now behind the first thousand was not looked at.
+  assert.deepEqual(await open(), [[['many', 1001, true, false]], ['too-many']])
 })
 
 test('when the time ends while the hits are judged, what was not looked at is told, and nothing is called done', NEEDS, async t => {

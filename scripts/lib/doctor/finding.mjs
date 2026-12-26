@@ -3,11 +3,11 @@
 // no file, no process, no clock.
 //
 // finding({check, group, rule, path?, target, evidence, count, text, fix, line?, seen?, fixFacts?,
-//   scope?, family?, values?, saved?, test?, cls?, clsPublic?, parts?}) -> Finding, with an id. A
+//   scope?, family?, values?, saved?, test?, installed?, cls?, clsPublic?, parts?}) -> Finding, with an id. A
 //   mistake of the check is a TypeError.
 //   group     'security' or 'work'
 //   rule      tells findings of one file apart. The id is made from check, raw path and raw rule
-//   path      '' when there is none. Everything kept or printed goes through cleanText here, which
+//   path      '' when there is none. Everything kept or printed is cleaned here (secrets.mjs), which
 //             also masks a full commit id
 //   target    {wt, name, scope?}: what the check looked at, and what a later clean result closes. wt
 //             is the id of a worktree, or null for the whole repository and for scope 'machine'.
@@ -23,7 +23,8 @@
 //             those of fixFacts, are plain words. With values each value has a `kind`: its own in
 //             values[i].seen when the kinds differ, else the one here. 'private-key' decides the class
 //   values    of a secret (family 'secret'), one per value: {hash, certainty: 'certain'|'look',
-//             on: [remote], unsure, shipped, seen?}. on: only 'owner/repo', or a hash for another host.
+//             on: [remote], unsure, shipped, older?, seen?}. on: only 'owner/repo', or a hash for another host.
+//             older: a saved version that is not the one of now has it; only the history knows
 //             seen: facts about this value alone; `list` puts those of the values that are left
 //             into seen.values
 //   cls       'urgent'|'important'|'convenient', of everything without values; clsPublic replaces
@@ -45,7 +46,7 @@
 // rank(findings) -> Finding[]: class, certain before look, security before work, id
 import path from 'node:path'
 import { canonicalJson, sha256Hex } from '../canonical.mjs'
-import { cleanPath, cleanText } from './secrets.mjs'
+import { cleanPath, cleanSentence, cleanText } from './secrets.mjs'
 
 export const FIXES = Object.freeze([
   'drop-rule', 'ignore-file', 'prune-worktrees', 'pin', 'key-in-code', 'workflow', 'table-security', 'package',
@@ -59,7 +60,7 @@ const NOT_RATED = 'not rated'
 const HASH = /^[0-9a-f]{8,64}$/
 const SLUG = /^[\w.-]{1,100}\/[\w.-]{1,100}$/
 const PLAIN_WORDS = /^(?=.{1,40}$)[A-Za-z][a-z]*(?:(?:_|(?=[A-Z]))[A-Za-z][a-z]*)*$/
-const NO_COPY = 'no copy found outside this Mac, as far as this clone knows'
+export const NO_COPY = 'no copy found outside this Mac, as far as this clone knows'
 const MAX_TEXT = 500
 
 const higher = (scale, a, b) => (scale.indexOf(a) >= scale.indexOf(b) ? a : b)
@@ -73,7 +74,7 @@ const unique = list => [...new Set(list)].sort()
 
 export function finding({
   check, group, rule, path: raw = '', target, evidence, count, text, fix, line, seen, fixFacts, scope, family, values, saved = false,
-  test = false, cls, clsPublic, parts, ...rest
+  test = false, installed = '', cls, clsPublic, parts, ...rest
 }) {
   nothingElse(rest)
   need(/^[a-z][a-z0-9-]*$/.test(check), 'check')
@@ -104,8 +105,8 @@ export function finding({
     id: `${group === 'work' ? 'work' : 'sec'}-${id}`, check, group, rule: cleanText(rule), path: cleanPath(raw),
     // Two paths can look the same once they are cleaned; repeats are found with these.
     pathId: hash16(raw), folderId: hash16(path.posix.dirname(path.posix.normalize(raw.replace(/^\/+/, '')))),
-    line, target: where, scope: where.scope ?? 'repo', family, evidence: unique(proof), count: bits?.length ?? count, text: cleanText(text, MAX_TEXT), fix,
-    fixFacts: factsForFix(fixFacts), seen: cleaned(seen), values: kept, saved: saved || undefined, test: test || undefined, cls, clsPublic, parts: bits,
+    line, target: where, scope: where.scope ?? 'repo', family, evidence: unique(proof), count: bits?.length ?? count, text: cleanSentence(text, MAX_TEXT), fix,
+    fixFacts: factsForFix(fixFacts), seen: cleaned(seen), values: kept, saved: saved || undefined, test: test || undefined, installed: cleanPath(installed) || undefined, cls, clsPublic, parts: bits,
   })
 }
 
@@ -122,11 +123,11 @@ function targetOf(target, scope) {
   return own === 'machine' ? { wt, name, scope: own } : { wt, name }
 }
 
-function valueOf({ hash, certainty, on = [], unsure = false, shipped = false, seen, ...rest }) {
+function valueOf({ hash, certainty, on = [], unsure = false, shipped = false, older = false, seen, ...rest }) {
   nothingElse(rest)
   need(HASH.test(hash) && CERTAINTIES.includes(certainty), 'a value has a hash and a certainty')
   need(Array.isArray(on) && on.every(x => SLUG.test(x) || HASH.test(x)), 'on is a list of owner/repo and hashes')
-  return withoutUndefined({ hash, certainty, on: unique(on.map(x => x.toLowerCase())), unsure: Boolean(unsure), shipped: Boolean(shipped), seen: cleaned(seen) })
+  return withoutUndefined({ hash, certainty, on: unique(on.map(x => x.toLowerCase())), unsure: Boolean(unsure), shipped: Boolean(shipped), older: older || undefined, seen: cleaned(seen) })
 }
 
 function partOf({ hash, severity, ...rest }) {
@@ -141,7 +142,7 @@ function oneEach(list) {
   for (const x of list) {
     const y = byHash.get(x.hash)
     byHash.set(x.hash, !y ? x : x.severity ? { ...y, severity: higher(SEVERITIES, y.severity, x.severity) }
-      : { ...x, ...y, certainty: higher(CERTAINTIES, x.certainty, y.certainty), on: unique([...x.on, ...y.on]), unsure: x.unsure || y.unsure, shipped: x.shipped || y.shipped })
+      : { ...x, ...y, certainty: higher(CERTAINTIES, x.certainty, y.certainty), on: unique([...x.on, ...y.on]), unsure: x.unsure || y.unsure, shipped: x.shipped || y.shipped, ...((x.older || y.older) && { older: true }) })
   }
   return [...byHash.values()].sort(byKey('hash'))
 }
@@ -157,13 +158,13 @@ function cleaned(x) {
   return x
 }
 
-// What the owner acts on is whole or not there.
+// What the owner acts on is whole or not there. A command quotes names as they are, so it is read as any text.
 function factsForFix(facts) {
   if (!facts) return undefined
   const { command, ...rest } = facts, out = cleaned(rest)
   for (const key of ['rules', 'steps']) {
     if (typeof rest[key] !== 'string') continue
-    out[key] = cleanText(rest[key], Infinity)
+    out[key] = cleanSentence(rest[key], Infinity)
     need(out[key].length <= MAX_TEXT, `${key} is too long`)
   }
   return typeof command === 'string' && cleanText(command, MAX_TEXT) === command ? { ...out, command } : out
@@ -181,9 +182,10 @@ export const expose = (f, visibilityOf) => (f.values ? { ...f, values: f.values.
 const kindOf = (v, { seen }) => v.seen?.kind ?? seen?.kind
 
 function classOfValue(v, f) {
-  const { test, saved } = f
+  const { test, saved, installed } = f
   const certain = v.certainty === 'certain', exposure = exposed(v), isOut = v.shipped || exposure === 'public'
-  if (test && (!certain || kindOf(v, f) === 'private-key')) return 'collapsed'
+  // A sample in a package of somebody else is nothing that the owner could revoke.
+  if (installed || (test && (!certain || kindOf(v, f) === 'private-key'))) return 'collapsed'
   if (isOut && certain && !test) return 'urgent'
   return isOut || exposure !== 'here' || saved ? 'important' : 'convenient'
 }
@@ -217,7 +219,7 @@ export function joinRepeats(findings, order = []) {
   return out.sort((a, b) => byKey('id')(a, b) || byKey('all')({ all: JSON.stringify(a) }, { all: JSON.stringify(b) }))
 }
 
-const isHistory = ({ target, scope }) => target.wt === null && target.name === 'history' && scope === 'repo'
+export const isHistory = ({ target, scope }) => target.wt === null && target.name === 'history' && scope === 'repo'
 const without = (f, key, gone) => {
   const left = f[key].filter(x => !gone.has(x.hash))
   return left.length === f[key].length ? f : { ...f, [key]: left, evidence: left.map(x => x.hash).sort(), count: left.length }
@@ -226,8 +228,8 @@ const without = (f, key, gone) => {
 function withStrongestFacts(findings) {
   const facts = new Map()
   for (const v of findings.flatMap(f => f.values ?? [])) {
-    const { certainty, exposure, shipped } = facts.get(v.hash) ?? {}
-    facts.set(v.hash, { certainty: higher(CERTAINTIES, v.certainty, certainty), exposure: higher(EXPOSURES, exposed(v), exposure), shipped: v.shipped || Boolean(shipped) })
+    const { certainty, exposure, shipped, older } = facts.get(v.hash) ?? {}
+    facts.set(v.hash, { certainty: higher(CERTAINTIES, v.certainty, certainty), exposure: higher(EXPOSURES, exposed(v), exposure), shipped: v.shipped || Boolean(shipped), ...((v.older || older) && { older: true }) })
   }
   return findings.map(f => {
     if (!f.values) return f
