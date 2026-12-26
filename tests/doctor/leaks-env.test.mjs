@@ -1,9 +1,10 @@
 // tests/doctor/leaks-env.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { envHits } from '../../scripts/lib/doctor/checks/config-secrets.mjs'
 import { LEAKS } from '../../scripts/lib/doctor/checks/leaks.mjs'
 import { runChecks } from '../../scripts/lib/doctor/run.mjs'
-import { kinds, noLeak, password, token } from './config-fixture.mjs'
+import { kinds, noLeak, password, privateKey, token } from './config-fixture.mjs'
 import { fakeHome, makeRepo, pushed } from './fixture.mjs'
 import { NEEDS } from './leaks-fixture.mjs'
 import { scanIn } from './scan-fixture.mjs'
@@ -60,6 +61,23 @@ test('a value that stands otherwise in the text, because of an escaped quote, is
   r.write('.env', `${text}PORT=1\n`); r.commit('two'); gone(r, '.env')
   const [{ values: [value], count }] = (await found(t, r)).findings
   assert.deepEqual([count, value.seen.versions, value.on, value.unsure], [1, 2, ['example-org/demo'], false])
+})
+
+test('many versions of one file: each name with its value and each line is judged once, and the answer is that of a single look', async () => {
+  let asked = 0
+  const ctx = { now: 0, left: () => 1000, hash: value => { asked++; return `h ${value}` } }, seen = new Map()
+  const texts = Array.from({ length: 40 }, (_, i) => [`${'\n'.repeat(i)}PORT=${i}`, `DB_PASSWORD=${password('db')}`, `see ${token()} there`, `OTHER_PASSWORD=${password('db')}`, `X="a`, `${token('two')}"`, ''].join(i % 2 ? '\r\n' : '\n'))
+  for (const [i, text] of texts.entries()) {
+    const { hits } = await envHits(ctx, text, seen), once = asked
+    assert.deepEqual(hits, (await envHits({ ...ctx, hash: value => `h ${value}` }, text)).hits)
+    assert.equal(asked, once)
+    assert.deepEqual(hits.map(hit => [hit.name ?? '', hit.line - i, hit.value]).filter(([name]) => name.endsWith('PASSWORD')), [['DB_PASSWORD', 2, password('db')], ['OTHER_PASSWORD', 4, password('db')]])
+    assert.ok(hits.some(hit => hit.value === token() && hit.line === i + 3) && hits.some(hit => hit.value === token('two')))
+    if (i === 1) asked = 0
+  }
+  assert.equal(asked, 0)
+  // A private key goes over several lines.
+  assert.deepEqual((await envHits(ctx, `A=1\n${privateKey()}`, seen)).hits.map(hit => [hit.kind, hit.line]), [['private-key', 2]])
 })
 
 test('a tracked .env that still has it: one item; old versions are named only when there are some', NEEDS, async t => {

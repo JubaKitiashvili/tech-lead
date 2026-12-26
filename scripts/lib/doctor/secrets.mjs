@@ -29,9 +29,11 @@
 // maskText(text) -> string: known secrets, and what looks like one, as `<secret 40 chars lower+digits>`
 // cleanText(s, max = 200) -> string: one masked line without control or invisible characters
 // cleanPath(path, max?) -> string: the same for a path. A folder or file can have any name, so nothing is masked there
-//   because it is long and mixed; a known format and what a name or a command points at are
+//   because it is long and mixed. A known format is, whatever stands before it, and an address with a password, also with the one
+//   slash that a file system makes of two, and what a name or a command points at. Clean the whole path and cut it then: a part of
+//   a secret is not known any more
 // cleanSentence(s, max?) -> string: the same for a sentence of ours. The names that it quotes were cleaned before, as a path or a
-//   text, and stay as long and mixed as they are
+//   text, and stay as long and mixed as they are. What is masked in a path is masked in them too, if one was quoted as it is
 //
 // now: milliseconds, a Date or an ISO instant; the real clock when absent. scanString and judgeValue
 // also take localDefaults, SHA-256 of keys that are the same on every machine, for the test.
@@ -99,6 +101,12 @@ const FORMATS = [...CERTAIN.map(row => ['certain', ...row]), ['', 'jwt', 'eyJ', 
   .map(([certainty, kind, prefix, rest, front = FREE]) => ({
     kind, certainty, re: new RegExp(`${prefix}(?<=${front}${prefix})${rest}`, 'g'), whole: new RegExp(`^${prefix}${rest}$`), prefix: new RegExp(`^${prefix}`),
   }))
+// The same for a path, where a token can be a part of a name (`key<token>.js`) and `//` is `/`. The first two parts of a JWT have
+// a limit, because each `eyJ` can begin one. endsWord: words end like this too (`core_`, `desk_live_`), so what reads as a name is none.
+const IN_PATH = [...CERTAIN, ['jwt', 'eyJ', '[\\w-]{8,500}\\.eyJ[\\w-]{8,2000}\\.[\\w-]{10,}'], ...LOOK].map(([kind, prefix, rest]) => {
+  const start = prefix.replace('//', '/{1,2}')
+  return { re: new RegExp(start + rest, 'g'), prefix: new RegExp(`^${start}`), endsWord: /^(?:resend|stripe)-/.test(kind) }
+})
 export const TOKEN_FORMATS = Object.freeze([...CERTAIN, ...LOOK].map(([kind, prefix, rest, front = FREE]) => Object.freeze({ kind, prefix, rest, front })))
 const formatOf = v => FORMATS.find(f => f.whole.test(v))
 // In random text any short word can appear, so only clear signs of a sample count.
@@ -404,9 +412,11 @@ function isPattern(user, value, options) {
 
 // scheme://user:password@host. The rest of the address is only looked at, not consumed, and ends
 // before the next ://, so each part of the text is read once.
+// In a path (isPath) one slash is enough. There an address has a limit, because the next one may begin in it.
+const URL_LOGIN = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}:\/\/([^\s:/@"'`<>]{0,128}):(?=((?:(?!:\/\/)(?:[^\s"'`]|["'`](?=[\w%])))+))/gi
+const PATH_LOGIN = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}:\/{1,2}([^\s:/@"'`<>]{0,128}):(?=((?:[^\s"'`]|["'`](?=[\w%])){1,500}))/gi
 function* urlPasswords(text, options) {
-  const re = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}:\/\/([^\s:/@"'`<>]{0,128}):(?=((?:(?!:\/\/)(?:[^\s"'`]|["'`](?=[\w%])))+))/gi
-  for (const m of text.matchAll(re)) {
+  for (const m of text.matchAll(options.isPath ? PATH_LOGIN : URL_LOGIN)) {
     const [, user, address] = m
     // host:8080/@x and a.dev:80?x=a@b have a port there, not a password.
     if (/^\d{1,5}(?:\/|$)/.test(address) || (/^\d{1,5}[?#]/.test(address) && /\.|^localhost$/i.test(user))) continue
@@ -788,12 +798,16 @@ function wordMask(text) {
 const QUOTED = /(?<![\p{L}\d])'[^']+'(?![\p{L}\d])/gu
 
 // kind: undefined for any text; 'path': a folder or file can be called anything, so a run of signs is no secret because it is long and mixed;
-// 'sentence': our own words around names that were cleaned before they were quoted, so in these no run of signs is looked at.
+// 'sentence': our own words around names that were cleaned before they were quoted, so in these no run of signs is looked at, but all
+// that is looked for in a path.
 function secretRanges(text, kind) {
   const ranges = [], maskEndOf = wordMask(text)
-  for (const hit of [...find(text)].sort((a, b) => a.end - b.end)) {
+  for (const hit of [...find(text, { isPath: kind !== undefined })].sort((a, b) => a.end - b.end)) {
     const { start, end, quoted, why, value } = hit, maskEnd = quoted === undefined ? why === 'ref' ? start : hit.maskEnd ?? end : maskEndOf(hit)
     if (maskEnd > start && why !== 'empty' && !OWN_MASK.test(value)) ranges.push([start, maskEnd])
+  }
+  if (kind) for (const format of IN_PATH) for (const m of text.matchAll(format.re)) {
+    if (!format.endsWord || !isReadable(m[0].replace(format.prefix, ''))) ranges.push([m.index, m.index + m[0].length])
   }
   if (kind === 'path') return ranges
   const names = kind === 'sentence' ? [...text.matchAll(QUOTED)].map(m => [m.index, m.index + m[0].length]) : []

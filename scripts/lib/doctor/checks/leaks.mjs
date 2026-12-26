@@ -53,7 +53,7 @@ export const LEAKS = {
 }
 
 async function gitleaksIsMissing(ctx) {
-  const needsYou = (text, how) => ({ reason: 'no-gitleaks', kind: 'needs-you', text: `${text}, so files and old versions were not searched for secrets`, fix: `brew ${how} gitleaks` })
+  const needsYou = (text, how) => ({ reason: 'no-gitleaks', kind: 'needs-you', text: `${text}, so files and old versions were not searched for secrets`, fix: process.platform === 'darwin' ? `brew ${how} gitleaks` : `${how} gitleaks from https://github.com/gitleaks/gitleaks/releases` })
   const { missing, stdout } = await ctx.tool('gitleaks', ['version'], { timeoutMs: VERSION_MS })
   if (missing) return needsYou('gitleaks is not installed', 'install')
   return isRecent(stdout) ? null : needsYou(`the version of gitleaks is not known or older than ${OLDEST}`, 'upgrade')
@@ -64,12 +64,12 @@ async function gitleaksIsMissing(ctx) {
 // {state, hits, healthy, isWhole, isCurrent, oids: Set of the versions that were read,
 // cut: Set of the paths of env files with more hits in one version than are looked at, versionsOf, isListed}
 async function searched(ctx, from, { deadline, isCurrent = false, envJudge }) {
-  const own = new Map(), oids = new Set(), cut = new Set(), cores = os.availableParallelism(), inTime = { ...ctx, left: () => deadline - Date.now() }
+  const own = new Map(), seen = new Map(), oids = new Set(), cut = new Set(), cores = os.availableParallelism(), inTime = { ...ctx, left: () => deadline - Date.now() }
   // A password without a known form is only told by its name. In an env file every name counts, as in one of now, which
   // `tracked-secrets` reads.
   const envLinesOf = async (path, text) => {
     if (!envJudge || !ENV_FILE.test(path)) return []
-    const { hits } = await envJudge(inTime, text), lines = hits.length ? text.split('\n') : []
+    const { hits } = await envJudge(inTime, text, seen), lines = hits.length ? text.split('\n') : []
     // Known ones count too: which values of this version are left out is not known.
     if (hits.length > MAX_IN_TEXT) cut.add(path)
     return hits.slice(0, MAX_IN_TEXT).map(hit => ({ ...hit, rule: ENV_LINE, allowComment: Boolean(lines[hit.line - 1]?.includes('gitleaks:allow')) }))
@@ -82,7 +82,7 @@ async function searched(ctx, from, { deadline, isCurrent = false, envJudge }) {
       if (source.oid) oids.add(source.oid)
       for (const hit of [...ownHits(text), ...ofEnv]) {
         // A key is in many versions of its file. One hit is enough, but each version counts: it can be the one that was pushed.
-        const key = `${ctx.hash(hit.value)} ${source.path}`
+        const key = `${hit.hash ?? ctx.hash(hit.value)} ${source.path}`
         if (!own.has(key) && own.size > 2 * MAX_IN_ALL) continue // more than anybody judges, which is told
         if (!own.has(key)) own.set(key, { ...hit, source, oids: [] })
         if (source.oid) own.get(key).oids.push(source.oid)

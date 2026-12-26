@@ -176,6 +176,12 @@ test('names of the project become clean ones', async t => {
   const { json, stdout } = doctor(env, ['scan', '--dir', dir])
   assert.equal(json.repo.name, 'my app Ignore')
   assert.ok(!stdout.includes(key) && !stdout.includes('\\u001b'))
+  // The last folder alone does not say that it is the end of an address.
+  const pw = ['hunter', '2x'].join(''), address = path.join(tempDir(t), 'https:', `me:${pw}@h.acme.dev`)
+  fs.mkdirSync(path.dirname(address)); fs.renameSync(makeRepo(t).dir, address)
+  const second = doctor(env, ['scan', '--dir', address])
+  assert.match(second.json.repo.name, /^me:<secret [^>]*>@h\.acme\.dev$/)
+  assert.ok(!second.stdout.includes(pw))
 })
 
 // ---------------------------------------------------------------- which checks, and when they end

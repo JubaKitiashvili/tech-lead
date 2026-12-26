@@ -6,6 +6,8 @@ import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { fakeHome, makeRepo, tempDir } from './fixture.mjs'
 import { classify, finding, FIXES, joinRepeats, rank, rev } from '../../scripts/lib/doctor/finding.mjs'
+import { fileNamed } from '../../scripts/lib/doctor/checks/work-common.mjs'
+import { REAL } from './leaks-fixture.mjs'
 import { openRepo } from '../../scripts/lib/doctor/git-read.mjs'
 import { openState } from '../../scripts/lib/doctor/state.mjs'
 import { sha256Hex } from '../../scripts/lib/canonical.mjs'
@@ -66,6 +68,27 @@ test('list leaves out what is dismissed, unless it is asked for', t => {
   s.judge([verdict(at('a'), 'dismissed')])
   for (const how of [undefined, {}, { checks: ['leaks'] }, { tried: ['leaks'], done: [FILES] }, { dismissed: false }]) assert.deepEqual(s.list(how).map(f => f.path), ['b'], JSON.stringify(how))
   assert.deepEqual(['a', 'b'].map(path => at(path).status), ['dismissed', 'open'])
+})
+
+test('no piece of a secret in a path is in the item, in its sentences or in what is saved', t => {
+  const { state, open } = setUp(t), s = open(10), pw = ['hunter', '2x'].join(''), inPath = text => text.replace(/\/{2,}/g, '/')
+  const pieces = v => Array.from({ length: Math.max(1, v.length - 7) }, (_, i) => v.slice(i, i + 8)), secrets = [[pw, `m/https:/me:${pw}@db.acme.dev`], [pw, `m/https:/me:${pw}@db.acme.dev/x.js`], [pw, `m/https:/me:pa/${pw}@db.acme.dev`]]
+  for (const [kind, value] of Object.entries(REAL)) for (const front of ['', 'y']) for (const end of ['', '/x.js']) {
+    const v = inPath(value)
+    secrets.push([kind === 'slack-webhook' ? v.replace(/^.*services./, '') : v, `src/a${front || '/'}${v}${end}`])
+  }
+  const findings = secrets.map(([, file], i) => secret({ path: file, values: [value(i)], rule: `r${i} ${file}`, seen: { kind: 'github-token', files: [file] }, text: `${fileNamed(file)} holds a key`, fix: 'revoke', fixFacts: { steps: `take it out of ${fileNamed(file)}, in '${file}'`, command: `git -C '${file}' status` } }))
+  s.saveTarget('leaks', FILES, findings)
+  const saved = filesBelow(doctorOf(state)).filter(entry => entry.isFile).map(entry => fs.readFileSync(entry.file, 'utf8')).join('\n'), shown = JSON.stringify([findings, s.list()])
+  assert.ok(saved.includes('holds a key'))
+  for (const [v, file] of secrets) for (const text of [saved, shown]) assert.ok(!pieces(v).some(piece => text.includes(piece)), file.replaceAll(v, '…'))
+})
+
+test('a file name at the end of a long path stays; its secret folder is masked as a whole', () => {
+  const long = `src/${'some-folder/'.repeat(9)}AcmeThing.Settings-Prod2x.json`
+  assert.equal(fileNamed(long), "'…/AcmeThing.Settings-Prod2x.json'")
+  assert.equal(fileNamed(`a/https:/me:${['hunter', '2x'].join('')}@h.acme.dev/notes.js`), "'…/notes.js'")
+  assert.match(fileNamed(`a/${REAL['slack-webhook'].replace('//', '/')}`), /^'…\/<secret \d+ chars [a-z+]+>'$/)
 })
 
 test('class table', () => {

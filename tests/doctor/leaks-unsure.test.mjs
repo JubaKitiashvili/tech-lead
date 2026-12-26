@@ -38,7 +38,7 @@ test('not checked, never clean: exit 0, exit 1, 126, killed, broken JSON, only t
     const { findings, notChecked } = await look(r, withTool(env, other))
     assert.deepEqual([notChecked.map(n => n.kind), findings.map(f => f.id).sort(), findings.every(f => f.stale)], [['needs-you'], ids, true], name)
     assert.match(notChecked[0].text, says, name)
-    if (says.source !== 'did not prove') assert.match(notChecked[0].fix, /^brew (?:install|upgrade) gitleaks$/)
+    if (says.source !== 'did not prove') assert.match(notChecked[0].fix, process.platform === 'darwin' ? /^brew (?:install|upgrade) gitleaks$/ : /^(?:install|upgrade) gitleaks from https:\/\/github\.com\/gitleaks\/gitleaks\/releases$/)
   }
   // And when it works again, what is gone is closed.
   assert.deepEqual((await look(r, withTool(env, fakeGitleaks(t, ALIVE())))).findings, [])

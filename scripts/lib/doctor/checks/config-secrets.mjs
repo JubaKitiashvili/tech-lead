@@ -4,7 +4,8 @@
 // in config-common.mjs.
 //
 // CONFIG: Check[], in the order of the report.
-// envHits(ctx, text) -> Promise<{hits}>: the secrets in the text of an env file, also in lines with a sign for a comment.
+// envHits(ctx, text, seen?) -> Promise<{hits}>: the secrets in the text of an env file, also in lines with a sign for a comment.
+//   seen: one Map for many versions of such files, so that each name with its value, and each line, is judged only once
 //   Stops with the code TIMEOUT when ctx.left() is over
 import path from 'node:path'
 import { finding } from '../finding.mjs'
@@ -166,16 +167,32 @@ function findTracked(ctx, file, texts, refused) {
 // What a framework ships, and what is made to be public, is no secret because of its look alone.
 const isMeant = ({ certainty, kind, name = '' }) => certainty !== 'certain' && kind !== 'password-in-url' && PREFIX.test(name) && nameKind(name) === null
 
-export async function envHits(ctx, text) {
+const MOST_SEEN = 50000, LONGEST_SEEN = 1000 // what is kept in `seen`: lines, and characters of one
+
+export async function envHits(ctx, text, seen = new Map()) {
   const { now } = ctx, hits = []
+  // The hash is taken once, too.
+  const once = (key, judge) => {
+    const known = seen.get(key)
+    if (known) return known
+    const found = judge().map(hit => ({ ...hit, hash: ctx.hash(hit.value) }))
+    if (key.length <= LONGEST_SEEN && seen.size < MOST_SEEN) seen.set(key, found)
+    return found
+  }
   for (const [i, { name, value, line }] of [...envLines(text), ...commentedOut(text)].entries()) {
     if (i % PER_TURN === 0) await pause(ctx)
-    for (const hit of variableHits(value, { name, now })) if (!isMeant(hit)) hits.push({ ...hit, line })
+    for (const hit of once(`${name}=${value}`, () => variableHits(value, { name, now }).filter(hit => !isMeant(hit)))) hits.push({ ...hit, line })
   }
   await pause(ctx)
   // A key in a sentence, or over several lines without quotes, is no assignment.
-  const known = new Set(hits.map(hit => ctx.hash(hit.value)))
-  return { hits: [...hits, ...certainIn(text, now).filter(hit => !known.has(ctx.hash(hit.value)))] }
+  const known = new Set(hits.map(hit => hit.hash)), others = []
+  // Of what is certain only a private key goes over several lines.
+  if (text.includes('PRIVATE KEY')) others.push(...once(`\n${text}`, () => certainIn(text, now)))
+  else for (const [i, line] of text.split('\n').entries()) {
+    if (i % PER_TURN === PER_TURN - 1) await pause(ctx)
+    for (const hit of once(`\n${line}`, () => certainIn(line, now))) others.push({ ...hit, line: i + 1 })
+  }
+  return { hits: [...hits, ...others.filter(hit => !known.has(hit.hash))] }
 }
 
 // `# DB_PASSWORD=...`: a sign in front of it hides nothing from whoever reads the file.
