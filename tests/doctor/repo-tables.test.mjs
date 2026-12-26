@@ -2,6 +2,8 @@
 // supabase-rls: tables that the migrations make without row-level security.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import { readTables } from '../../scripts/lib/doctor/checks/repo-tables.mjs'
 import { fakeHome, makeRepo } from './fixture.mjs'
 import { look as lookFor, next, none, one } from './work-fixture.mjs'
@@ -68,8 +70,10 @@ test('row level security switched on by execute inside a do block is needs-you',
   await none(t, repo(t, `create table a (); ${ON('a')}`, loop), ID)
   // A block or a function about something else, or one that only speaks of it in a comment, decides nothing.
   for (const text of ["do $$ begin execute 'grant select on a to b'; end $$", "create function f() as $$ begin /* row level security */ execute 'select 1'; end $$"]) assert.deepEqual(open('create table a ()', text), ['a'])
-  // One that may switch it off.
-  assert.equal((await look(t, repo(t, `create table a (); ${ON('a')}`, loop.replace('enable', 'disable')))).notChecked.length, 1)
+  // One that may switch it off, or make a table without it, when every known table has it.
+  for (const text of [loop.replace('enable', 'disable'), secrets.replace('ENABLE', 'DISABLE'), 'do $$ begin create table b (); end $$']) {
+    assert.deepEqual((await look(t, repo(t, `create table a (); ${ON('a')}`, text))).notChecked.map(n => n.reason), ['not-certain'], text)
+  }
 })
 
 test('a file that cannot be read or understood is needs-you by name, and no finding is made of the rest', async t => {
@@ -94,4 +98,16 @@ test('a new table brings a dismissed item back, and what is not certain closes n
   r.write('supabase/migrations/20260103_a.sql', "do $$ begin execute 'alter table a enable row level security'; end $$;")
   r.commit('c')
   assert.deepEqual((await look(t, r, { env })).findings.map(x => x.stale), [true])
+})
+
+test('a folder of migrations that is a link out of the repository closes nothing', async t => {
+  const r = repo(t, 'create table a ();'), { env } = fakeHome(t), folder = path.join(r.dir, 'supabase')
+  r.write('apps/b/supabase/migrations/1.sql', 'select 1;') // still there, so the list of targets is not empty
+  r.commit('b')
+  await look(t, r, { env })
+  fs.rmSync(folder, { recursive: true })
+  fs.symlinkSync('/etc', folder)
+  r.commit('link')
+  const { findings, notChecked } = await look(t, r, { env })
+  assert.deepEqual([findings.map(f => f.stale), notChecked.map(n => n.kind)], [[true], ['needs-you']])
 })

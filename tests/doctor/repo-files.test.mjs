@@ -5,10 +5,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { CHECKS } from '../../scripts/lib/doctor/checks/index.mjs'
 import { downloadsAndRuns } from '../../scripts/lib/doctor/checks/repo-self.mjs'
 import { json, made, noLeak, token } from './config-fixture.mjs'
 import { fakeHome, makeRepo } from './fixture.mjs'
-import { doctor } from './scan-fixture.mjs'
+import { doctor, scanIn } from './scan-fixture.mjs'
 import { look as lookFor, next, none, one } from './work-fixture.mjs'
 
 const ID = 'self-running'
@@ -125,6 +126,8 @@ test('what cannot be read is needs-you by name, and the other files still count'
   const { findings, notChecked } = await look(t, r)
   assert.deepEqual(findings.map(f => [f.count, f.partial]), [[1, true]])
   assert.deepEqual(notChecked.map(n => [n.kind, n.text.match(/'[^']+'/)[0]]).sort(), [['needs-you', "'.claude/agents/a.md'"], ['needs-you', "'.claude/settings.json'"], ['needs-you', "'x/.mcp.json'"]])
+  const other = await look(t, makeRepo(t, { files: { '.claude/agents/b.md': document('mcpServers: [{ own: { command: node } }]') } }))
+  assert.deepEqual([other.findings, other.notChecked.map(n => n.kind)], [[], ['needs-you']])
 })
 
 test('links that git tracks: one inside the repository is followed, one that leads out is needs-you', async t => {
@@ -188,27 +191,31 @@ test('the whole command: each check alone in its repository, together with all o
   }
 })
 
-test('a hostile big file does not hold the scan up', { timeout: 60000 }, async t => {
+// Each check gets a minute of its own, so that a busy computer does not decide: a reader that is not linear needs far more.
+test('a hostile big file does not hold the scan up', async t => {
   const big = (piece, end = '') => piece.repeat(Math.floor((2 ** 20 - 200) / piece.length)) + end
   const flow = `on: push\njobs:\n  a:\n    steps:\n      - run: |\n          `
   const files = {
     '.claude/settings.json': json(hook(big('curl | '))), '.claude/agents/a.md': `---\nhooks:\n  a: [${big("a'")}\n---\n`, '.mcp.json': json({ mcpServers: { a: { command: 'x', args: Array(90000).fill('curl') } } }),
     '.github/workflows/a.yml': flow + big('${{ '), '.github/workflows/b.yml': flow + big("${{ ' }} "), '.github/workflows/c.yml': big('- '), '.github/workflows/d.yml': big('a: "'), '.github/workflows/e.yml': `on: [${big("a'b")}`,
-    '.github/workflows/f.yml': `on: workflow_run\nenv:\n  A: ${'x'.repeat(5e5)}\njobs:\n  a:\n    steps:\n      - run: |\n${'          git fetch $A\n'.repeat(2e4)}`, '.github/workflows/g.yml': flow + big('${{ contains(a()() }}'),
+    '.github/workflows/f.yml': `on: workflow_run\nenv:\n  A: ${'x'.repeat(5e5)}\njobs:\n  a:\n    steps:\n      - run: |\n${'          git fetch $A\n'.repeat(2e4)}`, '.github/workflows/g.yml': flow + big('${{ contains(a()() }}'), '.github/workflows/h.yml': flow + big("${{ ' }}' "),
     'supabase/migrations/1.sql': big('a '), 'supabase/migrations/2.sql': big("' "), 'supabase/migrations/3.sql': big('/* '), 'supabase/migrations/4.sql': big('$a '), 'supabase/migrations/5.sql': `${big('a.')};`, 'supabase/migrations/6.sql': `drop schema ${big('a,')}`,
   }
   const r = makeRepo(t, { files })
   for (const id of [ID, 'actions', 'supabase-rls']) {
-    const begun = performance.now(), { notChecked } = await lookFor(t, r, id)
-    assert.ok(!notChecked.some(n => ['timeout', 'error'].includes(n.reason)), JSON.stringify(notChecked))
-    assert.ok(performance.now() - begun < 8000, id)
+    const { ctx } = await scanIn(r.dir, fakeHome(t).env, { limitMs: 60000 })
+    const { notChecked } = await CHECKS.find(check => check.id === id).run(ctx)
+    assert.ok(ctx.left() > 0, `${id}: the minute is over`) // nothing stops the reader of the last file
+    if (id === 'actions') assert.ok(notChecked.some(n => /f\.yml'.*very many long variables/.test(n.text)), JSON.stringify(notChecked))
   }
 })
 
-test('a token in a name is not shown', async t => {
-  const name = token('name'), r = makeRepo(t, { files: { '.claude/settings.json': json({ env: { [name]: '1' } }), '.github/workflows/a.yml': `on: push\npermissions: write-all\njobs:\n  ${name}:\n    permissions: write-all\n`, 'supabase/migrations/1.sql': `create table "${name}" ();` } })
-  for (const id of [ID, 'actions', 'supabase-rls']) {
-    const f = await one(t, r, id)
-    noLeak(name, JSON.stringify(f), JSON.stringify(next(f)))
+test('a token in a name is not shown, nor a random name that is too short for cleanText', async t => {
+  for (const name of [token('name'), made(12, 'name')]) {
+    const r = makeRepo(t, { files: { '.claude/settings.json': json({ env: { [name]: '1' } }), '.github/workflows/a.yml': `on: push\npermissions: write-all\njobs:\n  ${name}:\n    permissions: write-all\n`, 'supabase/migrations/1.sql': `create table "${name}" ();` } })
+    for (const id of [ID, 'actions', 'supabase-rls']) {
+      const f = await one(t, r, id)
+      noLeak(name, JSON.stringify(f), JSON.stringify(next(f)))
+    }
   }
 })

@@ -127,7 +127,7 @@ test('one of two workflows is in actions.lock: only the other one counts', async
 test('a form that the reader does not know is needs-you by name, never clean, and the other files still count', async t => {
   const body = flow('push', ['run: a'])
   const forms = {
-    braces: flow('push', ['{ run: a }']), 'braces in on': flow('{ push: { branches: [main] } }', ['run: a']), 'braces in with': flow('push', ['uses: actions/checkout@v4', 'with: { ref: a }']), anchor: flow('push', ['run: &a b']), alias: flow('push', ['run: *a']),
+    braces: flow('push', ['{ run: a }']), 'braces in on': flow('{ push: { branches: [main] } }', ['run: a']), 'braces in with': flow('push', ['uses: actions/checkout@v4', 'with: { ref: a }']), anchor: flow('push', ['run: &a b']), alias: flow('push', ['run: *a']), 'alias in brackets': flow('[push, *a]', ['run: a']),
     merge: flow('push', ['<<: x']), tab: body.replace('      - run', '\t- run'), 'tab after the key': body.replace('run: a', 'run:\ta'), documents: `${body}---\n${body}`, tag: flow('push', ['run: !x a']), escape: flow('push', ['run: "\\x24{{ a }}"']),
     'key alone': `? a\n: b\n${body}`, 'wrong indentation': `${body}    x: y\n   z: a\n`, 'open quote': flow('push', ['run: "a']), 'open bracket': 'on: [push\n', 'no map': '- a\n', 'jobs without trigger': body.replace('on: push\n', ''), deep: `on: push\n${Array.from({ length: 60 }, (_, i) => `${' '.repeat(i)}a:`).join('\n')}`, directive: `%YAML 1.2\n---\n${body}`,
   }
