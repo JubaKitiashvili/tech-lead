@@ -192,7 +192,10 @@ A pick is the yes for what that item's "Next:" says, and for nothing more.
 - **Before anyone changes a file,** look for an item about a secret that names the
   same file in `path` or `seen.places`. Do that one first, or say in the brief
   that nobody shows the file or its diff. Say it also when this scan cannot
-  tell: after `scan work` or `--quick`, or with `leaks` in `needs_you`.
+  tell: after `scan work` or `--quick`, or with `leaks` in `needs_you`. Always
+  say it for a file that often holds secrets, such as an env file, `.mcp.json`,
+  Claude settings or other settings with passwords: the scan does not name every
+  place of a secret.
 
 Hand over the item's sentence, path and line. For a secret, add that no value
 may be shown, by a delegate either.

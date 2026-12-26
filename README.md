@@ -855,6 +855,9 @@ checked" line each time, or once per project when you can do nothing about it.
   these files have uncommitted changes. A review that you confirmed holds until a
   commit changes one of these files or another such file, and a renamed branch is
   asked about once more.
+- An item about a remote, a branch review or a GitHub setting follows its name. So
+  it is not noticed when a remote was renamed, or when only the mode of a file was
+  changed (silent).
 
 **Packages and GitHub**
 
