@@ -67,6 +67,10 @@ const AWS = `(?i:(?:aws[_-]?)?secret[_-]?access[_-]?key)${SPACE}${SIGN}${SPACE}@
 // are in every name that secretName (secrets.mjs) takes for that of a secret.
 const NAMED = `[\\w.-]{0,80}(?:secret|token|bearer|pw|pass|key|credential|auth)[\\w.-]{0,80}`, IS = `[ \\t]{0,8}[:=][ \\t]{0,8}`
 const PAIR = `(?i:\\b(?:name|key)["']?${IS}(?:["']?${NAMED}["']?[ \\t]{0,8}(?:,|\\r?\\n)|["']${NAMED}["'][ \\t])\\s{0,80}["']?value["']?${IS})(?:"([^"\\n]{4,500})"|'([^'\\n]{4,500})'|([^\\s"',{}]{4,500}))`
+// An app password of Google: 16 small letters behind a name for a password, shown in four groups. Behind the groups the value
+// ends: words that go on are a sentence. A colon can have a type and its sign behind it, as in TypeScript.
+const END = `[ \\t]{0,8}(?:["'\\x60\\\\,;)}<#\\r\\n]|$)`, TYPED = `(?:=>|:=|:[ \\t]{0,4}[A-Za-z]{1,20}[ \\t]{0,4}=|[:=>])`
+const APP = `(?i:[\\w.-]{0,80}(?:pass|pwd)[\\w.-]{0,40})${SPACE}${TYPED}${SPACE}(?:([a-z]{16})(?:[ \\t]|${END})|([a-z]{4}(?: [a-z]{4}){3})${END})`
 
 export const gitleaksConfig = ({ word, generic = false }) => [
   `[extend]\nuseDefault = true\ndisabledRules = ${JSON.stringify([...OFF, ...(generic ? [] : [GENERIC])])}\n`,
@@ -77,6 +81,7 @@ export const gitleaksConfig = ({ word, generic = false }) => [
   rule('tl-password-in-url', ADDRESS, ['://', ':\\']),
   rule('tl-aws-secret-key', AWS, ['secret_access_key', 'secretaccesskey', 'secret-access-key']),
   rule('tl-named-value', PAIR, ['value']),
+  rule('tl-app-password', APP, ['pass', 'pwd']),
   rule('alive', word, [word]),
 ].join('')
 

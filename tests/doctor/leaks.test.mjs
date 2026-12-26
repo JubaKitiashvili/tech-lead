@@ -268,6 +268,18 @@ test('shell lines that take an address apart hold no password, a real address on
   assert.deepEqual(short(await open(t, r)), ['b.sh now 2 1'])
 })
 
+test('an app password of four small groups in an ordinary file, with spaces and without, now and in an old version', NEEDS, async t => {
+  // By chance, and with none of the pairs that words are made of.
+  const all = Array.from({ length: 60 }, (_, i) => made(16, `app ${i}`, 'bcdfghjklmnpqrstvwxz')), spaced = v => v.match(/.{4}/g).join(' ')
+  const ways = { 'settings.py': v => `EMAIL_HOST_PASSWORD = '${v}'`, 'mail.js': v => `const smtpPassword = "${v}"`, 'mail.ts': v => `const smtpPassword: string = "${v}";`, 'send.js': v => `auth: { user: 'me', pass: '${v}' },`, 'app.yml': v => `  password: ${v}`, 'app.properties': v => `spring.mail.password=${v}`, 'compose.yml': v => `  SMTP_PASSWORD: "${v}"`, 'mail.sh': v => `SMTP_PASSWORD=${v} # mail`, 'mail.xml': v => `<password>${v}</password>`, 'mail.php': v => `'smtp_password' => '${v}',`, 'esc.json': v => `"{\\"password\\":\\"${v}\\"}"` }
+  const names = Object.keys(ways), files = Object.fromEntries(names.map((name, i) => [name, [0, 1].map(k => `${ways[name](k ? spaced(all[2 * i + k]) : all[2 * i + k])}\n`).join('x\n')]))
+  const r = makeRepo(t, { files })
+  assert.deepEqual(short(await open(t, r)), names.map(name => `${name} now 1 2`).sort())
+  for (const name of names) r.git('rm', '-q', name)
+  r.write('words.yml', 'password: correcthorsebatt\npassword: this must have some\npassword: staginglocalhost\npasswordHint: "qzxw kvjb wqxz pkvj"\ncompass: northnorthwester\npassword: qzxw kvjb wqxz pkvj and more\n'); r.commit('gone')
+  assert.deepEqual(short(await open(t, r)), names.map(name => `${name} old 1 2`).sort())
+})
+
 test('generic-api-key counts for the files of this checkout only', NEEDS, async t => {
   const r = makeRepo(t, { files: { 'a.js': `const clientSecret = "${password()}"\n` } })
   assert.deepEqual(short(await open(t, r)), ['a.js now 1 1'])

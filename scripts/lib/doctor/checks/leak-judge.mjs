@@ -43,6 +43,11 @@ export function judgeHit(hit, { lines, now, budget = budgetOf() }) {
     const name = nameIn(match, /^\w+["']?\s*[:=]\s*["']?([\w.-]+)/)
     return (name && !secretName(name)) || isStyle(name, value) ? [] : withNeedle(live([judgeValue(value, { name, now })]))
   }
+  if (rule === 'tl-app-password') {
+    const name = nameIn(match, /^([\w.-]+)/)
+    // `pass` alone is no name for a secret elsewhere: too many things are called so.
+    return /^pass$/i.test(name) || secretName(name) ? withNeedle(live([judgeValue(value, { rule: 'named-secret', name, now })])) : []
+  }
   if (rule === CURL) return withNeedle(curlHits(hit, { lines, now, budget }))
   if (rule === 'kubernetes-secret-yaml') return kubernetesHits(value, now)
   if (rule === OWN_FORMAT && lines && !isFree(value, lines[hit.line - 1] ?? '', budget)) return []
