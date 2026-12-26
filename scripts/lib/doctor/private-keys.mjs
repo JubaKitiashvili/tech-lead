@@ -1,10 +1,12 @@
 // scripts/lib/doctor/private-keys.mjs
 // Private keys in a text: PEM (PKCS#1, PKCS#8, SEC 1), OpenSSH and OpenPGP, also escaped, quoted,
-// indented or cut into pieces. For secrets.mjs, which re-exports pemKind and joinedKeys: import those
+// indented or cut into pieces, and the files of PuTTY. For secrets.mjs, which re-exports pemKind and joinedKeys: import those
 // two from there. Pure, and linear in the length of the text.
 //
 // pemBlocks(text) -> {start, end, kind, bodyAt, bodyEnd} of each key; kind as in pemKind, never 'none'
 // compactKeys(text) -> text with each private key in one line without white space, to compare keys
+// puttyKind(text) -> 'real'|'encrypted'|'none': whether text is a key file of PuTTY
+// isKeyFile(path), isKeyStore(path) -> boolean: named like a file with a private key; like one that is locked with a password
 // pemKind(text) -> 'real'|'encrypted'|'not-a-key'|'none': the worst private key in text
 // joinedKeys(strings) -> [{from, to, value}]: private keys cut into neighbouring strings, from and
 //   to included
@@ -93,6 +95,14 @@ export function pemKind(text) {
   const kinds = new Set([...pemBlocks(String(text))].map(block => block.kind))
   return ['real', 'encrypted', 'not-a-key'].find(kind => kinds.has(kind)) ?? 'none'
 }
+
+export const puttyKind = text => (!/^PuTTY-User-Key-File-\d+:/.test(text) ? 'none' : /^Encryption: none\s*$/m.test(text) ? 'real' : 'encrypted')
+
+// As in checks/config-secrets.mjs, which looks at the files that git tracks now. The key of debug builds is the same
+// everywhere; a trust store holds certificates.
+const HARMLESS_STORE = /(?:^|\/)(?:debug\.(?:keystore|jks)|cacerts[^/]*|[^/]*trust[-_]?store[^/]*)$/i
+export const isKeyFile = file => /(?:^|\/)(?:id_[\w-]+|[^/]+\.(?:pem|key|p8|ppk))$/i.test(file)
+export const isKeyStore = file => /(?:^|\/)[^/]+\.(?:p12|pfx|jks|keystore)$/i.test(file) && !HARMLESS_STORE.test(file)
 
 const MAX_JOINED = 80
 export function joinedKeys(strings) {

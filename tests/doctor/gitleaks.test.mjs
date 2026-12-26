@@ -81,6 +81,12 @@ test('a disk image, a hit that takes in two texts, and a hash beside the name of
   assert.deepEqual((await search([`sourcegraph at ${made(40, 'commit', '0123456789abcdef')}\n`])).hits, [])
 })
 
+test('of two rules that took one value the one that knows more comes first', async t => {
+  const hit = id => `{"RuleID":"${id}","StartLine":523,"EndLine":523,"Match":"v","Secret":"v"},`
+  const { hits } = await search(['a\n'], { env: fakeGitleaks(t, ALIVE(hit('generic-api-key') + hit('tl-generic-hashicorp-tf-password'))) })
+  assert.deepEqual(hits.map(found => found.rule), ['hashicorp-tf-password', 'generic-api-key'])
+})
+
 test('one of five processes fails: not healthy, and what the others found is there', async t => {
   const big = i => ({ path: `f${i}`, text: Array.from({ length: 3000 }, (_, n) => `line ${n} of ${i} ${'.'.repeat(20)}`).join('\n') })
   const hit = '{"RuleID":"r","StartLine":523,"EndLine":523,"Match":"v","Secret":"v"},'
