@@ -11,10 +11,11 @@
 // envLines(text) -> [{name, value, line}]: an env file, without expansion. The value is the rest of
 //   the line, or what is in the quotes, which may go over several lines. For env files and `env`
 //   maps use this and judgeValue, not scanString, which has to follow the rules of a shell.
-// judgeValue(value, {name?, rule?, now?}?) -> {kind, certainty, why, value}: how sure we are of one
+// judgeValue(value, {name?, rule?, now?, isToken?}?) -> {kind, certainty, why, value}: how sure we are of one
 //   value. A known format counts wherever it is in it; kind 'unknown' when nothing speaks for it.
-//   The value given back is the part that is the secret (of `Bearer x`, x): hash that one.
-// valueKind(v) -> 'empty'|'ref'|'placeholder'|'dev'|'public'|'word'|'real'
+//   The value given back is the part that is the secret (of `Bearer x`, x): hash that one. isToken: the rule of a provider
+//   took it, so `a.b.c` is no name in code
+// valueKind(v, {isToken}?) -> 'empty'|'ref'|'placeholder'|'dev'|'public'|'word'|'real'
 // jwtKind(v, now?) -> 'public'|'service'|'dev'|'expired'|'other': payload only, no signature check
 // pemKind(text) -> 'real'|'encrypted'|'not-a-key'|'none': the worst private key in text
 // joinedKeys(strings) -> [{from, to, value}]: private keys cut into neighbouring strings, from and
@@ -226,7 +227,7 @@ const isAppPassword = v => {
   return letters.length === 16 && letters.filter((a, i) => PAIRS.has(a + letters[i + 1])).length <= 6
 }
 
-export function valueKind(value) {
+export function valueKind(value, { isToken = false } = {}) {
   const v = norm(value)
   if (v === '') return 'empty'
   const format = formatOf(v)
@@ -242,7 +243,7 @@ export function valueKind(value) {
   if (isAppPassword(v)) return 'real'
   if (/\s/.test(v)) return 'word'
   if (v.length < 20 && /^\d+(?:\.\d+)*$/.test(v)) return 'word'
-  if (/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/.test(v) && !/\d\d/.test(v)) return 'word'
+  if (!isToken && /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/.test(v) && !/\d\d/.test(v)) return 'word'
   const bits = entropy(v.slice(0, 500))
   if (v.length >= 12 && bits >= 3 && /[A-Za-z]/.test(v) && (SIGNS.test(v) || /[&=]/.test(v))) return 'real'
   if (bits < 2.3 || (!mixes(v) && (v.length < 20 || bits < 3.8 || isReadable(v)))) return 'word'
@@ -370,7 +371,7 @@ function judgePlain(value, isPlace, options = {}) {
     }
     rest += v.slice(at)
   }
-  const why = valueKind(rest)
+  const why = valueKind(rest, options)
   if (why !== 'real' && !(isPlace && why === 'word')) return ['skip', known ?? why]
   return rest.length < (isPlace ? 4 : 8) ? ['skip', 'short'] : ['look', why]
 }
@@ -416,6 +417,13 @@ function isPattern(user, value, options) {
 // There an address has a limit, because the next one may begin in it, also at the colon behind the user, which is not consumed.
 const URL_LOGIN = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}:\/\/([^\s:/@"'`<>]{0,128}):(?=((?:(?!:\/\/)(?:[^\s"'`]|["'`](?=[\w%])))+))/gi
 const PATH_LOGIN = /:\/{1,2}([^\s:/"'`<>]*)(?=:((?:[^\s"'`]|["'`](?=[\w%])){1,500}))/g
+// `localhost/db?host=/cloudsql/...`: the host in the options counts for the database, and the one in front is a filler. Another
+// folder is a socket of this machine.
+const HOST_OPTION = /[?&](?:host|hostaddr|socket|unix_socket)=([^&#]+)/gi
+const leadsAway = address => [...address.matchAll(HOST_OPTION)].some(([, value]) => {
+  const host = value.replace(/%2f/gi, '/').replace(/%3a/gi, ':')
+  return host.startsWith('/') ? /cloudsql/i.test(host) : !host.split(',').every(isLocalHost)
+})
 function* urlPasswords(text, options) {
   for (const m of text.matchAll(options.isPath ? PATH_LOGIN : URL_LOGIN)) {
     const [, user, address] = m
@@ -429,7 +437,7 @@ function* urlPasswords(text, options) {
     if (at < 1) continue
     const value = address.slice(0, at), start = m.index + m[0].length + (options.isPath ? 1 : 0)
     const hosts = address.slice(at + 1).split(/[/?#]/, 1)[0].split(',').filter(Boolean)
-    const [certainty, why] = hosts.length && hosts.every(isLocalHost) ? ['skip', 'local'] : isPattern(user, value, options) ? ['skip', 'pattern'] : judgePlain(value, true, options)
+    const [certainty, why] = hosts.length && hosts.every(isLocalHost) && !leadsAway(address.slice(at)) ? ['skip', 'local'] : isPattern(user, value, options) ? ['skip', 'pattern'] : judgePlain(value, true, options)
     const maskEnd = start + Math.max(at, address.split('/', 1)[0].lastIndexOf('@'))
     yield { start, end: start + at, maskEnd, kind: 'password-in-url', certainty, why, value, at: m.index }
   }

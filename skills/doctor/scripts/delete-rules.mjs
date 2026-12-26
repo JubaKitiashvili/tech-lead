@@ -7,12 +7,13 @@
 //
 // The scan counts the rules of the file on disk and those of git's staged copy together. While the two differ a number
 // may be meant for the staged one, and would hit another rule here. So they have to be the same.
-import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { tempFile } from '../../../scripts/lib/atomic.mjs'
 import { jsonStrings } from '../../../scripts/lib/doctor/checks/config-common.mjs'
+import { isInside } from '../../../scripts/lib/doctor/exec.mjs'
+import { findRoots, readGit } from '../../../scripts/lib/doctor/git-read.mjs'
 
 class Stop extends Error {
   constructor(status, why) { super(why); this.status = status }
@@ -28,18 +29,25 @@ function numbersIn(text) {
   return numbers
 }
 
-// The staged copy, or null when git does not track the file. Read as it is, so no filter or diff program of the repository
-// runs, and a file that git was told to overlook counts too.
-function stagedCopy(file) {
-  const git = (...args) => spawnSync('git', ['-C', path.dirname(file), '-c', 'core.fsmonitor=false', ...args], { encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, LC_ALL: 'C' } })
-  const list = git('ls-files', '-s', '-z', '--', `:(literal)${path.basename(file)}`)
-  if (list.status === 128 && list.stderr.includes('not a git repository')) return null
-  if (list.status !== 0) throw new Stop(3, 'git could not say whether it tracks the file')
-  if (!list.stdout) return null
-  const [, oid] = /^\d+ ([0-9a-f]+) 0\t[^\0]*\0$/.exec(list.stdout) ?? []
-  const blob = oid && git('cat-file', 'blob', oid)
-  if (blob?.status !== 0) throw new Stop(3, 'the staged copy of the file could not be read, or it is in a merge')
-  return blob.stdout
+// The staged copy, or null when git does not track the file. The repository is as little trusted as in the scan, so it is
+// read in the same way and nothing of it runs. A file that git was told to overlook counts too.
+async function stagedCopy(file, here) {
+  // The file can be the one in the home folder while PATH names programs of the project we stand in. A single folder is no
+  // repository, and may be / or the home folder, with the owner's git in it.
+  const roots = here.length > 1 ? here : []
+  let list
+  try {
+    list = await readGit(path.dirname(file), ['ls-files', '-s', '-z', '--', `:(literal)${path.basename(file)}`], { roots })
+  } catch (e) {
+    if (e.code === 128 && e.stderr.includes('not a git repository')) return null
+    throw new Stop(3, 'git could not say whether it tracks the file')
+  }
+  if (!list) return null
+  const [, oid] = /^\d+ ([0-9a-f]+) 0\t[^\0]*\0$/.exec(list) ?? []
+  try {
+    if (oid) return (await readGit(path.dirname(file), ['cat-file', 'blob', oid], { roots, buffer: true })).toString('utf8')
+  } catch { /* said below */ }
+  throw new Stop(3, 'the staged copy of the file could not be read, or it is in a merge')
 }
 
 // The scan counts the rules of both; JSON.parse keeps only the last.
@@ -76,12 +84,40 @@ function replace(file, text) {
 
 const unixLines = text => text.replaceAll('\r\n', '\n')
 
-function run([name, list, wanted, ...rest]) {
+// The folders of the project we stand in.
+function foldersHere() {
+  try { return findRoots(process.cwd()) } catch { throw new Stop(3, 'the git folder of the current folder could not be read') }
+}
+
+const isThere = file => { try { return Boolean(fs.lstatSync(file)) } catch (e) { return e.code !== 'ENOENT' && e.code !== 'ENOTDIR' } }
+
+// file, unless a link in the project leads out of it: the numbers are for the project's file, and the one at the end can be
+// the owner's. The project is each repository on the way to the file as it is written, because the link can lead into
+// another one, and the current folder when that is in none. How the project itself is reached does not matter. A path
+// that goes through neither is a file of the owner, named in full.
+function insideProject(file) {
+  const above = [], cwd = fs.realpathSync(process.cwd())
+  for (let dir = path.dirname(file); dir !== above.at(-1); dir = path.dirname(dir)) above.push(dir)
+  const isRepo = dir => isThere(path.join(dir, '.git')), isHere = dir => { try { return fs.realpathSync(dir) === cwd } catch { return false } }
+  const at = above.findIndex(isHere), projects = above.filter(isRepo)
+  if (at !== -1 && !above.slice(at).some(isRepo)) projects.push(above[at])
+  if (!projects.every(dir => isInside(file, [dir]))) throw new Stop(3, 'the path leads out of the project through a link')
+  return file
+}
+
+// ~/ is the home folder, but a project can hold a folder of that name, and then nobody knows which one is meant.
+function fileOf(name, here) {
+  if (!name.startsWith('~/')) return insideProject(path.resolve(name))
+  if ([process.cwd(), ...here].some(folder => isThere(path.join(folder, name)))) throw new Stop(3, 'the project has a folder named ~ with such a file; write ./~/ for that one, or the whole path for the one in the home folder')
+  return path.join(os.homedir(), name.slice(2))
+}
+
+async function run([name, list, wanted, ...rest]) {
   if (!name || !['allow', 'ask', 'deny'].includes(list) || wanted === undefined || rest.length) throw new Stop(2, "the call is delete-rules.mjs <file> <allow|ask|deny> '3, 7 to 9'")
-  const numbers = numbersIn(wanted), file = path.resolve(name.startsWith('~/') ? path.join(os.homedir(), name.slice(2)) : name)
+  const numbers = numbersIn(wanted), here = foldersHere(), file = fileOf(name, here)
   let text, settings
   try { text = fs.readFileSync(file, 'utf8') } catch { throw new Stop(3, 'the file could not be read') }
-  const staged = stagedCopy(file)
+  const staged = await stagedCopy(file, here)
   if (staged !== null && unixLines(staged) !== unixLines(text)) throw new Stop(3, 'the file and its staged copy in git differ, so a number may be meant for the other one')
   // The message of JSON.parse quotes the file.
   try { settings = JSON.parse(text) } catch { throw new Stop(3, 'the file is not JSON') }
@@ -96,7 +132,7 @@ function run([name, list, wanted, ...rest]) {
   return `${numbers.size} deleted, ${left.length} left (${list})${staged === null ? '' : '; git tracks the file: stage it now, before the next call and the next scan'}`
 }
 
-try { console.log(run(process.argv.slice(2))) } catch (e) {
+try { console.log(await run(process.argv.slice(2))) } catch (e) {
   console.log(`not changed: ${e instanceof Stop ? e.message : 'an error in this script'}`)
   process.exitCode = e instanceof Stop ? e.status : 3
 }

@@ -18,8 +18,8 @@
 //     isDev         on a package: only development needs it
 //     leftOut       how many packages come from another place than npmjs or PyPI
 //     byRegistry    [{name, version}] of those that another registry may have: by their address, or by the settings. Not from git or a file
-//     misplaced     how many have an address at npmjs that is not the one of their name and version: nobody knows what
-//                   they are
+//     misplaced     how many have an address at npmjs, or in uv.lock any address, that is not the one of their name and
+//                   version: nobody knows what they are
 //     missing       how many dependencies lead to a package that the lockfile does not hold
 //     unknownLines  [number]
 //     older, unread from olderThan: names in which the manifests differ, and manifests that could not be compared
@@ -28,19 +28,23 @@
 // Dependencies that are another project of the same workspace, or a link, end there: that one has its own manifest.
 import { entriesOf, isTable, olderThan, own, pythonName, textOf } from './manifests.mjs'
 import { NO_SETTINGS } from './registries.mjs'
+import { PYTHON } from './versions.mjs'
 import { lineOf, readToml, readYaml } from './yaml-toml.mjs'
 
 export const LOCKFILES = Object.freeze({ 'package-lock.json': 'npm', 'npm-shrinkwrap.json': 'npm', 'pnpm-lock.yaml': 'pnpm', 'uv.lock': 'uv' })
 
 const NPMJS = 'registry.npmjs.org'
 const PYPI = /^https:\/\/pypi\.org\/simple\/?$/
+const PYPI_FILES = 'https://files.pythonhosted.org' // where the files of pypi.org are
+const MAX_FILE_NAME = 500
 // Steps of one text; an ordinary file of 20 MB needs a twentieth.
 const MAX_STEPS = 5e8
 const PER_LOOK = 1000 // steps between two looks at the time
 const VERSIONS = {
   npm: { isRead: v => v === '2' || v === '3' },
-  pnpm: { form: /^lockfileVersion:[ \t]*['"]?([\d.]+)/gm, isRead: v => v.startsWith('9.') },
-  uv: { form: /^version[ \t]*=[ \t]*(\d+)/gm, isRead: v => v === '1' },
+  // ^ would find a line behind U+2028 too, which ends none here, so a comment could name another version.
+  pnpm: { form: /(?<![^\r\n])lockfileVersion:[ \t]*['"]?([\d.]+)/g, isRead: v => v.startsWith('9.') },
+  uv: { form: /(?<![^\n])version[ \t]*=[ \t]*(\d+)/g, isRead: v => v === '1' },
 }
 
 export function lockVersion(kind, text) {
@@ -51,9 +55,9 @@ export function lockVersion(kind, text) {
   const { form, isRead } = VERSIONS[kind], found = []
   for (const [, version] of text.matchAll(form)) {
     found.push(version)
-    if (kind !== 'pnpm') break // it is at the top; pnpm puts its own tools into a first document
+    if (kind !== 'pnpm') break // it is at the top; in pnpm each document has its own
   }
-  const version = found.at(-1) ?? null
+  const version = found.find(one => !isRead(one)) ?? found.at(-1) ?? null
   return { version, isRead: version !== null && isRead(version) }
 }
 
@@ -99,6 +103,7 @@ class Graph {
   unknown = []
   missing = 0
   isOdd = false
+  isOfNpm = false // written and read by npm, which can replace the host of npmjs in an address
   steps = 0
 
   constructor(inTime) { this.inTime = inTime }
@@ -127,9 +132,9 @@ class Graph {
     for (const key in table) if (!fields.has(key)) { if (line) this.unknown.push(line); else this.isOdd = true }
   }
 
-  packages({ isOther, scopes }, production) {
+  packages({ isOther, isReplaced, scopes }, production) {
     const byVersion = new Map(), elsewhere = new Set(), byRegistry = new Map(), misplaced = new Set()
-    const isOfOther = ({ name, from }) => from === 'mirror' || (from !== 'elsewhere' && ((name.startsWith('@') && scopes.has(name.split('/')[0].toLowerCase())) || (from === 'unsaid' && isOther)))
+    const isOfOther = ({ name, from }) => from === 'mirror' || (from !== 'elsewhere' && ((name.startsWith('@') && scopes.has(name.split('/')[0].toLowerCase())) || (from === 'unsaid' && isOther) || (from === 'registry' && this.isOfNpm && isReplaced)))
     this.nodes.forEach((node, i) => {
       const { name, version, from } = node, key = `${name}\0${version}`
       if (from === 'workspace') return
@@ -214,6 +219,7 @@ const MAX_PATH = 4096
 function readNpm(text, graph) {
   const json = jsonOf(text)
   if (!isTable(json) || !isTable(json.packages) || versionIn(json) === null) return null
+  graph.isOfNpm = true
   const entries = new Map(Object.entries(json.packages)), at = new Map(), importers = new Map(), bundled = []
   for (const [place, entry] of entries) {
     graph.inTime()
@@ -292,11 +298,24 @@ function snapshotOf(name, reference) {
   return at > 0 && (colon === -1 || at < colon) ? reference : `${name}@${reference}`
 }
 
+// pnpm 11 and later put the config dependencies and the package manager itself into a first document. Every document counts;
+// the one of the project, which is compared with the manifests, is the last one with importers.
 function readPnpm(text, graph) {
   const { docs, unknown } = readYaml(text, graph.inTime)
   graph.unknown = unknown
-  const doc = docs.findLast(d => isTable(own(d, 'importers'))) ?? docs.findLast(isTable)
-  if (!doc || !VERSIONS.pnpm.isRead(textOf(own(doc, 'lockfileVersion')))) return null
+  const read = docs.filter(doc => isTable(doc) && VERSIONS.pnpm.isRead(textOf(own(doc, 'lockfileVersion'))))
+  if (!read.length) return null
+  if (read.length < docs.length) graph.isOdd = true
+  for (const doc of read) readDocument(doc, graph)
+  const doc = read.findLast(one => isTable(own(one, 'importers'))) ?? read.at(-1)
+  graph.importers = [...new Set(read.flatMap(one => Object.keys(graph.table(one.importers))))]
+  return { importers: new Map(Object.entries(graph.table(doc.importers))), overrides: doc.overrides, catalogs: doc.catalogs, settings: doc.settings, ignored: doc.ignoredOptionalDependencies }
+}
+
+const DIRECT = ['dependencies', 'devDependencies', 'optionalDependencies', 'configDependencies', 'packageManagerDependencies']
+const FOR_DEVELOPMENT = new Set(['devDependencies', 'packageManagerDependencies'])
+
+function readDocument(doc, graph) {
   graph.knows(doc, PNPM.top)
   const snapshots = graph.table(doc.snapshots), packages = graph.table(doc.packages), importers = graph.table(doc.importers), at = new Map()
   // A package with peers has a snapshot for each set of them, and none under its own key.
@@ -325,12 +344,10 @@ function readPnpm(text, graph) {
   }
   for (const [importer, entry] of Object.entries(importers)) {
     graph.knows(graph.table(entry), PNPM.importer)
-    for (const section of ['dependencies', 'devDependencies', 'optionalDependencies']) {
-      for (const [name, dependency] of entriesOf(graph.table(own(entry, section)))) follow(name, own(graph.table(dependency), 'version'), to => graph.directs.push({ name, importer, isDev: section === 'devDependencies', to }))
+    for (const section of DIRECT) {
+      for (const [name, dependency] of entriesOf(graph.table(own(entry, section)))) follow(name, own(graph.table(dependency), 'version'), to => graph.directs.push({ name, importer, isDev: FOR_DEVELOPMENT.has(section), to }))
     }
   }
-  graph.importers = Object.keys(importers)
-  return { importers: new Map(Object.entries(importers)), overrides: doc.overrides, catalogs: doc.catalogs, settings: doc.settings, ignored: doc.ignoredOptionalDependencies }
 }
 
 function pnpmSource(name, said, resolution, importers, graph) {
@@ -373,8 +390,9 @@ function readUv(text, graph) {
     if (!byName.has(p.name)) byName.set(p.name, [])
     byName.get(p.name).push(i)
     if (isMember(p)) return
-    const { registry } = p.source
-    node(`${i}`, p, registry === undefined ? 'elsewhere' : PYPI.test(graph.text(registry)) ? 'registry' : 'mirror')
+    const { registry } = p.source, files = [...(p.sdist === undefined ? [] : [p.sdist]), ...list(p.wheels)].map(file => graph.table(file))
+    const isPlaced = file => { graph.inTime(); return isOfPypi(graph.text(file.url), p.name, graph.text(p.version)) }
+    node(`${i}`, p, registry === undefined ? 'elsewhere' : !PYPI.test(graph.text(registry)) ? 'mirror' : files.every(isPlaced) ? 'registry' : 'misplaced')
     // An extra is a package of its own that needs the package.
     for (const extra of Object.keys(graph.table(p['optional-dependencies']))) {
       node(`${i} ${extra}`, p, graph.nodes[at.get(`${i}`)].from)
@@ -413,6 +431,17 @@ function readUv(text, graph) {
   }
   graph.importers = [...new Set([...importers.keys(), ...(groups ? ['.'] : [])])]
   return { importers, groups }
+}
+
+// uv takes the file from this address, whatever the registry in `source` is.
+function isOfPypi(address, name, version) {
+  let url, file
+  try { url = new URL(address); file = decodeURIComponent(url.pathname.split('/').at(-1)) } catch { return false }
+  if (url.origin !== PYPI_FILES || url.username || url.password || file.length > MAX_FILE_NAME) return false
+  // name-version-(build-)python-abi-platform.whl, or name-version.tar.gz, where the name can have dashes and digits too.
+  const [, wheel, wheelVersion] = /^([^-/]+)-([^-/]+)(?:-[^-/]+){3,4}\.whl$/.exec(file) ?? [], [, source] = /^([^/]+)\.(?:zip|tgz|tar(?:\.\w+)?)$/.exec(file) ?? []
+  if (wheel !== undefined) return pythonName(wheel) === pythonName(name) && PYTHON.compare(wheelVersion, version) === 0
+  return source !== undefined && [...source.matchAll(/-/g)].some(({ index }) => pythonName(source.slice(0, index)) === pythonName(name) && PYTHON.compare(source.slice(index + 1), version) === 0)
 }
 
 const READERS = { npm: readNpm, pnpm: readPnpm, uv: readUv }

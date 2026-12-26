@@ -797,6 +797,11 @@ checked" line each time, or once per project when you can do nothing about it.
 - An app password of Google (four groups of four letters) is recognised only
   next to a name that says password. About 3 in 100 are missed (silent), and a
   few groups of ordinary words are taken for one.
+- A password that reads as plain words is not named, and one of letters only often
+  is not: it cannot be told from a sample text (silent).
+- A password behind a short option of a command in a permission rule, such as
+  `mysql -p...`, `docker login -p ...` or `redis-cli -a ...`, is not named (silent).
+- A private key that is locked with a passphrase is not named (silent).
 - In a folder for tests, fixtures, examples or docs, a private key and a password
   that just its name gives away are counted in one line and are not items.
 - Only the first 1,000 places in one text, and about 20,000 in one search, are
@@ -823,6 +828,11 @@ checked" line each time, or once per project when you can do nothing about it.
 - At most 25 branches get the slow comparison with a remote that has moved on.
   The others are named in a "not checked" line.
 - An ssh name that leads back to this computer counts as another place (silent).
+- The comparison with a remote (`git cherry`) does not look at line numbers. The
+  same change at another place of a file counts as pushed (silent).
+- A version of a file that only a tag in the middle of a branch keeps is not
+  named by itself (silent).
+- Submodules of other worktrees are not looked into (silent).
 
 **What the repository runs by itself, and what a branch changes**
 
@@ -835,14 +845,28 @@ checked" line each time, or once per project when you can do nothing about it.
 - Only files that git tracks are looked at here (silent).
 - GitHub workflows are read one file at a time. Silent: what a composite action
   or a called workflow does, a checkout of a stranger's code under the trigger
-  `issue_comment`, text from outside that goes through a step's output or a
-  matrix, and `git checkout $GITHUB_HEAD_REF`.
+  `issue_comment`, and text from outside that goes through a step's output or a
+  matrix. A command that takes a stranger's code is found in its usual forms
+  (`gh pr checkout`, `gh repo clone`, and git with the commit, the branch or the
+  repository of the pull request, also through `env:` or a variable of the same
+  script). Silent are the others: `git checkout $GITHUB_HEAD_REF`; a commit that
+  comes from another step (its output, `$GITHUB_ENV`), a matrix, `read`, or the
+  answer of a command such as `gh pr view` or `jq`; variables of PowerShell and
+  cmd; `git remote add` and `git submodule add` with the address of the
+  stranger's repository, or an address put together from a login; a download with
+  `curl` or `gh api`; a patch from `gh pr diff`; an artifact of another run; and a
+  script in the repository that does any of this.
 - Supabase tables are read from the migration files, never from the database,
   and the item says so. Silent: tables in other schemas than `public`, and
   tables that a function creates.
 - Sensitive files are recognised by their names, and only when a commit of this
-  branch changed them. A review that you confirmed holds until one of these
-  files changes, and a renamed branch is asked about once more.
+  branch changed them. The item is about what is committed, and says when some of
+  these files have uncommitted changes. A review that you confirmed holds until a
+  commit changes one of these files or another such file, and a renamed branch is
+  asked about once more.
+- An item about a remote, a branch review or a GitHub setting follows its name. So
+  it is not noticed when a remote was renamed, or when only the mode of a file was
+  changed (silent).
 
 **Packages and GitHub**
 
@@ -865,6 +889,12 @@ checked" line each time, or once per project when you can do nothing about it.
 
 **Systems and large repositories**
 
+- After you pick an item, the skill uses ordinary git in the project. A filter, a
+  hook or an `fsmonitor` that the project's own git configuration sets runs then,
+  as with any git command.
+- The scan trusts the programs that `PATH` names outside the project. `node`
+  itself is started by `PATH`, so a project folder in front of it could start
+  another `node`.
 - Tested on macOS, and on Ubuntu 24.04 with git 2.43. A repository is refused
   with a message, and nothing in it is scanned, when git is older than 2.40, or
   older than 2.45 and the repository is a partial clone.

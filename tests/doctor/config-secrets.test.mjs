@@ -125,6 +125,14 @@ test('.claude as a link is needs-you', async t => {
   assert.match((await look(t, r)).notChecked[0].text, /does not follow a link/)
 })
 
+test('a folder of the project named ~ is not shown like the home folder', async t => {
+  const file = '~/.claude/settings.json', at = home(t, { settings: allow('WebSearch', bearer(token('u'))) })
+  const r = makeRepo(t, { files: { [file]: json({ permissions: { allow: [bearer(token())] }, env: { A_TOKEN: password('l') } }) } })
+  const found = eachPlace((await look(t, r, { env: at.env })).findings), theirs = found.filter(f => f.scope === 'repo')
+  assert.deepEqual(found.map(f => [f.scope, f.path]).sort(), [['machine', file], ['repo', `./${file}`], ['repo', `./${file}`]])
+  for (const f of theirs) { assert.ok(f.text.includes(`'./${file}'`), f.text); assert.ok(next(f).text.includes(`./${file}`), next(f).text) }
+})
+
 test('the settings of the owner are scope machine, and appear once for two repositories', async t => {
   const at = home(t, { settings: allow('WebSearch', bearer(token('u'))), local: { env: { A_TOKEN: password('l') } } })
   for (const r of [makeRepo(t, { files: { a: 'a\n' } }), makeRepo(t, { files: { b: 'b\n' } })]) {

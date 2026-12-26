@@ -112,18 +112,21 @@ function rangesOf(numbers) {
   return ranges
 }
 
+// ~/ stands for the home folder in a path that is shown. A folder of the project with that name must not be taken for it.
+const shownPath = ({ path: file, isUsers }) => (!isUsers && file.startsWith('~/') ? `./${file}` : file)
+
 function ruleFinding(file, secrets) {
   const { shown, count } = rulesOf(secrets, RULES_IN_TEXT, '')
   return finding({
-    ...common('permission-rules', file, secrets), rule: 'rule', fix: 'drop-rule', fixFacts: { rules: rulesOf(secrets, RULES_IN_STEP, ', which the next scan will name,').shown },
-    text: `Permission ${count === 1 ? 'rule' : 'rules'} ${shown} in ${fileNamed(file.path)} ${count === 1 ? 'holds' : 'hold'} ${told(secrets)}`,
+    ...common('permission-rules', file, secrets), path: shownPath(file), rule: 'rule', fix: 'drop-rule', fixFacts: { rules: rulesOf(secrets, RULES_IN_STEP, ', which the next scan will name,').shown },
+    text: `Permission ${count === 1 ? 'rule' : 'rules'} ${shown} in ${fileNamed(shownPath(file))} ${count === 1 ? 'holds' : 'hold'} ${told(secrets)}`,
   })
 }
 
 const settingFinding = (file, secrets) => finding({
-  ...common('permission-rules', file, secrets), rule: 'setting', fix: 'revoke',
-  fixFacts: { steps: `take the value out of ${fileNamed(file.path)}, revoke it at its provider if it still works, and keep a new one outside the file, for example in the environment of your shell` },
-  text: `${fileNamed(file.path)} holds ${told(secrets)}`,
+  ...common('permission-rules', file, secrets), path: shownPath(file), rule: 'setting', fix: 'revoke',
+  fixFacts: { steps: `take the value out of ${fileNamed(shownPath(file))}, revoke it at its provider if it still works, and keep a new one outside the file, for example in the environment of your shell` },
+  text: `${fileNamed(shownPath(file))} holds ${told(secrets)}`,
 })
 
 // ---------------------------------------------------------------- tracked-secrets

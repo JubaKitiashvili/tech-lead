@@ -368,7 +368,7 @@ async function contentsOf(ctx, oids) {
 export const isNamed = ({ kind, certainty }) => kind === 'named-secret' && certainty !== 'certain'
 
 export const common = (check, file, secrets) => ({
-  check, group: 'security', family: 'secret', path: file.path, target: file.target, line: secrets.find(({ hit }) => hit.line)?.hit.line,
+  check, group: 'security', family: 'secret', path: file.path, isUsers: file.isUsers, target: file.target, line: secrets.find(({ hit }) => hit.line)?.hit.line,
   count: secrets.length, values: secrets.map(({ value }) => value),
   ...(file.entry && { installed: installedIn(file.path, { isEnv: ENV_FILE.test(file.path), isNamed: secrets.every(({ hit }) => isNamed(hit)) }) }),
 })

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { fakeHome, makeRepo, tempDir } from './fixture.mjs'
+import { beside, fakeHome, gitHas, makeRepo, plainGit, script, tempDir } from './fixture.mjs'
 import { ROOT } from '../helpers.mjs'
 
 const SCRIPT = path.join(ROOT, 'skills/doctor/scripts/delete-rules.mjs')
@@ -140,4 +140,91 @@ test('Windows line ends stay', t => {
   const { dir, file } = folder(t, crlf(settings(upTo(2))))
   assert.equal(run(dir, [FILE, 'allow', '1']).status, 0)
   assert.equal(fs.readFileSync(file, 'utf8'), crlf(settings([rule(2)])))
+})
+
+test('a project with a folder named ~: the file in the home folder is not taken for its file', t => {
+  const { home, env } = fakeHome(t), own = path.join(home, FILE), text = json(settings(upTo(3)))
+  fs.mkdirSync(path.dirname(own))
+  fs.writeFileSync(own, text)
+  const r = makeRepo(t, { files: { [`~/${FILE}`]: json(settings(upTo(2))), 'sub/a': 'a' } }), theirs = path.join(r.dir, '~', FILE)
+  for (const cwd of [r.dir, path.join(r.dir, 'sub')]) {
+    const refused = run(cwd, [`~/${FILE}`, 'allow', '1'], env)
+    assert.equal(refused.status, 3)
+    assert.match(refused.out, /^not changed: the project has a folder named ~/)
+  }
+  assert.deepEqual(JSON.parse(fs.readFileSync(theirs, 'utf8')), settings(upTo(2)))
+  assert.match(run(r.dir, [`./~/${FILE}`, 'allow', '1'], env).out, /^1 deleted, 1 left \(allow\); git tracks the file/)
+  assert.deepEqual(JSON.parse(fs.readFileSync(theirs, 'utf8')), settings([rule(2)]))
+  assert.equal(fs.readFileSync(own, 'utf8'), text)
+  assert.equal(run(r.dir, [own, 'allow', '1'], env).status, 0)
+})
+
+test('a link in the project that leads out of it: nothing is changed, whatever holds the file at its end', t => {
+  const text = json(settings(upTo(3)))
+  for (const isTracked of [false, true]) {
+    const owner = isTracked ? makeRepo(t, { files: { 'settings.json': text } }).dir : tempDir(t), own = path.join(owner, 'settings.json')
+    fs.writeFileSync(own, text)
+    const folderLink = r => { fs.rmSync(path.join(r, '.claude'), { recursive: true, force: true }); fs.symlinkSync(owner, path.join(r, '.claude')) }
+    const fileLink = r => { fs.rmSync(path.join(r, FILE), { force: true }); fs.symlinkSync(own, path.join(r, FILE)) }
+    for (const link of [folderLink, fileLink]) {
+      const repo = makeRepo(t, { files: { [FILE]: text, 'sub/a': 'a' } }).dir, { dir: plain } = folder(t, text)
+      link(repo); link(plain)
+      for (const [cwd, name] of [[repo, FILE], [path.join(repo, 'sub'), `../${FILE}`], ['/', path.join(repo, FILE)], [plain, FILE]]) {
+        const r = run(cwd, [name, 'allow', '2'])
+        assert.deepEqual([r.status, r.out], [3, 'not changed: the path leads out of the project through a link'], `${link.name} ${name}`)
+      }
+    }
+    assert.equal(fs.readFileSync(own, 'utf8'), text)
+  }
+})
+
+test('a project that is opened through a link, and a link that stays in the project', t => {
+  const text = json(settings(upTo(3))), after = settings([rule(1), rule(3)])
+  for (const inRepo of [true, false]) {
+    for (const nameOf of [() => FILE, link => path.join(link, FILE)]) {
+      const dir = inRepo ? makeRepo(t, { files: { [FILE]: text } }).dir : folder(t, text).dir, link = path.join(tempDir(t), 'link')
+      fs.symlinkSync(dir, link)
+      assert.match(run(link, [nameOf(link), 'allow', '2']).out, /^1 deleted, 2 left/)
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, FILE), 'utf8')), after)
+    }
+  }
+  const r = makeRepo(t, { files: { 'agents/settings.json': text } })
+  fs.symlinkSync('agents', path.join(r.dir, '.claude'))
+  assert.match(run(r.dir, [FILE, 'allow', '2']).out, /^1 deleted, 2 left/)
+})
+
+test('a file of the owner that is named in full may lie behind a link', t => {
+  const r = makeRepo(t, { files: { a: 'a' } }), { dir } = folder(t, json(settings(upTo(3)))), config = path.join(tempDir(t), 'config')
+  fs.symlinkSync(path.join(dir, '.claude'), config)
+  assert.match(run(r.dir, [path.join(config, 'settings.json'), 'allow', '2']).out, /^1 deleted, 2 left/)
+})
+
+// ---------------------------------------------------------------- nothing of the repository runs
+
+test('a staged copy that this clone does not hold is not fetched', t => {
+  const r = makeRepo(t, { files: { [FILE]: json(settings(upTo(3))) } }), ran = beside(r, 'ran'), oid = r.git('rev-parse', `:${FILE}`)
+  for (const [key, value] of [['extensions.partialClone', 'origin'], ['remote.origin.url', 'ssh://git@example.invalid/x.git'], ['remote.origin.promisor', 'true'], ['core.sshCommand', script(beside(r, 'ssh'), `echo x >> '${ran}'; exit 1`)]]) r.git('config', key, value)
+  r.git('config', 'core.repositoryFormatVersion', '1')
+  fs.rmSync(path.join(r.dir, '.git/objects', oid.slice(0, 2), oid.slice(2)))
+  const { status, out } = run(r.dir, [FILE, 'allow', '2'])
+  assert.equal(status, 3)
+  assert.match(out, gitHas(2, 45) ? /^not changed: the staged copy of the file could not be read/ : /^not changed: git could not say/)
+  assert.equal(fs.existsSync(ran), false)
+  plainGit(r.dir, ['cat-file', 'blob', oid])
+  assert.equal(fs.existsSync(ran), true, 'the trap works')
+})
+
+test('no git of the project is run, for its own file and for the one in the home folder', t => {
+  const { home, env } = fakeHome(t)
+  fs.mkdirSync(path.join(home, '.claude'))
+  const r = makeRepo(t, { files: { [FILE]: json(settings(upTo(3))) } }), ran = beside(r, 'ran')
+  for (const bin of ['node_modules/.bin', 'tools']) {
+    script(path.join(r.dir, bin, 'git'), `echo x >> '${ran}'; exit 1`)
+    const PATH = `${path.join(r.dir, bin)}:${process.env.PATH}`
+    fs.writeFileSync(path.join(home, FILE), json(settings(upTo(3))))
+    r.write(FILE, json(settings(upTo(3))))
+    assert.match(run(r.dir, [FILE, 'allow', '3'], { ...env, PATH }).out, /^1 deleted, 2 left/, bin)
+    assert.match(run(r.dir, [`~/${FILE}`, 'allow', '3'], { ...env, PATH }).out, /^1 deleted, 2 left/, bin)
+  }
+  assert.equal(fs.existsSync(ran), false)
 })

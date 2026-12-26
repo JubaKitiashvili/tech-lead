@@ -79,7 +79,7 @@ export function readWorkflow(text) {
       out.uses.push({ spec, isCall: false, line: uses.line })
       if (isOutside && /checkout|clone/i.test(spec)) {
         const ref = input.get('ref'), from = input.get('repository')
-        const found = headOf(ref?.text ?? '', scopes) ?? (from?.text && isHeadRepository(from.text) ? 'other' : null)
+        const found = headOf(ref?.text ?? '', scopes) ?? (from?.text && isHeadRepository(from.text, scopes) ? 'other' : null)
         if (found === UNKNOWN) gaps.push({ line: ref.line, what: 'a ref that another step makes' })
         else if (found) heads.push({ line: (ref?.text ? ref : from).line, ref: found })
       }
@@ -170,8 +170,9 @@ function headOf(text, scopes, steps = 0) {
   return isUnknown ? UNKNOWN : null
 }
 
-const isHeadRepository = text => [...expressionsIn(text)].some(({ expression }) => namesIn(expression).some(name =>
-  /\.head\.repo\.(?:full_name|name)$|\.head_repository\.(?:full_name|name)$/.test(name)))
+const isHeadRepository = (text, scopes, steps = 0) => [...expressionsIn(text)].some(({ expression }) => namesIn(expression).some(name =>
+  /\.head(?:\.repo|_repository)\.(?:full_name|name|clone_url|git_url|ssh_url|html_url)$/.test(name)
+    || (steps < MAX_STEPS && isHeadRepository(followed(name, scopes) ?? '', scopes, steps + 1))))
 
 // What people outside can write. A number, an id, a login or a commit id cannot hold a command.
 const FIELDS = [
@@ -209,22 +210,57 @@ const has = (line, ...words) => {
 }
 const TAKES = /\s(?:checkout|switch|reset|merge|pull|fetch|clone|worktree|cherry-pick|rebase)(?![\w-])/
 
-// gh pr checkout, git fetch origin pull/1/head, git checkout <the head>, also through a variable.
+// The commands of a line. Operators inside ${{ }} are none of the shell.
+function commandsIn(line) {
+  const out = []
+  let from = 0, inside = 0
+  for (const { 0: sign, index } of line.matchAll(/\$\{\{|&&|\|\||;/g)) {
+    if (index < inside) continue
+    if (sign === '${{') {
+      const end = line.indexOf('}}', index)
+      if (end === -1) break
+      inside = end
+    } else {
+      out.push(line.slice(from, index))
+      from = index + sign.length
+    }
+  }
+  return [...out, line.slice(from)]
+}
+
+// gh pr checkout, git fetch origin pull/1/head, git checkout <the head>, git clone <its repository>, also through a variable
+// of `env:` or of the same script.
 function* fetchedHeads({ text, line, isFolded, isExact }, scopes) {
-  const lines = text.split('\n')
+  const lines = text.split('\n'), own = new Map() // name of a variable -> {ref, isRepository}. Once it held a head, it counts
+  // What this piece of a command holds of the head of a pull request.
+  const held = words => {
+    const names = [...new Set([...words.matchAll(/\$\{?([A-Za-z_]\w*)/g)].map(([, name]) => name))], known = names.map(name => own.get(name)).filter(Boolean)
+    const values = [words, ...names.map(name => followed(`env.${name.toLowerCase()}`, scopes) ?? '')]
+    return {
+      ref: values.map(value => headOf(value, scopes)).find(found => found && found !== UNKNOWN) ?? known.find(({ ref }) => ref)?.ref,
+      isRepository: values.some(value => isHeadRepository(value, scopes)) || known.some(({ isRepository }) => isRepository),
+    }
+  }
   for (let i = 0; i < lines.length; i++) {
-    const own = isExact ? line + i : line, parts = [lines[i]]
+    const at = isExact ? line + i : line, parts = [lines[i]]
     // One command over several lines.
     while (i + 1 < lines.length && (isFolded || parts.at(-1).endsWith('\\'))) parts.push(lines[++i])
     const whole = parts.map(part => part.replace(/\\$/, ' ')).join(' ')
-    for (const command of whole.split(/&&|\|\||;/)) {
+    for (const command of commandsIn(whole)) {
       if (command.trimStart().startsWith('#')) break
-      if (has(command, /\bgh\s/, /\spr\s/, /\scheckout\b/)) { yield { line: own, ref: 'other' }; continue }
-      if (!has(command, /\bgit\s/, TAKES)) continue
-      if (has(command, /\s(?:fetch|pull)\s/, /\bpull\//)) { yield { line: own, ref: /\/merge\b/.test(command) ? 'merge ref' : 'other' }; continue }
-      const values = [command, ...[...command.matchAll(/\$\{?([A-Za-z_]\w*)/g)].map(([, name]) => followed(`env.${name.toLowerCase()}`, scopes) ?? '')]
-      const ref = values.map(value => headOf(value, scopes)).find(found => found && found !== UNKNOWN)
-      if (ref) yield { line: own, ref }
+      if (has(command, /\bgh\s/, /\spr\s/, /\scheckout\b/)) { yield { line: at, ref: 'other' }; continue }
+      const isClone = has(command, /\bgit\s/, /\s(?:clone|fetch|pull)(?![\w-])/) || has(command, /\bgh\s/, /\srepo\s/, /\sclone\s/)
+      if (!isClone && !has(command, /\bgit\s/, TAKES)) {
+        const set = [...command.matchAll(/(?<![^\s({])([A-Za-z_]\w*)=/g)]
+        set.forEach(({ 0: { length }, 1: name, index }, n) => {
+          const value = held(command.slice(index + length, set[n + 1]?.index))
+          if (value.ref || value.isRepository) own.set(name, value)
+        })
+        continue
+      }
+      if (has(command, /\s(?:fetch|pull)\s/, /\bpull\//)) { yield { line: at, ref: /\/merge\b/.test(command) ? 'merge ref' : 'other' }; continue }
+      const { ref, isRepository } = held(command)
+      if (ref || (isClone && isRepository)) yield { line: at, ref: ref ?? 'other' }
     }
   }
 }

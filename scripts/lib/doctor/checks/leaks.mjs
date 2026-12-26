@@ -17,7 +17,7 @@ import { facts } from '../secrets.mjs'
 import { appOf, installedIn, isTestPath, packagesIn } from '../test-paths.mjs'
 import { envHits } from './config-secrets.mjs'
 import { ENV_FILE, hereTarget, isNamed, pause, SECURITY, shownName, told } from './config-common.mjs'
-import { budgetOf, fitsPath, judgeHit, NEEDS_TEXT, ownHits } from './leak-judge.mjs'
+import { budgetOf, fitsPath, judgeHit, NEEDS_TEXT, oldKeyFile, ownHits } from './leak-judge.mjs'
 import * as texts from './leak-texts.mjs'
 import { count, fileNamed, some } from './work-common.mjs'
 
@@ -75,19 +75,21 @@ async function searched(ctx, from, { deadline, isCurrent = false, envJudge }) {
     return hits.slice(0, MAX_IN_TEXT).map(hit => ({ ...hit, rule: ENV_LINE, allowComment: Boolean(lines[hit.line - 1]?.includes('gitleaks:allow')) }))
   }
   async function* all() {
-    for await (const { text, ...source } of from.texts) {
+    for await (const { text, size, ...source } of from.texts) {
       let ofEnv
+      // The files of now with such a name are for `tracked-secrets`.
+      const keyFile = isCurrent ? null : oldKeyFile(ctx, { ...source, text, size })
       // Out of time: this version and all later ones were not searched.
-      try { ofEnv = await envLinesOf(source.path, text) } catch (e) { if (e?.code !== 'TIMEOUT') throw e; Object.assign(from.state, { isWhole: false, why: 'timeout' }); return }
+      try { ofEnv = await envLinesOf(source.path, text ?? '') } catch (e) { if (e?.code !== 'TIMEOUT') throw e; Object.assign(from.state, { isWhole: false, why: 'timeout' }); return }
       if (source.oid) oids.add(source.oid)
-      for (const hit of [...ownHits(text), ...ofEnv]) {
+      for (const hit of [...ownHits(text ?? ''), ...ofEnv, ...(keyFile ? [keyFile] : [])]) {
         // A key is in many versions of its file. One hit is enough, but each version counts: it can be the one that was pushed.
         const key = `${hit.hash ?? ctx.hash(hit.value)} ${source.path}`
         if (!own.has(key) && own.size > 2 * MAX_IN_ALL) continue // more than anybody judges, which is told
         if (!own.has(key)) own.set(key, { ...hit, source, oids: [] })
         if (source.oid) own.get(key).oids.push(source.oid)
       }
-      yield { ...source, text }
+      if (text !== undefined) yield { ...source, text }
     }
   }
   const run = (args, { vars, ...options }) => ctx.tool('gitleaks', args, { ...options, env: { ...childEnv(ctx.env, ctx.repo.roots), ...vars } })
@@ -119,8 +121,8 @@ async function judgeAll(ctx, { judge, endMs }, ...searches) {
         if (!isFit && search.isCurrent) continue
         let judged
         // Anything can be in a text. One hit must not cost all others.
-        try { judged = hit.rule === ENV_LINE ? [{ ...hit, needle: hit.value }] : hit.rule === 'private-key' ? [{ kind: 'private-key', certainty: 'certain', value: hit.value, needle: hit.value }] : judge(hit, { lines: lines.get(source), now: ctx.now, budget }) } catch { search.odd.add(source.path); continue }
-        for (const one of judged) (isFit ? fits : others).push({ hash: ctx.hash(one.value), hit: { ...one, line: hit.line }, needle: one.needle, line: hit.line, oid: source.oid, allowComment: Boolean(hit.allowComment), oids: new Set(hit.oids ?? (source.oid ? [source.oid] : [])), isCounted: hit.rule === ENV_LINE && !search.cut.has(source.path) })
+        try { judged = hit.certainty ? [{ ...hit, needle: hit.value }] : judge(hit, { lines: lines.get(source), now: ctx.now, budget }) } catch { search.odd.add(source.path); continue }
+        for (const one of judged) (isFit ? fits : others).push({ hash: one.hash ?? ctx.hash(one.value), hit: { ...one, line: hit.line }, needle: one.needle, line: hit.line, oid: source.oid, allowComment: Boolean(hit.allowComment), oids: new Set(hit.oids ?? (source.oid ? [source.oid] : [])), isCounted: hit.rule === ENV_LINE && !search.cut.has(source.path) })
       }
       for (const one of withoutParts(fits)) add(search.found, source.path, one)
       for (const one of others) add(search.unclear, source.path, one)
@@ -187,7 +189,8 @@ async function placeAll(ctx, files, history) {
       for (const one of byPath.get(path)) {
         if (Date.now() > deadline) throw late()
         // A key can have other line breaks or escapes in each version.
-        const isThere = text.includes(one.needle) || (one.hit.kind === 'private-key' && (keys ??= new Set(ownHits(text).map(hit => ctx.hash(hit.value)))).has(one.hash))
+        // Of a key store only the version itself is known.
+        const isThere = (one.needle === '' ? one.oids.has(oid) : text.includes(one.needle)) || (one.hit.kind === 'private-key' && (keys ??= new Set(ownHits(text).map(hit => ctx.hash(hit.value)))).has(one.hash))
         // Not found where it came from (in base64, or escaped): then nobody can say which other versions hold it.
         // In an env file each version was judged, so that this is known.
         if (!isThere && one.oids.has(oid) && !one.isCounted) one.isHidden = true
@@ -229,7 +232,7 @@ async function resultOf(ctx, files, history) {
   const given = isDone => results.filter(result => result.isDone === isDone).map(({ isDone: _, ...result }) => result)
   return {
     done: given(true), partial: given(false).filter(({ findings }) => findings.length), targets: [here, HISTORY],
-    collapsed: [...known, ...unclearLines(history), ...hiddenLines(ctx, [files, history]), ...unreadLines(files.state, history.state)],
+    collapsed: [...known, ...unclearLines(files, history), ...hiddenLines(ctx, [files, history]), ...unreadLines(files.state, history.state)],
     notChecked: gapsOf(ctx, files, history, files.state.unread.filter(path => asked.has(pathIdOf(path)))),
   }
 }
@@ -245,7 +248,7 @@ function takePublic(searches) {
   })
 }
 
-const WORDS = { 'named-secret': 'value under a secret name', jwt: 'login token (JWT)' }
+const WORDS = { 'named-secret': 'value under a secret name', 'raw-key': 'long random text', jwt: 'login token (JWT)' }
 
 // One for each file and kind.
 function findingsOf(target, path, { test, isInGit }, values) {
@@ -256,7 +259,7 @@ function findingsOf(target, path, { test, isInGit }, values) {
     return finding({
       check: 'leaks', group: 'security', family: 'secret', rule: kind, path, target, test, installed, line: list[0].line, count: list.length, values: secrets.map(({ value }) => value), fix: isOld ? 'revoke' : 'key-in-code',
       // {count}: values can be taken out later. No colon after `secret`: cleaning takes what follows for one.
-      text: isOld ? `Old versions of ${fileNamed(path)} hold ${isSure ? 'a secret' : 'what looks like a secret'}, ${WORDS[kind] ?? kind.replaceAll('-', ' ')} ({count} in all)` : `${fileNamed(path)} holds ${told(secrets)}`,
+      text: isOld && kind === 'key-file' ? `Old versions of ${fileNamed(path)} look like a file with a private key; what is in them was not read ({count} in all)` : isOld ? `Old versions of ${fileNamed(path)} hold ${isSure ? 'a secret' : 'what looks like a secret'}, ${WORDS[kind] ?? kind.replaceAll('-', ' ')} ({count} in all)` : `${fileNamed(path)} holds ${told(secrets)}`,
     })
   })
 }
@@ -264,13 +267,15 @@ function findingsOf(target, path, { test, isInGit }, values) {
 function valueOf({ hash, hit, on, unsure, line, oid, oids, older }, isOld) {
   const { kind, name, length } = facts({ kind: hit.kind, name: hit.name, value: hit.value }), shown = shownName(name)
   const where = isOld ? `version ${oid.slice(0, 10)}` : 'this checkout'
-  return { hash, certainty: hit.certainty, on, unsure, older, seen: { kind, ...(shown && { name: shown }), length, line, where, versions: oids.size } }
+  return { hash, certainty: hit.certainty, on, unsure, older, seen: { kind, ...(shown && { name: shown }), ...(length && { length }), line, where, versions: oids.size } }
 }
 
 // ---------------------------------------------------------------- one line each
 
-function unclearLines({ unclear }) {
-  const paths = [...unclear].filter(([, values]) => values.size).map(([path]) => path), n = new Set([...unclear.values()].flatMap(values => [...values.keys()])).size
+// Not those that a file of this checkout has: its name is known.
+function unclearLines(files, { unclear }) {
+  const known = new Set([...files.found.values()].flatMap(values => [...values.keys()])), left = [...unclear].map(([path, values]) => [path, [...values.keys()].filter(hash => !known.has(hash))]).filter(([, hashes]) => hashes.length)
+  const paths = left.map(([path]) => path), n = new Set(left.flatMap(([, hashes]) => hashes)).size
   return n ? [{ text: `${count(n, 'possible password')} in old versions, file name not certain (${some(paths.map(path => fileNamed(path)))})`, count: n }] : []
 }
 
