@@ -99,4 +99,5 @@ test('the path of a file on this Mac is shown as it is, and a secret in one is n
   }
   // Length and mixed letters alone say nothing, in the project neither.
   for (const name of [id, made(40, 'path'), 'AcmeThing.WebProject.Release.v2.1.Settings-Prod2x']) assert.ok(step(`docs/${name}/.mcp.json`).endsWith(` in docs/${name}/.mcp.json`), name)
+  for (const root of ['~/x/', 'docs/']) noLeak('hunter2x9', step(`${root}db_password=hunter2x9/.claude.json`))
 })

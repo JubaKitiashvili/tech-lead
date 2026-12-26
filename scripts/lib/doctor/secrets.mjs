@@ -28,8 +28,8 @@
 //   as a name
 // maskText(text) -> string: known secrets, and what looks like one, as `<secret 40 chars lower+digits>`
 // cleanText(s, max = 200) -> string: one masked line without control or invisible characters
-// cleanPath(path, max?) -> string: the same for a path. A folder or file can have any name, so only a known format and an
-//   address with a password are masked there, not what is long and mixed
+// cleanPath(path, max?) -> string: the same for a path. A folder or file can have any name, so nothing is masked there
+//   because it is long and mixed; a known format and what a name or a command points at are
 // cleanSentence(s, max?) -> string: the same for a sentence of ours. The names that it quotes were cleaned before, as a path or a
 //   text, and stay as long and mixed as they are
 //
@@ -787,11 +787,11 @@ function wordMask(text) {
 // Names that a sentence quotes. An apostrophe inside a word is no quote.
 const QUOTED = /(?<![\p{L}\d])'[^']+'(?![\p{L}\d])/gu
 
-// kind: undefined for any text; 'path': a folder or file can be called anything, so only what is known by its form counts;
+// kind: undefined for any text; 'path': a folder or file can be called anything, so a run of signs is no secret because it is long and mixed;
 // 'sentence': our own words around names that were cleaned before they were quoted, so in these no run of signs is looked at.
 function secretRanges(text, kind) {
   const ranges = [], maskEndOf = wordMask(text)
-  for (const hit of [...(kind === 'path' ? knownFormats(text) : find(text))].sort((a, b) => a.end - b.end)) {
+  for (const hit of [...find(text)].sort((a, b) => a.end - b.end)) {
     const { start, end, quoted, why, value } = hit, maskEnd = quoted === undefined ? why === 'ref' ? start : hit.maskEnd ?? end : maskEndOf(hit)
     if (maskEnd > start && why !== 'empty' && !OWN_MASK.test(value)) ranges.push([start, maskEnd])
   }

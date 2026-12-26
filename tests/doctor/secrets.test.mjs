@@ -348,12 +348,17 @@ test('ordinary names and paths are left as they are', () => {
   assert.equal(cleanText(`src/fixtures/${made(32, HEX)}.json`).startsWith('src/fixtures/<secret '), true)
 })
 
-test('a path is shown whatever its names look like; only a known format or an address with a password is masked', () => {
+test('a path is shown however long and mixed its names are; a known format and what a name or a command points at are masked', () => {
   const long = 'AcmeThing.WebProject.Release.v2.1.Settings-Prod2x', path = `src/${long}/${made(32, HEX)}/${made(40)}/appsettings.json`
   assert.match(cleanText(path), /<secret /)
   assert.equal(cleanPath(path), path)
   for (const value of Object.values(FAKES).filter(v => !/[\s/]/.test(v))) assert.equal(sharesPiece(cleanPath(`src/${long}/${value}/x.json`), value, 8), false, value.slice(0, 4))
   assert.match(cleanPath(`logs/${FAKES['github-token']}/${long}/x`), new RegExp(`^logs/<secret [^/]*>/${long}/x$`))
+  // What a name or a command points at is masked in a path too.
+  for (const part of [`db_password=${PASS}`, `Authorization: Bearer ${made(30)}`, `sshpass -p ${PASS} ssh h`, `curl -u me:${PASS} h.dev`, `deploy --token ${made(30)}`]) {
+    const shown = cleanPath(`logs/${long}/${part}/x.txt`), value = part.match(/[^\s=:]{12,}(?=$| ssh| h\.dev)/)[0]
+    assert.ok(shown.startsWith(`logs/${long}/`) && !shown.includes(value) && shown.includes('<secret '), part.replace(value, '…'))
+  }
   assert.doesNotMatch(cleanPath(`mirror/https://me:${PASS}@db.acme.dev/x`), new RegExp(PASS))
 })
 
