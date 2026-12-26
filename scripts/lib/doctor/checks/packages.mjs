@@ -13,7 +13,7 @@ import path from 'node:path'
 import { askNpm, askOsv, SEVERITIES } from '../advisories.mjs'
 import { finding } from '../finding.mjs'
 import { LOCKFILES, lockVersion, readLock } from '../lockfiles.mjs'
-import { registriesOf } from '../manifests.mjs'
+import { placesIn, registriesOf } from '../manifests.mjs'
 import { readInside, statInside } from '../read.mjs'
 import { isTestPath } from '../test-paths.mjs'
 import { NPM, PYTHON } from '../versions.mjs'
@@ -70,17 +70,47 @@ function* withDependencies(ctx, files) {
 
 // ---------------------------------------------------------------- one lockfile
 
+// Every file in which npm or pnpm of this owner may name a registry. What cannot be followed or read makes
+// isWhole false, and then no name of unknown origin is sent.
 function registriesFor(ctx, folder) {
   let isWhole = true
-  const read = (root, files) => files.flatMap(file => {
+  const rc = [], yaml = [], seen = new Set()
+  const read = (root, file, into) => {
     const { ok, text, why } = readInside(root, file)
-    if (!ok && why !== 'missing') isWhole = false
-    return ok ? [text] : []
-  })
-  const project = read(ctx.repo.top, upwards(folder).map(at => join(at, '.npmrc'))), [workspace = null] = read(ctx.repo.top, [join(folder, 'pnpm-workspace.yaml')])
-  const user = read(ctx.home, ['.npmrc', '.config/pnpm/rc', 'Library/Preferences/pnpm/rc'])
-  const inEnv = Object.entries(ctx.env).flatMap(([key, value]) => { const [, setting] = /^npm_config_((?:@.+:)?registry)$/i.exec(key) ?? []; return setting ? [`${setting.toLowerCase()}=${value}`] : [] })
-  return registriesOf({ project: [...project, ...inEnv], user, workspace, isWhole })
+    if (ok) into.push(text)
+    else if (why !== 'missing') isWhole = false
+    return ok ? text : ''
+  }
+  for (const at of upwards(folder)) read(ctx.repo.top, join(at, '.npmrc'), rc)
+  read(ctx.repo.top, join(folder, 'pnpm-workspace.yaml'), yaml)
+
+  // A file of the owner, and those that it leads to.
+  const readOwn = (file, into = rc) => {
+    if (seen.has(file)) return
+    seen.add(file)
+    for (const [key, value] of placesIn(read(dirname(file), basename(file), into))) follow(key, value)
+  }
+  const follow = (key, value) => {
+    const place = value.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/)/, () => ctx.home)
+    if (!place.startsWith('/') || /[$\0]/.test(place)) isWhole = false
+    else readOwn(path.posix.normalize(key === 'prefix' ? `${place}/etc/npmrc` : place))
+  }
+  readOwn(join(ctx.home, '.npmrc'))
+  for (const [key, value] of Object.entries(ctx.env)) {
+    const [, name] = /^p?npm_config_(.+)$/i.exec(key) ?? []
+    if (!name) continue
+    if (/^(?:@.+:)?registry$/i.test(name)) rc.push(`${name.toLowerCase()}=${value}`)
+    else for (const [place, to] of placesIn(`${name.replaceAll('_', '')}=${value}`)) follow(place, to)
+  }
+  // npm's global settings lie beside the folder of its program, which is on the PATH.
+  for (const bin of (ctx.env.PATH ?? '').split(':')) if (bin.startsWith('/')) follow('prefix', dirname(path.posix.normalize(bin).replace(/(?<=.)\/$/, '')))
+  if (ctx.env.PREFIX) follow('prefix', ctx.env.PREFIX)
+  const folders = [join(ctx.home, '.config'), join(ctx.home, 'Library/Preferences'), ...(ctx.env.XDG_CONFIG_HOME ? [ctx.env.XDG_CONFIG_HOME] : [])]
+  for (const at of folders) for (const [file, into] of [['rc', rc], ['config.yaml', yaml]]) {
+    if (at.startsWith('/')) readOwn(join(at, 'pnpm', file), into)
+    else isWhole = false
+  }
+  return registriesOf({ rc, yaml, isWhole })
 }
 
 function readOne(ctx, file) {
@@ -275,7 +305,7 @@ function stepOf(item, p, { to, after, none }, isNewMajor) {
 
 const WHY = { link: 'the scan does not follow a link', 'too-big': 'too big', binary: 'not a text' }
 const isRefused = ({ read }) => !read || (!read.ok && read.reason !== undefined)
-const isWhole = (lock, service) => !lock.isLate && !isRefused(lock) && !lock.waiting && !lock.read.missing && service.answer.ok && !lock.asked.some(p => service.unread.has(keyOf(p)))
+const isWhole = (lock, service) => !lock.isLate && !isRefused(lock) && !lock.waiting && !lock.read.missing && !lock.read.misplaced && service.answer.ok && !lock.asked.some(p => service.unread.has(keyOf(p)))
 
 const NO_ANSWER = { timeout: 'not in time', 'no-network': 'no connection', answer: 'the answer was cut off or has another form', 'too-big': 'too many packages for one question' }
 
@@ -295,6 +325,7 @@ function gapsOf(locks, services) {
   add(YES, read.filter(lock => lock.waiting && !lock.isUnsure), (names, n) => `the lockfile does not say where ${count(n, 'package')} ${plural(n, 'comes', 'come')} from (${names}); \`scan --allow-npm-names\` asks npm about them by name`, { number: lock => lock.waiting })
   add('npm-settings', read.filter(lock => lock.waiting && lock.isUnsure), (names, n) => `${count(n, 'package')} in ${names} ${plural(n, 'was', 'were')} not checked: the lockfile does not say where they come from, and the npm settings (.npmrc, pnpm-workspace.yaml) could not all be read`, { number: lock => lock.waiting })
   add('missing', read.filter(lock => lock.read.missing), (names, n) => `${names} ${plural(n, 'leads', 'lead')} to ${count(n, 'package')} that it does not hold; run the install, then scan again`, { number: lock => lock.read.missing })
+  add('misplaced', read.filter(lock => lock.read.misplaced), (names, n) => `${count(n, 'package')} in ${names} ${plural(n, 'was', 'were')} not checked: the address at npm is not the one of the name and version, so nobody knows what is installed; look at \`resolved\` there`, { number: lock => lock.read.misplaced })
   add('older', read.filter(lock => lock.read.older.length), (names, n) => `the lockfile does not match ${manifestOf(read)} (${count(n, 'name')}, ${names}); run the install, then scan again`, { number: lock => lock.read.older.length })
   add('not-compared', read.filter(lock => lock.read.unread.length), (names, n) => `nobody knows if ${names} is up to date: ${count(n, 'manifest')} beside it could not be read`, { number: lock => lock.read.unread.length })
 

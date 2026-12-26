@@ -133,7 +133,10 @@ export function readYaml(text) {
     if (rest === '' || rest[0] === '#') {
       next()
       const isList = !isOver && indent === outer && /^-(?:\s|$)/.test(here())
-      return (isInside(outer) || isList) && !isBreak() ? node(depth + 1) : null
+      if (!(isInside(outer) || isList) || isBreak()) return null
+      // Formatters put a long value on a line of its own.
+      const isValue = !/^[-?](?:\s|$)/.test(here()) && !keyOf()
+      return isValue ? value(at + indent, outer, depth + 1) : node(depth + 1)
     }
     const first = from + text.slice(from, end).search(/\S/)
     if (/^[|>][-+\d]*(?:\s+#.*)?$/.test(rest)) {

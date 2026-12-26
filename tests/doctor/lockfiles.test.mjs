@@ -9,12 +9,12 @@ import { entry, FILE, leads, LOCK, MANIFESTS, npmLock, projectOf, read } from '.
 
 const clean = lock => assert.deepEqual([lock.ok, lock.reason, lock.unknownLines, lock.missing, lock.older, lock.unread], [true, undefined, [], 0, [], []])
 const namesIn = lock => lock.packages.map(p => `${p.name} ${p.version}`).sort()
-const settings = more => registriesOf({ project: [], user: [], workspace: null, isWhole: true, ...more })
+const settings = more => registriesOf({ rc: [], yaml: [], isWhole: true, ...more })
 
 test('npm: nested versions, a workspace, a link, an alias (npm:other@1), the dev flag', () => {
   const lock = read('npm')
   clean(lock)
-  assert.equal(lock.packages.length, 71)
+  assert.equal(lock.packages.length, 74) // counted in the file: different names and versions below node_modules, without links
   assert.deepEqual([...lock.importers].sort(), ['.', 'apps/api', 'apps/web', 'libs/local'])
   assert.ok(lock.packages.every(p => p.direct.length && !p.isUnsaid), 'something leads to each')
   // Two versions of one name, each to who gets it.
@@ -70,6 +70,15 @@ snapshots:
   assert.deepEqual(lock.packages.find(p => p.name === 'lonely').direct, [])
 })
 
+test('pnpm: what a formatter makes of it: a value on the line below its key', () => {
+  const lock = LOCK.pnpm.replace("deprecated: Legacy", 'deprecated:\n      Legacy').replace("specifier: 'catalog:'", "specifier:\n          'catalog:'").replace('engines: { node:', 'cpu:\n      [\n        x64,\n        arm64,\n      ]\n    engines: { node:')
+  clean(read('pnpm', { lock }))
+  assert.equal(read('pnpm', { lock }).packages.length, 9)
+  // A brace that does not end, or something behind it, is not guessed.
+  assert.equal(read('pnpm', { lock: LOCK.pnpm.replace('      }\n    engines', '      } more\n    engines') }).reason, 'lines')
+  assert.equal(read('pnpm', { lock: LOCK.pnpm.replace('      }\n    engines', '    engines') }).reason, 'lines')
+})
+
 test('uv: extras, dependency groups as dev, a git source, a workspace member', () => {
   const lock = read('uv')
   clean(lock)
@@ -79,6 +88,9 @@ test('uv: extras, dependency groups as dev, a git source, a workspace member', (
   assert.deepEqual(leads(lock, 'colorama'), ['. colorama dev *'])
   assert.deepEqual(leads(lock, 'h11'), ['. h11 dev *', '. httpcore'])
   assert.deepEqual(leads(lock, 'cachetools'), ['member cachetools *'])
+  // Python names have one spelling, which GitHub's alerts are compared with.
+  const spelled = read('uv', { lock: LOCK.uv.replaceAll('"typing-extensions"', '"Typing_Extensions"') })
+  assert.deepEqual([namesIn(spelled).at(-1), leads(spelled, 'typing-extensions')], ['typing-extensions 4.16.0', leads(lock, 'typing-extensions')])
   // Another place, and what a package from there brings.
   const elsewhere = read('uv', { lock: LOCK.uv.replace(/(name = "httpcore"\nversion = "1\.0\.9"\nsource = )\{.*\}/, '$1{ git = "https://github.com/encode/httpcore?rev=1.0.9#abc" }').replace(/(name = "click"\nversion = "8\.5\.1"\nsource = )\{.*\}/, '$1{ registry = "https://pypi.example.com/simple" }') })
   assert.deepEqual([elsewhere.ok, elsewhere.leftOut], [true, 2])
@@ -182,40 +194,59 @@ test('a manifest that cannot be read is said, one that belongs to nobody here is
 
 // ---------------------------------------------------------------- where a package comes from
 
-test('registries: any other one of the project, one of the owner when the project says nothing, scopes, variables; token lines are skipped', () => {
-  const token = ['//registry.npmjs.org/:_auth', 'Token=x'].join('')
+test('registries: another one in any file or variable counts, and none lifts it; scopes; token lines are skipped', () => {
+  const token = ['//registry.npmjs.org/:_auth', 'Token=x'].join(''), other = 'registry=https://npm.example.com/', npmjs = 'registry=https://registry.npmjs.org/'
   const table = [
     [{}, false, []],
-    [{ project: [`${token}\nregistry=https://registry.npmjs.org/`] }, false, []],
-    [{ project: ['registry = "https://npm.example.com/"'] }, true, []],
-    [{ project: ['registry=${NPM_REGISTRY}'] }, true, []],
-    [{ project: ['registry=https://registry.npmjs.org.example.com/'] }, true, []],
-    [{ user: ['registry=https://npm.example.com/'] }, true, []],
-    [{ user: ['registry=https://npm.example.com/'], project: ['registry=https://registry.npmjs.org'] }, false, []],
-    [{ user: ['@Demo:registry=https://npm.example.com/'] }, false, ['@demo']],
-    [{ project: ['@demo:registry=https://registry.npmjs.org/'] }, false, []],
-    [{ workspace: 'registries:\n  default: https://npm.example.com/\n  "@demo": https://npm.example.com/\n' }, true, ['@demo']],
-    [{ workspace: 'registry: https://npm.example.com/\n' }, true, []],
-    [{ workspace: 'namedRegistries:\n  work: https://npm.example.com/\n' }, true, []],
+    [{ rc: [`${token}\n${npmjs}`] }, false, []],
+    [{ rc: ['registry = "https://npm.example.com/"'] }, true, []],
+    [{ rc: ['registry=${NPM_REGISTRY}'] }, true, []],
+    [{ rc: ['registry=https://registry.npmjs.org.example.com/'] }, true, []],
+    [{ rc: ['registry=https://registry.npmjs.org/company/'] }, true, []],
+    // The project names npmjs, the owner a private one, and the other way round.
+    [{ rc: [npmjs, other] }, true, []],
+    [{ rc: [other, npmjs] }, true, []],
+    [{ rc: [`${other}\n${npmjs}`] }, true, []],
+    [{ rc: ['@Demo:registry=https://npm.example.com/', `@demo:${npmjs}`] }, false, ['@demo']],
+    [{ rc: [`@demo:${npmjs}`] }, false, []],
+    [{ yaml: ['registries:\n  default: https://npm.example.com/\n  "@demo": https://npm.example.com/\n'] }, true, ['@demo']],
+    [{ yaml: ['registry: https://npm.example.com/\n'], rc: [npmjs] }, true, []],
+    [{ yaml: ['packages: []\n', 'namedRegistries:\n  work: https://npm.example.com/\n'] }, true, []],
   ]
   for (const [given, isOther, scopes] of table) {
     const got = settings(given)
     assert.deepEqual([got.isOther, [...got.scopes], got.isUnread], [isOther, scopes, false], JSON.stringify(given))
   }
   assert.equal(settings({ isWhole: false }).isUnread, true)
-  assert.equal(settings({ workspace: '<<<<<<< HEAD\n' }).isUnread, true)
-  assert.equal(settings({ project: [`registry=${'x'.repeat(6000)}`] }).isUnread, true)
+  assert.equal(settings({ yaml: ['<<<<<<< HEAD\n'] }).isUnread, true)
+  assert.equal(settings({ rc: [`registry=${'x'.repeat(6000)}`] }).isUnread, true)
 })
 
 test('left out and counted: another registry, a scope with one, git, a file, and an address that only looks like npmjs', () => {
   const packages = {
     a: '1.0.0', '@demo/b': '1.0.0', mirror: { version: '1.0.0', resolved: 'https://npm.example.com/mirror/-/mirror-1.0.0.tgz' }, git: { version: '1.0.0', resolved: 'git+ssh://git@github.com/example-org/git.git#abc' },
-    file: { version: '1.0.0', resolved: 'file:file.tgz' }, renamed: { version: '1.0.0', resolved: 'https://registry.npmjs.org/other/-/other-1.0.0.tgz' }, near: { version: '1.0.0', resolved: 'https://registry.npmjs.org.example.com/near/-/near-1.0.0.tgz' }, unsaid: { version: '1.0.0' },
+    file: { version: '1.0.0', resolved: 'file:file.tgz' }, near: { version: '1.0.0', resolved: 'https://registry.npmjs.org.example.com/near/-/near-1.0.0.tgz' }, unsaid: { version: '1.0.0' },
   }
-  const names = registries => { const lock = read('npm', { lock: npmLock(packages), manifests: {}, registries }); return [lock.packages.map(p => `${p.name}${p.isUnsaid ? '?' : ''}`), lock.leftOut] }
-  assert.deepEqual(names(), [['a', '@demo/b', 'unsaid?'], 5])
-  assert.deepEqual(names(settings({ user: ['@demo:registry=https://npm.example.com/'] })), [['a', 'unsaid?'], 6])
-  assert.deepEqual(names(settings({ project: ['registry=https://npm.example.com/'] })), [['a', '@demo/b'], 6])
+  const names = registries => { const lock = read('npm', { lock: npmLock(packages), manifests: {}, registries }); return [lock.packages.map(p => `${p.name}${p.isUnsaid ? '?' : ''}`), lock.leftOut, lock.misplaced] }
+  assert.deepEqual(names(), [['a', '@demo/b', 'unsaid?'], 4, 0])
+  assert.deepEqual(names(settings({ rc: ['@demo:registry=https://npm.example.com/'] })), [['a', 'unsaid?'], 5, 0])
+  assert.deepEqual(names(settings({ rc: ['registry=https://npm.example.com/'] })), [['a', '@demo/b'], 5, 0])
+})
+
+test('an address at npmjs counts only when it is that of this name and version; any other one there is counted by itself', () => {
+  const at = 'https://registry.npmjs.org', isFrom = (name, version, resolved) => {
+    const { packages, leftOut, misplaced } = read('npm', { lock: npmLock({ [name]: { version, resolved } }), manifests: {} })
+    return packages.length ? 'npmjs' : misplaced ? 'misplaced' : leftOut ? 'elsewhere' : 'lost'
+  }
+  for (const [name, version, resolved, want] of [
+    ['a', '1.0.0', `${at}/a/-/a-1.0.0.tgz`, 'npmjs'], ['@demo/b', '1.0.0', `${at}/@demo/b/-/b-1.0.0.tgz`, 'npmjs'], ['@demo/b', '1.0.0', `${at}/@demo%2fb/-/b-1.0.0.tgz`, 'npmjs'], ['a', '1.0.0-rc.1', `${at}/a/-/a-1.0.0-rc.1.tgz`, 'npmjs'],
+    ['a', '1.0.0', `${at}/a/-/../../evil/-/evil-1.0.0.tgz`, 'misplaced'], ['a', '1.0.0', `${at}/a/-/%2e%2e/%2e%2e/evil/-/evil-1.0.0.tgz`, 'misplaced'], ['a', '1.0.0', `${at}/a/-/..%2f..%2fevil/-/evil-1.0.0.tgz`, 'misplaced'],
+    ['a', '9.0.0', `${at}/a/-/a-1.0.0.tgz`, 'misplaced'], ['a', '1.0.0', `${at}/other/-/other-1.0.0.tgz`, 'misplaced'], ['a', '1.0.0', `${at}/a/-/a-1.0.0.tgz?from=x`, 'misplaced'], ['a', '1.0.0', 'https://me:pw@registry.npmjs.org/a/-/a-1.0.0.tgz', 'misplaced'],
+    ['a', '1.0.0', 'http://registry.npmjs.org/a/-/a-1.0.0.tgz', 'misplaced'], ['a', '1.0.0', 'https://registry.npmjs.org:8443/a/-/a-1.0.0.tgz', 'misplaced'], ['a', '1.0.0', `${at}/a/-/a-%zz.tgz`, 'misplaced'],
+    ['a', '1.0.0', 'https://registry.npmjs.org@npm.example.com/a/-/a-1.0.0.tgz', 'elsewhere'], ['a', '1.0.0', 'https://', 'elsewhere'],
+  ]) assert.equal(isFrom(name, version, resolved), want, `${name} ${version} ${resolved}`)
+  const told = 'told@1.0.0:\n    resolution: {integrity: sha512-xxx, tarball: https://registry.npmjs.org/told/-/told-2.0.0.tgz}\n\n'
+  assert.equal(read('pnpm', { lock: LOCK.pnpm.replace('underscore@1.12.0:\n    res', () => `${told}  underscore@1.12.0:\n    res`) }).misplaced, 1)
 })
 
 // ---------------------------------------------------------------- versions

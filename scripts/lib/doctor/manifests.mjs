@@ -12,10 +12,13 @@
 //             between production and development. Both sides are first brought into one form
 //   unread    manifests that could not be compared
 //   production  'importer name' (with a zero byte between) for each name that a manifest wants in production now
-// registriesOf({project: [text], user: [text], workspace: text | null, isWhole}) -> {isOther, scopes: Set, isUnread}.
-//   project, user: settings in the form of .npmrc. workspace: pnpm-workspace.yaml. isWhole: all were read
-//   isOther: the general registry is not npmjs, says any of the project; or one of the user, when the project
-//   says nothing. scopes: '@scope' with another registry in any of them. isUnread: something could not be read
+// registriesOf({rc: [text], yaml: [text], isWhole}) -> {isOther, scopes: Set, isUnread}. rc: settings in the form of
+//   .npmrc. yaml: pnpm-workspace.yaml and pnpm's config.yaml. isWhole: all that there are were read
+//   isOther: a general registry that is not npmjs, in any of them. scopes: '@scope' with another registry in any
+//   of them. Nothing lifts what another file says: a project cannot make the owner's private names public.
+//   isUnread: something could not be read
+// placesIn(text) -> [[key, value]]: the settings of an .npmrc or config.yaml that lead to more settings: prefix, globalconfig,
+//   userconfig, npmrcauthfile
 // NO_SETTINGS: that of a computer without any
 import { readToml, readYaml } from './yaml-toml.mjs'
 
@@ -218,31 +221,38 @@ const COMPARE = { npm: compareNpm, pnpm: comparePnpm, uv: compareUv }
 // ---------------------------------------------------------------- registries
 
 const SETTING = /^\s*["']?(?:(@[^:\s"']+):)?registry["']?\s*=(.*)$/
+const PLACE = /^\s*["']?(prefix|globalconfig|userconfig|npmrc-?auth-?file)["']?\s*[=:](.*)$/i
 const MAX_LINE = 5000
+const bare = text => text.trim().replace(/^["']|["']$/g, '')
 const isNpmjs = address => {
-  try { const { protocol, host } = new URL(address); return /^https?:$/.test(protocol) && host === 'registry.npmjs.org' } catch { return false }
+  try { const { protocol, host, pathname } = new URL(address); return /^https?:$/.test(protocol) && host === 'registry.npmjs.org' && pathname === '/' } catch { return false }
 }
 
+export const placesIn = text => text.split('\n').flatMap(line => {
+  const [, key, value] = line.length > MAX_LINE ? [] : PLACE.exec(line) ?? []
+  return key === undefined || bare(value) === '' ? [] : [[key.toLowerCase().replaceAll('-', ''), bare(value)]]
+})
+
 // Other lines are not looked at: some hold a token. An address that is a variable is another registry.
-export function registriesOf({ project, user, workspace, isWhole }) {
-  const scopes = new Set(), table = workspace === null ? {} : fromYaml(workspace)
-  let isCut = false
-  // The general registries that these settings name.
-  const generalIn = settings => settings.filter(([scope, address]) => {
-    if (scope && !isNpmjs(address)) scopes.add(scope.toLowerCase())
-    return !scope
-  }).map(([, address]) => address)
-  const settingsIn = text => text.split('\n').flatMap(line => {
-    if (line.length > MAX_LINE) isCut = true
-    const [, scope, address] = line.length > MAX_LINE ? [] : SETTING.exec(line) ?? []
-    return address === undefined ? [] : [[scope, address.trim().replace(/^["']|["']$/g, '')]]
-  })
-  const inWorkspace = [
-    ...entriesOf(own(table, 'registries')).map(([key, address]) => [key === 'default' ? undefined : key, address]),
-    ...entriesOf(table).flatMap(([key, address]) => settingsIn(`${key}=${stringOf(address)}`)),
+export function registriesOf({ rc, yaml, isWhole }) {
+  const scopes = new Set(), tables = yaml.map(fromYaml)
+  let isOther = false, isCut = false
+  const take = (scope, address) => {
+    if (isNpmjs(address)) return
+    if (scope) scopes.add(scope.toLowerCase())
+    else isOther = true
+  }
+  const takeLine = line => {
+    if (line.length > MAX_LINE) { isCut = true; return }
+    const [, scope, address] = SETTING.exec(line) ?? []
+    if (address !== undefined) take(scope, bare(address))
+  }
+  for (const text of rc) text.split('\n').forEach(takeLine)
+  for (const table of tables) {
+    for (const [key, address] of entriesOf(own(table, 'registries'))) take(key === 'default' ? undefined : key, address)
+    for (const [key, address] of entriesOf(table)) takeLine(`${key}=${stringOf(address)}`)
     // A package of a named registry looks in the lockfile like any other one.
-    ...(own(table, 'namedRegistries') === undefined ? [] : [[undefined, '']]),
-  ]
-  const [ofProject, ofUser] = [[...inWorkspace, ...project.flatMap(settingsIn)], user.flatMap(settingsIn)].map(generalIn)
-  return { scopes, isUnread: !isWhole || table === null || isCut, isOther: !(ofProject.length ? ofProject : ofUser).every(isNpmjs) }
+    if (own(table, 'namedRegistries') !== undefined) isOther = true
+  }
+  return { scopes, isUnread: !isWhole || tables.includes(null) || isCut, isOther }
 }
