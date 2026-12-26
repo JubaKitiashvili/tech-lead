@@ -20,7 +20,8 @@
 //
 // CheckResult = {
 //   done        [{target, findings}]: targets looked at to the end. They are saved: a finding that
-//               was there before and is not in `findings` is closed
+//               was there before and is not in `findings` is closed. With unread: [pathId] the findings of
+//               these paths stay as they were, marked as not looked at
 //   partial?    [{target, findings}]: found before the time ran out. Shown, not saved, closes nothing
 //   targets     [target]: ALL that exist now, those of `done` and `partial` among them; the results of others are
 //               removed. []: nothing exists any more. null: they could not all be listed, or the check

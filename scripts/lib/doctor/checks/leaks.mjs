@@ -176,16 +176,17 @@ const pathIdOf = path => sha256Hex(path).slice(0, 16)
 async function resultOf(ctx, files, history) {
   const { tracked, untracked } = await ctx.files(), packages = packagesIn([...tracked.map(entry => entry.path), ...untracked])
   const here = hereTarget(ctx, 'files'), firebase = takeFirebase([files, history])
-  const closed = new Set(files.state.unread.map(pathIdOf)), lost = ctx.saved('leaks').filter(f => f.target.wt !== null && closed.has(f.pathId))
+  // What was found earlier in a file that could not be searched now stays open. In one line without an id it is nothing to ask for.
+  const unread = files.state.unread.map(pathIdOf), asked = new Set(ctx.saved('leaks').filter(f => f.target.wt !== null && f.cls !== 'collapsed').map(f => f.pathId))
   const results = [[here, files], [HISTORY, history]].map(([target, search]) => ({
-    target, isDone: search.healthy && search.isWhole && !search.state.missing && !search.state.gaps?.length && !(search === files && lost.length),
+    target, isDone: search.healthy && search.isWhole && !search.state.missing && !search.state.gaps?.length, ...(search === files && { unread }),
     findings: [...search.found].flatMap(([path, values]) => findingsOf(target, path, isTestPath(path, appOf(packages, path)), [...values.values()])),
   }))
-  const given = isDone => results.filter(result => result.isDone === isDone).map(({ target, findings }) => ({ target, findings }))
+  const given = isDone => results.filter(result => result.isDone === isDone).map(({ isDone: _, ...result }) => result)
   return {
     done: given(true), partial: given(false).filter(({ findings }) => findings.length), targets: [here, HISTORY],
     collapsed: [...firebase, ...unclearLines(history), ...hiddenLines(ctx, [files, history]), ...unreadLines(files.state, history.state)],
-    notChecked: gapsOf(ctx, files, history, files.state.unread.filter(path => lost.some(f => f.pathId === pathIdOf(path)))),
+    notChecked: gapsOf(ctx, files, history, files.state.unread.filter(path => asked.has(pathIdOf(path)))),
   }
 }
 

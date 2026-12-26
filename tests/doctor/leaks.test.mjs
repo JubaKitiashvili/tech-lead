@@ -217,7 +217,8 @@ test('a password in an address with options behind it or with escaped slashes, a
 
 test('a secret access key of AWS and a token of a Telegram bot in old versions', NEEDS, async t => {
   const aws = made(40, 'aws'), bot = REAL['telegram-bot-token']
-  for (const text of [`aws_secret_access_key = ${aws}`, `AWS_SECRET_ACCESS_KEY="${aws}"`, `  secretAccessKey: '${aws}',`, `{"secretAccessKey": "${aws}"}`, JSON.stringify(`{"SecretAccessKey": "${aws}"}`), `url = "https://api.telegram.org/bot${bot}/getMe"`]) assert.deepEqual(await linesIn(t, `a\n${text}\n`, 'x\n'), ['x.sh old 2 1'], text)
+  for (const text of [`aws_secret_access_key = ${aws}`, `AWS_SECRET_ACCESS_KEY="${aws}"`, `  secretAccessKey: '${aws}',`, `{"secretAccessKey": "${aws}"}`, JSON.stringify(`{"SecretAccessKey": "${aws}"}`), `os.environ["AWS_SECRET_ACCESS_KEY"] = "${aws}"`, `aws configure --secret-access-key ${aws}`, `x --secret-access-key="${aws}"`, `<secretAccessKey>${aws}</secretAccessKey>`,
+    `const secretAccessKey: string = "${aws}"`, `var secretAccessKey string = "${aws}"`, `export K="\${AWS_SECRET_ACCESS_KEY:-${aws}}"`, `define('AWS_SECRET_ACCESS_KEY', '${aws}');`, `url = "https://api.telegram.org/bot${bot}/getMe"`]) assert.deepEqual(await linesIn(t, `a\n${text}\n`, 'x\n'), ['x.sh old 2 1'], text)
   for (const text of ['aws_secret_access_key = $(op read op://a/b/c/ddddddddddddddddddddddddddddd)', `n = 1${bot}`, `n = ${bot}x`]) assert.deepEqual(await linesIn(t, `${text}\n`, 'x\n'), [], text)
 })
 
@@ -261,7 +262,7 @@ test('a file that cannot be opened now: told, and what was found in it stays ope
   assert.deepEqual([findings.map(f => f.path), notChecked.map(n => [n.kind, n.text])], [['new'], [['needs-you', "not looked for secrets in 'new': it cannot be opened"]]])
 })
 
-test('a file with a finding that is now over the limit, in UTF-16 or binary: the finding stays open, and only then the check is not done', NEEDS, async t => {
+test('a file with a finding that is now over the limit, in UTF-16 or binary: the finding stays open and is told', NEEDS, async t => {
   const wide = Buffer.from(`\ufeff${holds(token())}`, 'utf16le')
   for (const [name, content] of [['over 512 KB', holds(token()) + 'x\n'.repeat(300 * 1024)], ['UTF-16', wide], ['a zero byte', `\0${holds(token())}`]]) {
     const r = makeRepo(t, { files: { a: 'a\n' } }), { env } = fakeHome(t)
@@ -273,6 +274,29 @@ test('a file with a finding that is now over the limit, in UTF-16 or binary: the
     fs.rmSync(path.join(r.dir, 'new'))
     assert.deepEqual(short(await open(t, r, { env })), [], 'and when the file is gone, so is the finding')
   }
+})
+
+test('a file that cannot be searched any more keeps its own finding open and no other one', NEEDS, async t => {
+  const r = makeRepo(t, { files: { 'package.json': '{}\n' } }), { env } = fakeHome(t), grown = text => `${text}${'x\n'.repeat(300 * 1024)}`, two = holds(token(1)) + holds(token(2))
+  for (const [file, text] of [['b.js', holds(token(3))], ['fix.json', two], ['tests/k.txt', privateKey()]]) r.write(file, text)
+  const first = await open(t, r, { env })
+  assert.deepEqual([short(first), first.collapsed.length], [['b.js now 1 1', 'fix.json now 1 2'], 1])
+  const text = first.findings.find(f => f.path === 'fix.json').text
+  r.write('tests/k.txt', grown(privateKey())); r.write('b.js', 'clean\n')
+  // Test data is one line without an id, which nobody could dismiss: nothing to ask the owner for.
+  const quiet = await open(t, r, { env })
+  assert.deepEqual([short(quiet), quiet.collapsed.map(line => line.text).sort()], [['fix.json now 1 2'], ["'tests/k.txt' holds 1 secret (private key, line 1)", '1 text over 512 KB was not searched for secrets']])
+  r.write('fix.json', grown(two)); r.write('c.js', holds(token(4)))
+  for (let i = 0; i < 3; i++) {
+    const { findings, notChecked } = await look(t, r, { env }), old = findings.find(f => f.path === 'fix.json')
+    assert.deepEqual([findings.map(f => [f.path, f.count, f.stale, Boolean(f.lastSeen), Boolean(f.partial)]).sort(), notChecked.length, old.text], [[['c.js', 1, false, false, false], ['fix.json', 2, true, true, false]], 1, text], `${i}`)
+  }
+  // Staged with one of the two: that one is seen, and nobody knows about the other.
+  r.write('fix.json', holds(token(1))); r.git('add', 'fix.json'); r.write('fix.json', grown(two))
+  assert.deepEqual((await look(t, r, { env })).findings.filter(f => f.path === 'fix.json' && !OLD(f)).map(f => [f.values.length, f.stale]), [[2, true]])
+  r.write('fix.json', holds(token(2))); r.git('rm', '-q', '-f', '--cached', 'fix.json'); fs.rmSync(path.join(r.dir, 'tests/k.txt'))
+  const last = await open(t, r, { env })
+  assert.deepEqual([last.findings.map(f => [f.path, f.count, f.stale, f.lastSeen]).sort(), last.collapsed], [[['c.js', 1, false, undefined], ['fix.json', 1, false, undefined]], []])
 })
 
 test('a key that was pushed in an earlier version and is in a later one that was not', NEEDS, async t => {
