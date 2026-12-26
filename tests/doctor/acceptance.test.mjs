@@ -181,15 +181,39 @@ function plan(r, state, done) {
 const KEEP = path.join(tempDir(), 'keep.mjs')
 fs.writeFileSync(KEEP, "import fs from 'node:fs'\nfs.rmSync = () => {}\nfs.unlinkSync = () => {}\nfs.promises.rm = async () => {}\nfs.promises.unlink = async () => {}\n")
 
-// The command line with checks that do their work and then fail, or never come to an end.
-const RUNNER = path.join(tempDir(), 'runner.mjs')
+// The command line with checks that do their work and then fail ('throws'), or never come to an end ('hangs'), and one whose time is
+// over while gitleaks is at work ('cut'). How fast the computer is decides nothing: the clock jumps to the end of the scan when
+// each check has done its work, or when the gitleaks below has got its first text.
+const RUNNER = path.join(tempDir(), 'runner.mjs'), REACHED = path.join(tempDir(), 'reached'), SLOW = tempDir()
+script(path.join(SLOW, 'gitleaks'), `[ "$1" = version ] && { echo 8.30.1; exit; }\n/usr/bin/head -c 1 > '${REACHED}'; exec /bin/sleep 300`)
 fs.writeFileSync(RUNNER, `
+import fs from 'node:fs'
 import { cli } from ${JSON.stringify(pathToFileURL(DOCTOR).href)}
 import { CHECKS } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'scripts/lib/doctor/checks/index.mjs')).href)}
-const [how, ...args] = process.argv.slice(2), said = process.env.PLANTED
+const [how, ...args] = process.argv.slice(2), said = process.env.PLANTED, limitMs = 60000, begun = Date.now()
+const { now } = Date, { setTimeout: start, clearTimeout: stop } = globalThis, waiting = new Map()
+let ahead = 0
+Date.now = () => now() + ahead
+globalThis.setTimeout = (call, ms, ...rest) => {
+  const timer = start(() => { waiting.delete(timer); call(...rest) }, ms)
+  waiting.set(timer, { at: Date.now() + (ms || 0), call: () => call(...rest) })
+  return timer
+}
+globalThis.clearTimeout = timer => { waiting.delete(timer); stop(timer) }
+function jump() {
+  ahead = Math.max(0, begun + limitMs + 500 - now())
+  for (const [timer, { at, call }] of [...waiting]) if (at <= Date.now()) { clearTimeout(timer); call() }
+}
+if (how === 'cut') { const look = setInterval(() => { if (fs.existsSync(${JSON.stringify(REACHED)})) { clearInterval(look); jump() } }, 10).unref() }
+let left = CHECKS.length
+const isThrough = () => { if (--left === 0 && how === 'hangs') jump() }
 const ends = { throws: () => { throw Object.assign(new Error(said), { code: said, detail: said, name: said }) }, hangs: () => new Promise(() => {}) }
-const checks = CHECKS.map(check => ({ ...check, run: async ctx => { const result = await check.run(ctx); return ends[how] ? ends[how]() : result } }))
-const { code, out } = await cli(args, process.env, { checks, limitMs: { hangs: 5000, cut: 600 }[how] })
+const checks = CHECKS.map(check => ({
+  ...check,
+  applies: async ctx => { const does = await check.applies(ctx); if (!does) isThrough(); return does },
+  run: async ctx => { const result = await check.run(ctx); isThrough(); return ends[how] ? ends[how]() : result },
+}))
+const { code, out } = await cli(args, process.env, { checks, limitMs })
 process.exitCode = code
 process.stdout.write(JSON.stringify(out) + '\\n')
 `)
@@ -230,7 +254,7 @@ test.before(async () => {
   }
   work.push(['no answers', repos['shared bad'], [], { PATH: bare, done: 1 }], ['broken', repos['shared bad'], [], { PATH: `${gh.broken}:${bare}`, done: 1 }])
   work.push(['offline', repos['shared bad'], ['--offline'], { PATH: `${gh.offline.bin}:${process.env.PATH}`, services: SERVICES(true), done: 1 }])
-  for (const how of ['throws', 'hangs', 'cut']) work.push([how, repos['shared bad'], [], { PATH: `${gh.bad.bin}:${process.env.PATH}`, services: SERVICES(true), how }])
+  for (const how of ['throws', 'hangs', 'cut']) work.push([how, repos['shared bad'], [], { PATH: `${how === 'cut' ? `${SLOW}:` : ''}${gh.bad.bin}:${process.env.PATH}`, services: SERVICES(true), how }])
   await Promise.all(Array.from({ length: 5 }, async () => { for (let next = work.shift(); next; next = work.shift()) await scan(...next) }))
   after = hashes()
 })
@@ -350,8 +374,8 @@ test('no eight characters of any planted secret in stdout, stderr, the state fol
     const { items, needs_you: needs } = answered(name)
     assert.deepEqual([items, needs.length >= 19, [...new Set(needs.map(entry => entry.reason))]], [[], true, [reason]], name)
   }
-  // On a busy computer the time is over before the repository is open.
-  if (scans.cut.json?.error !== 'timeout') assert.ok(answered('cut').needs_you.some(entry => entry.reason === 'timeout'))
+  assert.ok(fs.existsSync(REACHED), 'gitleaks had got a text')
+  assert.ok(answered('cut').needs_you.some(entry => entry.check === 'leaks' && entry.reason === 'timeout'), scans.cut.stdout)
 })
 
 test('the repository is the same after quick and full scans (treeHash)', () => {
