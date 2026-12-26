@@ -29,6 +29,8 @@ export function judgeHit(hit, { lines, now, budget = budgetOf() }) {
   const { rule, value, match } = hit
   if (rule === 'generic-api-key') return withNeedle(genericHits(value, match, now))
   // The rule takes the address without its scheme, which says nothing about the password.
+  // With escaped slashes it can be a regular expression, and then the user has signs that no user has.
+  if (rule === 'tl-password-in-url' && /^:\\+\/\\+\/[^:]*[()[\]?*+\\]/.test(match)) return []
   if (rule === 'tl-password-in-url') return withNeedle(live(scanString(`https${match.replace(/^:\\*\/\\*\//, '://').replaceAll('\\/', '/')}`, { now })))
   // Whatever quotes stand there: only the name and the value count.
   if (rule === 'tl-aws-secret-key') return withNeedle(live(scanString(`${match.match(/^\w+/)[0]}="${value}"`, { now })))

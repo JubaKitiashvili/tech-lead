@@ -30,6 +30,12 @@ test('a password in an address: not of this machine, not a reference, and the wh
   assert.deepEqual(url(`://x:${token()}@github.com/a/b`), [['github-token', 'certain', token()]])
 })
 
+test('a regular expression for addresses is no address with escaped slashes', () => {
+  const url = match => judge({ rule: 'tl-password-in-url', value: match }), pw = made(16, 'pw')
+  for (const text of ['(?:[^/]*[@.])?(?:github|gitlab)', '[^:]+:[^@]+@[^/]+', '(\\w+):(\\w+)@(.*)', '.*:.*@.*', '\\S+:\\S+@host']) assert.deepEqual(url(`:\\/\\/${text}`), [], text)
+  assert.deepEqual(url(`:\\/\\/my.user%40x:${pw}@db.acme.dev`), [['password-in-url', 'look', pw]])
+})
+
 test('a login of curl: the password alone, and nothing when the command talks to this machine', () => {
   const value = made(20, 'login'), command = (host, quote = '') => `curl -s \\\n  -u ${quote}me:${value}${quote} \\\n  https://${host}/x`
   const hit = { rule: 'curl-auth-user', value: `me:${value}`, line: 2 }
