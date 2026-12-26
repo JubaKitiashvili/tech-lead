@@ -6,7 +6,7 @@
 //   {state: 'no-remote'}                 no remote outside this computer
 //   {state: 'cannot-tell', remotes}      none of them has refs that prove something
 //   {state: 'no-record', remotes, commits}   this clone has never seen a branch of them
-//   {state: 'known', tips, tags, isLate, unusable, mayBeLost(oid), isUnsure(oid)}
+//   {state: 'known', tips, tags, isLate, hasNoPlace, unusable, mayBeLost(oid), isUnsure(oid)}
 // tips: Tip[], the commits with a branch or a worktree that say something of their own: no other
 //   unpushed branch or worktree builds on them, or one does that dropped a part of their work.
 // Tip = {oid, branches: [latin1], worktrees: [path], tags: [latin1], commits, oldest, newest (milliseconds), isGone,
@@ -17,7 +17,8 @@
 //   missing   the share of its files whose version is on no remote, 0 to 1
 //   dropped   of one below a merged one: the files whose work that one dropped, see work-stacks.mjs
 // tags: the same for each commit with a tag that no branch and no worktree reaches.
-// isLate: some were not compared because the time was over.
+// isLate: some were not compared because the time was over; hasNoPlace: because all folders for temporary files lie in the
+//   project.
 // mayBeLost(oid): it belongs to a tip that is not 'there'. isUnsure(oid): only to such that were not
 //   compared. unusable: remotes that prove nothing.
 //
@@ -65,19 +66,22 @@ async function look(ctx) {
   const named = [...new Set([...heads.map(h => h.oid), ...loose.map(w => w.head)])].filter(graph.has), reached = graph.below(named)
   const isTip = new Set(graph.tips(named)), own = named.map(tipOf), onlyTagged = [...new Set(tags.map(x => x.oid))].filter(oid => graph.has(oid) && !reached.has(oid)).map(tipOf)
   const tips = own.filter(tip => isTip.has(tip.oid)), lower = own.filter(tip => !isTip.has(tip.oid))
-  const { isLate, dropped } = await compare(ctx, { tips, lower, tags: onlyTagged }, { graph, unpushed, args, onRemotes, holding })
+  const { isLate, hasNoPlace, dropped } = await compare(ctx, { tips, lower, tags: onlyTagged }, { graph, unpushed, args, onRemotes, holding })
   const said = [...tips, ...dropped]
   for (const tip of [...said, ...onlyTagged]) if (tip.verdict !== 'there' && ctx.now - tip.oldest < OLD) tip.verdict = 'young'
   const once = make => { let made; return oid => (made ??= graph.below(make().map(tip => tip.oid))).has(oid) }
   const mayBeLost = once(() => said.filter(tip => tip.verdict !== 'there')), isOpen = once(() => said.filter(tip => ['open', 'young'].includes(tip.verdict)))
-  return { state: 'known', tips: said, tags: onlyTagged, isLate, unusable, mayBeLost, isUnsure: oid => mayBeLost(oid) && !isOpen(oid) }
+  return { state: 'known', tips: said, tags: onlyTagged, isLate, hasNoPlace, unusable, mayBeLost, isUnsure: oid => mayBeLost(oid) && !isOpen(oid) }
 }
 
 // {heads: [{oid, name, upstream}], tags: [{oid, name}], onRemotes: [{oid, ref}], all: Set of ref}, names as latin1.
 // Not %(upstream:track), which counts commits for each branch.
 async function readRefs({ git }, holding) {
-  const out = await git(['for-each-ref', '--format=%(objectname)%00%(refname)%00%(upstream)%00%(*objectname)', 'refs/heads', 'refs/remotes', 'refs/tags'], { buffer: true })
-  const refs = out.toString('latin1').split('\n').filter(Boolean).map(line => line.split('\0')).map(([oid, ref, upstream, inTag]) => ({ oid: inTag || oid, ref, upstream }))
+  const out = await git(['for-each-ref', '--format=%(objectname)%00%(refname)%00%(upstream)%00%(*objectname)%00%(*objecttype)', 'refs/heads', 'refs/remotes', 'refs/tags'], { buffer: true })
+  const refs = out.toString('latin1').split('\n').filter(Boolean).map(line => line.split('\0')).map(([oid, ref, upstream, inTag, type]) => ({ oid: inTag || oid, ref, upstream, isNested: type === 'tag' }))
+  // Before 2.45 git looks into a tag, but not into a tag in that one.
+  const nested = refs.filter(r => r.isNested), found = nested.length ? (await git(['cat-file', '--batch-check'], { input: nested.map(r => `${r.oid}^{commit}\n`).join('') })).split('\n') : []
+  nested.forEach((r, i) => { r.oid = /^([0-9a-f]+) commit /.exec(found[i])?.[1] ?? r.oid })
   const prefixes = holding.map(r => Buffer.from(r.refs).toString('latin1'))
   const below = prefix => refs.filter(r => r.ref.startsWith(prefix)).map(({ oid, ref, upstream }) => ({ oid, upstream, name: ref.slice(prefix.length) }))
   return { heads: below('refs/heads/'), tags: below('refs/tags/'), onRemotes: refs.filter(r => prefixes.some(prefix => r.ref.startsWith(prefix))), all: new Set(refs.map(r => r.ref)) }
@@ -90,7 +94,7 @@ async function readRefs({ git }, holding) {
 async function compare(ctx, { tips, lower, tags }, { graph, unpushed, args, onRemotes, holding }) {
   const old = [...tips, ...tags].filter(tip => ctx.now - tip.oldest >= OLD)
   if (!old.length) return { isLate: false, dropped: [] }
-  let isLate = false
+  let isLate = false, hasNoPlace = false
   const git = (list, opts) => ctx.repo.git(list, { ...opts, timeoutMs: ctx.left() - RESERVE_MS })
   // What cannot be read, or not in time, stays 'not-compared'.
   const attempt = async work => { try { await work(); return true } catch (e) { if (e?.code === 'TIMEOUT') isLate = true; else if (typeof e?.code !== 'number' && e?.code !== 'SIGNAL') throw e; return false } }
@@ -138,7 +142,7 @@ async function compare(ctx, { tips, lower, tags }, { graph, unpushed, args, onRe
     if (!x.lacking.length) tip.verdict = 'there'
     else if (!isLower.has(tip.oid)) left.push(x)
   }
-  const settle = settler(ctx, { git, attempt, onRemotes, holding, isWhole })
+  const settle = settler(ctx, { git, attempt, onRemotes, holding, isWhole, onNoPlace: () => { hasNoPlace = true } })
   await settle(left)
 
   // Below a tip that is there: did that one build on its work, or drop a part?
@@ -154,17 +158,19 @@ async function compare(ctx, { tips, lower, tags }, { graph, unpushed, args, onRe
   }
   let files = null
   if (isWhole) await attempt(async () => { files = await droppedFiles(below, { graph, commits, remote: { seen, paths } }, reader) })
-  for (const { tip } of below) if (files?.get(tip).length === 0) tip.verdict = 'there'; else tip.dropped = files?.get(tip) ?? []
+  for (const { tip } of below) { const { gone = [], unread = [] } = files?.get(tip) ?? {}; if (files && !gone.length && !unread.length) tip.verdict = 'there'; else tip.dropped = gone }
   const dropped = doubtful.filter(tip => tip.verdict !== 'there')
   await settle(dropped.filter(tip => byTip.has(tip)).map(tip => byTip.get(tip)))
-  return { isLate, dropped: dropped.filter(tip => tip.verdict !== 'there') }
+  // Nothing of it is surely gone, but a file could not be read to see that.
+  for (const tip of dropped) if (tip.verdict === 'open' && files?.get(tip) && !tip.dropped.length) tip.verdict = 'not-compared'
+  return { isLate, hasNoPlace, dropped: dropped.filter(tip => tip.verdict !== 'there') }
 }
 
 const newestFirst = tips => [...tips].sort((a, b) => b.newest - a.newest || (a.oid < b.oid ? -1 : 1))
 
 // settle(list) sets the verdict of each {tip, lacking} by the questions 3 and 4, for all calls together
 // MAX_COMPARED times. isWhole: every version on the remotes was read, so that what is lacking is lacking.
-function settler(ctx, { git, attempt, onRemotes, holding, isWhole }) {
+function settler(ctx, { git, attempt, onRemotes, holding, isWhole, onNoPlace }) {
   const baseOf = basesOf(git, onRemotes, holding)
   let free = MAX_COMPARED
   return async list => {
@@ -195,7 +201,7 @@ function settler(ctx, { git, attempt, onRemotes, holding, isWhole }) {
         }
         tip.verdict = 'open'
       })))
-    })
+    }, { roots: ctx.repo.roots }).catch(e => { if (e?.code !== 'NO_TEMP') throw e; onNoPlace() })
   }
 }
 

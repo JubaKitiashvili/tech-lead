@@ -13,9 +13,11 @@
 // it: at least as much of what only the lower branch had must be left as is gone, in lines, or, after a change of a few
 // lines, half of the words that were new. In every case, unless all that only the lower branch had is still there, half
 // as many lines as the file had must be left. What cannot be told counts as dropped, so that the lower branch is
-// reported.
+// reported. Where no other version was ever there to be taken, a content that says nothing (binary, too big, not there,
+// without a word) has a list of its own.
 //
-// droppedFiles(list, known, read) -> Promise<Map(tip -> [file])>: the files whose work is not in every way there
+// droppedFiles(list, known, read) -> Promise<Map(tip -> {gone: [file], unread: [file]})>: gone: the files
+//   whose work is not in every way there; unread: those of which nobody can say it, because a version could not be read
 //   list   [{tip: {oid, outside}, lacking: [[file, {oid, mode}]], uppers: [oid]}]: a file counts as dropped when
 //          all uppers dropped it
 //   known  {graph, commits: Map(oid -> {oid, tree, at, files}), remote: {seen: Map(key -> ms), paths: Map(file ->
@@ -69,10 +71,11 @@ export async function droppedFiles(list, { graph, commits, remote }, read) {
     return isUnder.get(name)
   }
 
-  // One file, from the lower tip to one upper one. What is missing to answer is asked for all the way up, with the
-  // work taken as kept, so that a long history needs few rounds.
-  const isKept = (tip, own, chain, file, work) => {
-    let isMissing = false
+  // 'kept', 'gone' or 'unread': one file, from the lower tip to one upper one. What is missing
+  // to answer is asked for all the way up, with the work taken as kept, so that a long history needs few rounds.
+  const fateOf = (tip, own, chain, file, work) => {
+    let isMissing = false, isUnread = false
+    const unread = () => { isUnread = true; return false }
     const ask = (what, otherwise) => { try { return what() } catch (e) { if (e !== MISSING) throw e; isMissing = true; return otherwise } }
     // The others may still have the file under the name from which the lower branch renamed it.
     const paths = [file]
@@ -84,7 +87,7 @@ export async function droppedFiles(list, { graph, commits, remote }, read) {
     }
     const versionsIn = tree => paths.flatMap(name => ask(() => versionIn(tree, name), null)?.oid ?? [])
     const before = tip.outside.flatMap(oid => versionsIn(treeOf(oid))), key = keyOf(file, work)
-    if (!isMissing && before.includes(work.oid)) return true
+    if (!isMissing && before.includes(work.oid)) return 'kept'
     const states = new Map([[tip.oid, new Map([[file, work.oid]])]]), made = new Map([[key, { path: file, version: work.oid }]]), bases = new Set(before)
     const onRemotes = commit => paths.flatMap(name => remote.paths.get(name) ?? []).filter(v => v.at <= commit.at && !GONE(v.oid)).map(v => v.oid)
     const wasThere = (path, oid, commit) => {
@@ -99,10 +102,11 @@ export async function droppedFiles(list, { graph, commits, remote }, read) {
       // Nothing but this work was ever there to be taken, but it can be emptied.
       if (!others.length && !remotes.length) {
         const [mine, after] = textsOf([work.oid, oid])
-        return !mine || !after || !isCutDown(mine, after)
+        return !mine?.size || !after ? unread() : !isCutDown(mine, after)
       }
       if (others.includes(UNREADABLE.oid)) return false
       const [mine, after, ...rest] = textsOf([work.oid, oid, ...others, ...remotes, ...[...made.values()].map(x => x.version)])
+      if (mine?.size === 0) return unread()
       if (rest.some(text => !text) || !mine || !after) return false
       // A remote's version that was made from this branch, when it was merged before, is none of the others.
       const known = rest.slice(0, others.length), ours = rest.slice(others.length + remotes.length)
@@ -136,7 +140,8 @@ export async function droppedFiles(list, { graph, commits, remote }, read) {
       })
     }
     if (isMissing) throw MISSING
-    return states.get([...chain.keys()].at(-1)).size > 0
+    if (states.get([...chain.keys()].at(-1)).size > 0) return 'kept'
+    return isUnread ? 'unread' : 'gone'
   }
   const renamed = (version, added) => {
     if (!added.length) return null
@@ -145,7 +150,7 @@ export async function droppedFiles(list, { graph, commits, remote }, read) {
     return best.share >= 0.5 ? best : null
   }
 
-  const dropped = new Map(list.map(({ tip }) => [tip, []]))
+  const dropped = new Map(list.map(({ tip }) => [tip, { gone: [], unread: [] }]))
   let open = list.flatMap(x => {
     // What the lower branch did itself, the newest first, and the versions it had on the way.
     const keys = new Set(), own = { keys, commits: [...graph.between(null, x.tip.oid)].reverse() }
@@ -159,7 +164,8 @@ export async function droppedFiles(list, { graph, commits, remote }, read) {
     for (const x of open) {
       read.checkTime()
       try {
-        if (round === MAX_ROUNDS || !x.chains.some(chain => isKept(x.tip, x.own, chain, x.file, x.version))) dropped.get(x.tip).push(x.file)
+        const fates = round === MAX_ROUNDS ? ['gone'] : x.chains.map(chain => fateOf(x.tip, x.own, chain, x.file, x.version))
+        if (!fates.includes('kept')) dropped.get(x.tip)[fates.includes('unread') ? 'unread' : 'gone'].push(x.file)
       } catch (e) { if (e !== MISSING) throw e; later.push(x) }
     }
     open = later

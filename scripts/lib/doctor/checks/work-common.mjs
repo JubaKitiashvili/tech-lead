@@ -17,7 +17,8 @@
 //                   with what the commit made of it, and was: the mode in each parent, 000000 for no
 //                   file; onCommit(line) for the line of the format
 // GONE(oid) -> boolean: the id that stands for "no file"
-// textOf(latin1) -> string. named(name, max?) -> the name as it may stand in a sentence, in quotes
+// textOf(latin1) -> string. isText(latin1) -> boolean: false when textOf gives the name of another file
+// named(name, max?) -> the name as it may stand in a sentence, in quotes
 // some(names, {max, of}?) -> "'a', 'b' and 3 more"; the names are already in quotes. of: how many there are
 //                   in all, when names is not the whole list
 // count(n, noun, nouns?) -> '1 file', '30,000 files'. days(ms) -> '1 day', '12 days'.
@@ -26,6 +27,7 @@
 //                   token, the last name in it is still shown
 // placeOf(ctx, path, max?) -> a folder like that, with ~ for the home folder
 // quoted(text) -> text for a command line, or null when it cannot stand in single quotes as it is
+import { isUtf8 } from 'node:buffer'
 import { cleanPath, cleanText } from '../secrets.mjs'
 
 export const DAY = 86400000
@@ -59,7 +61,7 @@ export function remotesOf({ remotes }) {
 
 export const cannotTell = (remotes, what) => ({
   reason: 'remote-unknown', kind: 'needs-you',
-  text: `cannot tell what is on ${some(remotes.map(r => named(r.name)))}: its settings do not say that fetch and push of all branches lead to one place (look at git remote -v); ${what}`,
+  text: `cannot tell what is on ${some(remotes.map(r => named(r.name)))}: its settings do not say that fetch and push of all branches lead to one place (git remote lists the remotes; its settings page at the host shows the address); ${what}`,
 })
 
 export function byNul(take) {
@@ -87,8 +89,10 @@ export function rawLog(onVersion, onCommit = () => {}) {
 export const GONE = oid => /^0+$/.test(oid)
 
 export const textOf = latin1 => Buffer.from(latin1, 'latin1').toString('utf8')
+export const isText = latin1 => isUtf8(Buffer.from(latin1, 'latin1'))
 const short = (text, max) => (text.length > max ? `${text.slice(0, max - 1).toWellFormed().replace(/\ufffd$/, '')}…` : text)
-export const named = (name, max = MAX_NAME) => `'${short(cleanText(name), max)}'`
+// Cleaned as a whole and as a path too: in a part of it a token is not known again.
+export const named = (name, max = MAX_NAME) => `'${short(cleanText(cleanPath(name, Infinity), Infinity), max)}'`
 export const some = (names, { max = MAX_NAMED, of = names.length } = {}) => {
   const shown = names.slice(0, max), rest = of - shown.length
   if (rest) return `${shown.join(', ')} and ${rest.toLocaleString('en-US')} more`
