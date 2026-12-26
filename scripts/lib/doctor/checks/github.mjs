@@ -398,6 +398,8 @@ const base = { check: 'github', group: 'security' }
 // Names of Python packages have one spelling in a lockfile, and several on GitHub.
 const packageName = ({ name, ecosystem }) => (/^pip$/i.test(ecosystem) ? name.toLowerCase().replace(/[-_.]+/g, '-') : name)
 const isMalware = ({ classification, cwes }) => classification === 'malware' || (Array.isArray(cwes) && cwes.some(cwe => /^CWE-(?:506|912)$/.test(cwe?.cwe_id)))
+// GitHub says medium, npm moderate. A severity that nobody here knows may be high.
+const isMild = ({ severity }) => ['low', 'medium', 'moderate'].includes(severity)
 
 function dependabotFindings(ctx, { alerts, target }) {
   const manifests = new Map(), malware = new Map(), onlyDevelopment = new Set()
@@ -421,7 +423,7 @@ function dependabotFindings(ctx, { alerts, target }) {
         fixFacts: { steps: 'remove the package at once, and change every key that was on a computer where it was installed' },
       })),
       ...[...manifests.values()].map(list => finding({
-        ...common(list), rule: 'alerts', cls: 'important',
+        ...common(list), rule: 'alerts', cls: list.every(isMild) ? 'convenient' : 'important',
         // Not "N packages": one package can have several alerts.
         text: `GitHub reports more vulnerable packages in ${fileNamed(list[0].file)} (open alerts: {count}, worst: {worst})`,
         fixFacts: { steps: `update the packages in ${fileNamed(list[0].file)} that are named on GitHub under Security, Dependabot` },

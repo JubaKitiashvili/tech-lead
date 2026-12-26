@@ -50,6 +50,18 @@ test('an advisory that both npm or OSV and Dependabot report is one item, and ma
   assert.deepEqual(brief(await said('packages', 'github')), [['github', 'package-lock.json', 'important', 1], ...fromServices])
 })
 
+test('npm and Dependabot give the same class to the same severity, and what only GitHub knows has its own', async t => {
+  const files = { 'package.json': projectOf({ 'web-kit': '1.0.0' }), 'package-lock.json': npmLock({ 'web-kit': '1.0.0' }) }
+  const cls = async (npm, ...alerts) => {
+    const s = setUp(t, { answers: { ...ALL_CLEAN(), [at('dependabot')]: ok(alerts.map(([n, severity]) => alert(n, 'web-kit', 'package-lock.json', { severity }))) }, files })
+    globalThis.fetch = service({ npm: { 'web-kit': [advisory(ghsa(1), '<2.0.0', npm)] } })
+    return (await scan(s, only('packages', 'github'))).items.map(item => [item.check, item.cls]).sort()
+  }
+  assert.deepEqual(await cls('moderate', [1, 'medium']), [['packages', 'convenient']])
+  assert.deepEqual(await cls('high', [1, 'medium'], [2, 'low']), [['github', 'convenient'], ['packages', 'important']])
+  assert.deepEqual(await cls('low', [1, 'low'], [2, 'critical']), [['github', 'important'], ['packages', 'convenient']])
+})
+
 test('a key that was pushed to a public push address is urgent, also when the repository that is fetched from is private', async t => {
   const mirror = 'example-org/mirror', s = setUp(t, { answers: { ...ALL_CLEAN(SLUG, { private: true, visibility: 'private' }), [mirror]: ok(REPO({ full_name: mirror })) }, files: { '.env': `GH=${token()}\n` } }), { r } = s
   const cls = async () => (await scan(s, only('tracked-secrets', 'github'))).items.map(item => [item.check, item.cls])

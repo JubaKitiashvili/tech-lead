@@ -129,6 +129,16 @@ test('Dependabot: one item per manifest, development ones are counted, malware i
   assert.ok(others.find(f => f.path === 'api/uv.lock').evidence.includes(ctx.hash(`${ghsa(3)} django-kit`)))
 })
 
+test('Dependabot: low and medium are convenient, high, critical and unknown important, malware urgent whatever its severity', async t => {
+  const s = setUp(t, { answers: {} })
+  for (const [severities, cls, more] of [
+    [['low'], 'convenient'], [['low', 'medium'], 'convenient'], [['medium', 'high'], 'important'], [['critical'], 'important'], [['low', 'odd'], 'important'], [[undefined], 'important'], [['low'], 'urgent', { classification: 'malware' }],
+  ]) {
+    s.answer(withAnswer('dependabot', ok(severities.map((severity, i) => { const alert = vulnerable(i + 1, more); alert.security_advisory.severity = severity; return alert }))))
+    assert.deepEqual((await s.run('github')).findings.map(f => f.cls), [cls], severities.join())
+  }
+})
+
 test('an alert that the packages check reports for the same folder is not said twice; when that check failed, all stay', async t => {
   const s = setUp(t, { answers: withAnswer('dependabot', ok([vulnerable(1), vulnerable(2), vulnerable(3, { file: 'web/package-lock.json' })])) })
   const target = { wt: null, name: 'lock' }
