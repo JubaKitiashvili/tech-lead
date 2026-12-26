@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { fakeHome, makeRepo, tempDir } from './fixture.mjs'
+import { beside, fakeHome, gitHas, makeRepo, plainGit, script, tempDir } from './fixture.mjs'
 import { ROOT } from '../helpers.mjs'
 
 const SCRIPT = path.join(ROOT, 'skills/doctor/scripts/delete-rules.mjs')
@@ -140,4 +140,51 @@ test('Windows line ends stay', t => {
   const { dir, file } = folder(t, crlf(settings(upTo(2))))
   assert.equal(run(dir, [FILE, 'allow', '1']).status, 0)
   assert.equal(fs.readFileSync(file, 'utf8'), crlf(settings([rule(2)])))
+})
+
+test('a project with a folder named ~: the file in the home folder is not taken for its file', t => {
+  const { home, env } = fakeHome(t), own = path.join(home, FILE), text = json(settings(upTo(3)))
+  fs.mkdirSync(path.dirname(own))
+  fs.writeFileSync(own, text)
+  const r = makeRepo(t, { files: { [`~/${FILE}`]: json(settings(upTo(2))), 'sub/a': 'a' } }), theirs = path.join(r.dir, '~', FILE)
+  for (const cwd of [r.dir, path.join(r.dir, 'sub')]) {
+    const refused = run(cwd, [`~/${FILE}`, 'allow', '1'], env)
+    assert.equal(refused.status, 3)
+    assert.match(refused.out, /^not changed: the project has a folder named ~/)
+  }
+  assert.deepEqual(JSON.parse(fs.readFileSync(theirs, 'utf8')), settings(upTo(2)))
+  assert.match(run(r.dir, [`./~/${FILE}`, 'allow', '1'], env).out, /^1 deleted, 1 left \(allow\); git tracks the file/)
+  assert.deepEqual(JSON.parse(fs.readFileSync(theirs, 'utf8')), settings([rule(2)]))
+  assert.equal(fs.readFileSync(own, 'utf8'), text)
+  assert.equal(run(r.dir, [own, 'allow', '1'], env).status, 0)
+})
+
+// ---------------------------------------------------------------- nothing of the repository runs
+
+test('a staged copy that this clone does not hold is not fetched', t => {
+  const r = makeRepo(t, { files: { [FILE]: json(settings(upTo(3))) } }), ran = beside(r, 'ran'), oid = r.git('rev-parse', `:${FILE}`)
+  for (const [key, value] of [['extensions.partialClone', 'origin'], ['remote.origin.url', 'ssh://git@example.invalid/x.git'], ['remote.origin.promisor', 'true'], ['core.sshCommand', script(beside(r, 'ssh'), `echo x >> '${ran}'; exit 1`)]]) r.git('config', key, value)
+  r.git('config', 'core.repositoryFormatVersion', '1')
+  fs.rmSync(path.join(r.dir, '.git/objects', oid.slice(0, 2), oid.slice(2)))
+  const { status, out } = run(r.dir, [FILE, 'allow', '2'])
+  assert.equal(status, 3)
+  assert.match(out, gitHas(2, 45) ? /^not changed: the staged copy of the file could not be read/ : /^not changed: git could not say/)
+  assert.equal(fs.existsSync(ran), false)
+  plainGit(r.dir, ['cat-file', 'blob', oid])
+  assert.equal(fs.existsSync(ran), true, 'the trap works')
+})
+
+test('no git of the project is run, for its own file and for the one in the home folder', t => {
+  const { home, env } = fakeHome(t)
+  fs.mkdirSync(path.join(home, '.claude'))
+  const r = makeRepo(t, { files: { [FILE]: json(settings(upTo(3))) } }), ran = beside(r, 'ran')
+  for (const bin of ['node_modules/.bin', 'tools']) {
+    script(path.join(r.dir, bin, 'git'), `echo x >> '${ran}'; exit 1`)
+    const PATH = `${path.join(r.dir, bin)}:${process.env.PATH}`
+    fs.writeFileSync(path.join(home, FILE), json(settings(upTo(3))))
+    r.write(FILE, json(settings(upTo(3))))
+    assert.match(run(r.dir, [FILE, 'allow', '3'], { ...env, PATH }).out, /^1 deleted, 2 left/, bin)
+    assert.match(run(r.dir, [`~/${FILE}`, 'allow', '3'], { ...env, PATH }).out, /^1 deleted, 2 left/, bin)
+  }
+  assert.equal(fs.existsSync(ran), false)
 })
