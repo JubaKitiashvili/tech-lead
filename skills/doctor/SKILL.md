@@ -43,7 +43,7 @@ It takes up to a minute. The arguments of the skill decide what you add:
 | none | Both groups, as above |
 | `security`, `work` | Add the word: `scan security` |
 | `fix`, the bare word `all`, `snooze`, `accept`, `off`, `on`, `connections`, `instructions`, `database`, `versions` | Say that it comes in a later release and that `security` and `work` exist today. Run nothing |
-| a folder | Add `--dir '<folder>'` |
+| a folder | Add `--dir '<folder>'`, as an absolute path |
 | a question or a sentence | Add the group it is about, or none |
 
 Add a flag only for its reason: `--offline` when the user wants nothing sent
@@ -133,9 +133,9 @@ and the chosen skill may need agents, which this turn does not have.
 
 ### 5 · After the user's next message
 
-Every scan of this step takes the same `--dir` and the same group as the first
-one, and every `judge` the same `--dir`. Paths in the answer count from the top
-folder of that repository, so run the commands there.
+Every scan of this step takes the same `--dir`, group and `--offline` as the
+first one, and every `judge` the same `--dir`. Paths in the answer count from
+the top folder of that repository, so run the commands there.
 
 "Show all" is `scan --all`.
 

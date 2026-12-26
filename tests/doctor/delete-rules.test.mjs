@@ -93,3 +93,51 @@ test('whatever does not fit changes nothing, and says why in fixed words', t => 
   fs.writeFileSync(file, `{"permissions": {"allow": ["${rule(1)}" oops`)
   assert.match(run(dir, [FILE, 'allow', '1']).out, /^not changed: /)
 })
+
+test('a write that fails half way leaves the file as it was, and no other file', t => {
+  const text = json(settings(upTo(4000)))
+  const { dir, file } = folder(t, text)
+  // A limit for the size of a file, 8 KiB, stands for a full disk.
+  const r = spawnSync('/bin/sh', ['-c', 'ulimit -f 16; exec "$@"', 'sh', process.execPath, SCRIPT, FILE, 'allow', '1'], { cwd: dir, encoding: 'utf8' })
+  assert.deepEqual([r.status, r.stdout, r.stderr], [3, 'not changed: the file could not be written\n', ''])
+  assert.equal(fs.readFileSync(file, 'utf8'), text)
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), ['settings.json'])
+})
+
+test('a link stays a link; a file with a second hard link or without the right to write is left alone', t => {
+  const text = json(settings(upTo(2)))
+  const { dir, file } = folder(t, text), real = path.join(dir, 'real.json')
+  fs.renameSync(file, real)
+  fs.symlinkSync(real, file)
+  assert.equal(run(dir, [FILE, 'allow', '1']).status, 0)
+  assert.ok(fs.lstatSync(file).isSymbolicLink())
+  assert.deepEqual(JSON.parse(fs.readFileSync(real, 'utf8')), settings([rule(2)]))
+
+  fs.writeFileSync(real, text)
+  fs.linkSync(real, path.join(dir, 'second.json'))
+  assert.match(run(dir, [FILE, 'allow', '1']).out, /^not changed: .*hard link/)
+  fs.rmSync(path.join(dir, 'second.json'))
+  fs.chmodSync(real, 0o400)
+  assert.equal(run(dir, [FILE, 'allow', '1']).status, 3)
+  assert.equal(fs.readFileSync(real, 'utf8'), text)
+})
+
+test('a key that stands twice, at any level and however it is written: nothing is changed', t => {
+  const list = `["${rule(1)}", "${rule(2)}"]`
+  for (const text of [`{"permissions": {"allow": ${list}, "allow": ${list}}}`, `{"permissions": {"allow": ${list}, "\\u0061llow": ${list}}}`,
+    `{"permissions": {"allow": ${list}}, "permissions": {"allow": ${list}}}`, `{"permissions": {"allow": ${list}}, "a": [{"b": 1, "b": 2}]}`]) {
+    const { dir, file } = folder(t, text), r = run(dir, [FILE, 'allow', '1'])
+    assert.equal(r.status, 3)
+    assert.match(r.out, /^not changed: .*twice/)
+    assert.equal(fs.readFileSync(file, 'utf8'), text)
+  }
+  const { dir } = folder(t, `{"permissions": {"allow": ${list}}, "a": [{"b": 1}, {"b": 2}], "c": {"b": "a"}}`)
+  assert.equal(run(dir, [FILE, 'allow', '1']).status, 0)
+})
+
+test('Windows line ends stay', t => {
+  const crlf = value => json(value).replaceAll('\n', '\r\n')
+  const { dir, file } = folder(t, crlf(settings(upTo(2))))
+  assert.equal(run(dir, [FILE, 'allow', '1']).status, 0)
+  assert.equal(fs.readFileSync(file, 'utf8'), crlf(settings([rule(2)])))
+})

@@ -11,6 +11,8 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { tempFile } from '../../../scripts/lib/atomic.mjs'
+import { jsonStrings } from '../../../scripts/lib/doctor/checks/config-common.mjs'
 
 class Stop extends Error {
   constructor(status, why) { super(why); this.status = status }
@@ -40,6 +42,38 @@ function stagedCopy(file) {
   return blob.stdout
 }
 
+// The scan counts the rules of both; JSON.parse keeps only the last.
+function hasKeyTwice(text) {
+  const seen = new Map()
+  for (const { value, list, isKey } of jsonStrings(text)) {
+    if (!isKey) continue
+    if (!seen.has(list)) seen.set(list, new Set())
+    if (seen.get(list).has(value)) return true
+    seen.get(list).add(value)
+  }
+  return false
+}
+
+// All or nothing: a new file beside the old one takes its name, so a full disk leaves the old one whole.
+function replace(file, text) {
+  let temp
+  try {
+    const target = fs.realpathSync(file), { mode, nlink } = fs.statSync(target)
+    if (nlink > 1) throw new Stop(3, 'the file has a second name, a hard link, which would keep the rules')
+    fs.accessSync(target, fs.constants.W_OK)
+    temp = tempFile(path.dirname(target))
+    try {
+      fs.writeFileSync(temp.fd, text)
+      fs.fchmodSync(temp.fd, mode & 0o7777)
+      fs.fsyncSync(temp.fd)
+    } finally { fs.closeSync(temp.fd) }
+    fs.renameSync(temp.path, target)
+  } catch (e) {
+    if (temp) fs.rmSync(temp.path, { force: true })
+    throw e instanceof Stop ? e : new Stop(3, 'the file could not be written')
+  }
+}
+
 const unixLines = text => text.replaceAll('\r\n', '\n')
 
 function run([name, list, wanted, ...rest]) {
@@ -51,12 +85,14 @@ function run([name, list, wanted, ...rest]) {
   if (staged !== null && unixLines(staged) !== unixLines(text)) throw new Stop(3, 'the file and its staged copy in git differ, so a number may be meant for the other one')
   // The message of JSON.parse quotes the file.
   try { settings = JSON.parse(text) } catch { throw new Stop(3, 'the file is not JSON') }
+  if (hasKeyTwice(text)) throw new Stop(3, 'a key stands twice in the file, so it is not clear which rule a number means')
   const rules = settings?.permissions?.[list]
   if (!Array.isArray(rules)) throw new Stop(3, `the file has no list ${list}`)
   if (Math.max(...numbers) > rules.length) throw new Stop(3, `the list ${list} has only ${rules.length} rules`)
   const left = settings.permissions[list] = rules.filter((_, i) => !numbers.has(i + 1))
   const indent = /^[{\s]*?\n([ \t]+)"/.exec(text)?.[1] ?? 2
-  try { fs.writeFileSync(file, `${JSON.stringify(settings, null, indent)}${/\n?$/.exec(text)[0]}`) } catch { throw new Stop(3, 'the file could not be written') }
+  const changed = `${JSON.stringify(settings, null, indent)}${/\n?$/.exec(text)[0]}`
+  replace(file, text.includes('\r\n') ? changed.replaceAll('\n', '\r\n') : changed)
   return `${numbers.size} deleted, ${left.length} left (${list})${staged === null ? '' : '; git tracks the file: stage it now, before the next call and the next scan'}`
 }
 
