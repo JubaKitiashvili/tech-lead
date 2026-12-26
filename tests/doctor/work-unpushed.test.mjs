@@ -145,16 +145,32 @@ test('without a remote, or a record of one, a commit that no branch has gets a b
       const { r, side } = make(t, remote), before = await one(t, r, id)
       lacks(before, 'no branch'); assert.ok(!next(before).text.includes('make a branch'))
       commitIn(r, side, { b: '2' }); const oid = r.git('-C', side, 'rev-parse', 'HEAD')
-      const f = await one(t, r, id), [command] = next(f).text.match(/git branch <new name> [0-9a-f]+/) ?? assert.fail(next(f).text)
+      const f = await one(t, r, id), [command] = next(f).text.match(/git branch <new name> '[0-9a-f]+'/) ?? assert.fail(next(f).text)
       assert.match(f.text, /2 commits/); assert.match(f.text, /; no branch and no tag has the commits on which the worktree '[^']*side' stands$/); assert.match(next(f).text, last)
-      r.shell(command.replace('<new name>', 'rescue')); assert.equal(r.git('rev-parse', 'rescue'), oid)
+      r.git('tag', oid.slice(0, 10), 'main'); r.shell(command.replace('<new name>', 'rescue')); assert.equal(r.git('rev-parse', 'rescue'), oid)
       lacks(await one(t, r, id), 'no branch')
     })
   }
+  await t.test('more than there is room for', async t => {
+    for (const format of ['sha1', 'sha256']) {
+      const r = makeRepo(t, { commit: false }); fs.rmSync(path.join(r.dir, '.git'), { recursive: true }); r.git('init', '-q', '-b', 'main', `--object-format=${format}`); save(r, 60, { a: '1' })
+      const { env } = fakeHome(t), add = name => { r.git('worktree', 'add', '-q', '--detach', beside(r, name)); commitIn(r, beside(r, name), { [name]: '1' }) }
+      const before = await one(t, r, 'no-remote', { env }); for (const name of ['a', 'b', 'c', 'd']) add(name)
+      const f = await one(t, r, 'no-remote', { env })
+      assert.notEqual(f.rev, before.rev); assert.equal(f.evidence.length, 5)
+      assert.equal(next(f).text.match(/git branch <new name> '/g).length, 2); assert.match(next(f).text, /\), then scan again before any push, because 2 more commits need one; after that, make a private repository .* every tag to it$/)
+    }
+  })
   await t.test('only tags', async t => {
     const r = makeRepo(t, { commit: false, remote: URL }); save(r, 60, { a: '1' }); r.git('tag', 'v1'); r.git('checkout', '-q', '--orphan', 'new'); r.git('branch', '-q', '-D', 'main')
     assert.match(next(await one(t, r, 'unpushed')).text, /push every branch and every tag to it$/)
   })
+})
+
+test('the fetch for a remote without a record takes no tag away', async t => {
+  const r = cloned(t); r.git('update-ref', '-d', 'refs/remotes/origin/main'); r.git('tag', 'only-here'); r.git('config', 'fetch.prune', 'true'); r.git('config', 'fetch.pruneTags', 'true'); r.away()
+  const f = await one(t, r, 'unpushed'); assert.equal(next(f).command, "git fetch --no-prune 'origin'")
+  r.git('remote', 'set-url', 'origin', r.remote); r.shell(next(f).command); assert.equal(r.git('tag'), 'only-here')
 })
 
 // Before 2.45 git looks into one tag only.

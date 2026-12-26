@@ -51,6 +51,13 @@ test('worktrees: a removal that was offered once is gone when the worktree canno
   assert.deepEqual(findings, []); assert.deepEqual(notChecked.map(n => n.check), ['uncommitted'])
 })
 
+test('worktrees: a commit that only ORIG_HEAD of the worktree has', async t => {
+  const r = clonedPlain(t).away(), dir = worktree(r, 'left', 31, { args: ['--detach'] })
+  commitIn(r, dir, { 'x.js': 'x\n' }); r.git('-C', dir, 'reset', '-q', '--hard', 'main'); r.git('-C', dir, 'reflog', 'expire', '--expire=all', '--all'); rest(r, dir)
+  const f = await one(t, r, 'worktrees')
+  assert.equal(next(f).command, undefined); assert.match(f.text, /commits on no branch/); assert.match(next(f).text, /git rev-parse ORIG_HEAD/)
+})
+
 test('worktrees: a commit that only a ref of the worktree has', async t => {
   const r = clonedPlain(t).away(), dir = worktree(r, 'left', 31, { args: ['--detach'] })
   commitIn(r, dir, { 'x.js': 'x\n' }); r.git('-C', dir, 'update-ref', 'refs/worktree/rescue', 'HEAD'); r.git('-C', dir, 'checkout', '-q', '--detach', 'main')

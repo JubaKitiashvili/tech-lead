@@ -79,7 +79,7 @@ test('a remote of which this clone has no record', async t => {
   const f = await one(t, r, 'unpushed')
   assert.equal(f.cls, 'convenient')
   assert.match(f.text, /this clone has no record of what is on the remote/i)
-  assert.equal(next(f).command, "git fetch 'origin'")
+  assert.equal(next(f).command, "git fetch --no-prune 'origin'")
 })
 
 test('over the limit, or unreadable: not compared, and never called safe', async t => {

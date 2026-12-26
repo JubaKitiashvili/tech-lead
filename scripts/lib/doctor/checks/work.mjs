@@ -13,6 +13,7 @@ import { unpushedWork } from './work-unpushed.mjs'
 import { worktrees } from './work-worktrees.mjs'
 
 const MOSTLY_THERE = 0.25
+const MAX_LOOSE = 2 // more would not fit into the step
 const TARGET = { wt: null, name: 'repository' }
 const found = (...findings) => ({ done: [{ target: TARGET, findings }], targets: [TARGET] })
 
@@ -26,7 +27,7 @@ const noRemote = {
     if (!newest) return found()
     const age = ctx.now - Number(newest.split(' ')[0]) * 1000, loose = await looseOnes(repo)
     return found(finding({
-      check: 'no-remote', group: 'work', rule: 'no-remote', target: TARGET, evidence: [ctx.hash('no remote')], count: Number(commits), cls: age < RECENT ? 'important' : 'convenient', fix: 'keep-work',
+      check: 'no-remote', group: 'work', rule: 'no-remote', target: TARGET, evidence: [ctx.hash('no remote'), ...tipsOf(ctx, loose)], count: Number(commits), cls: age < RECENT ? 'important' : 'convenient', fix: 'keep-work',
       text: `This repository has no remote outside this computer: ${count(Number(commits), 'commit')} ${commits === '1' ? 'exists' : 'exist'} only on this disk, the newest from ${since(age)}${saidOf(ctx, loose)}`,
       fixFacts: { steps: `${branchFirst(loose)}make a private repository at a host such as GitHub, add it as a remote and push every branch and every tag to it` },
     }))
@@ -40,7 +41,13 @@ async function looseOnes(repo) {
   return all.filter((_, i) => own[i] !== '')
 }
 const saidOf = (ctx, loose) => (loose.length ? `; no branch and no tag has the commits on which ${some(loose.map(w => `the worktree ${placeOf(ctx, w.path)}`))} ${loose.length === 1 ? 'stands' : 'stand'}` : '')
-const branchFirst = loose => (loose.length ? `first make a branch for the commits that are on none (${some(loose.map(w => `git branch <new name> ${w.head.slice(0, 10)}`))}), then ` : '')
+const headsOf = loose => [...new Set(loose.map(w => w.head))], tipsOf = (ctx, loose) => headsOf(loose).map(oid => ctx.hash(`detached ${oid}`))
+// The whole id, because a tag can be called like the beginning of one. In quotes cleaning leaves it as it is.
+function branchFirst(loose) {
+  if (!loose.length) return ''
+  const heads = headsOf(loose), more = heads.length - MAX_LOOSE
+  return `first make a branch for the commits that are on none (${heads.slice(0, MAX_LOOSE).map(oid => `git branch <new name> '${oid}'`).join(', ')}), then ${more > 0 ? `scan again before any push, because ${count(more, 'more commit needs', 'more commits need')} one; after that, ` : ''}`
+}
 
 // ---------------------------------------------------------------- unpushed
 
@@ -133,11 +140,12 @@ function lastFetch({ repo, now }) {
 }
 
 function noRecord(ctx, { remotes, commits }, loose) {
+  // The settings can let a fetch remove tags that are only here.
   const remote = /^[-+]/.test(remotes[0].name) ? null : quoted(remotes[0].name)
   return finding({
-    check: 'unpushed', group: 'work', rule: 'no-record', target: TARGET, evidence: remotes.map(r => ctx.hash(`no record ${r.name}`)), count: commits, cls: 'convenient', fix: 'keep-work',
+    check: 'unpushed', group: 'work', rule: 'no-record', target: TARGET, evidence: [...remotes.map(r => ctx.hash(`no record ${r.name}`)), ...tipsOf(ctx, loose)], count: commits, cls: 'convenient', fix: 'keep-work',
     text: `This clone has no record of what is on the remote ${some(remotes.map(r => named(r.name)))}, so its ${count(commits, 'commit')} may exist only on this disk${saidOf(ctx, loose)}`,
-    fixFacts: { steps: `fetch from it and scan again; if it is empty, ${branchFirst(loose)}push every branch and every tag to it`, ...(remote && { command: `git fetch ${remote}` }) },
+    fixFacts: { steps: `fetch from it and scan again; if it is empty, ${branchFirst(loose)}push every branch and every tag to it`, ...(remote && { command: `git fetch --no-prune ${remote}` }) },
   })
 }
 

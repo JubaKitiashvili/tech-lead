@@ -462,6 +462,7 @@ test('partial findings are in the report, marked, without a rev, and not in the 
 
 test('seen again in part: the saved item is only seen now when its step is still the one of now', async t => {
   const { scan } = setUp(t), more = { fix: 'prune-worktrees', cls: 'convenient', path: '', text: '1 worktree is left over', fixFacts: { steps: 'after your yes, remove it', command: "git worktree remove '/w'" } }
+  const withoutCommand = ({ command, ...rest }) => rest
   const rule = rules => ({ fix: 'drop-rule', text: 'A rule holds a key', path: '.claude/settings.json', line: 3, fixFacts: { rules } })
   for (const [what, was, now, isSeen] of [
     ['the same', more, more, true], ['the same rule', rule('1'), rule('1'), true],
@@ -470,8 +471,19 @@ test('seen again in part: the saved item is only seen now when its step is still
   ]) {
     const saved = one((await scan([finds('a', target => [plain('a', target, was)])])).items)
     const out = await scan([fakeCheck('a', async ctx => ({ done: [], targets: null, partial: [{ target: here(ctx), findings: [plain('a', here(ctx), now)] }] }))], [], { env: { TECH_LEAD_NOW: LATER } }), item = one(out.items)
-    assert.deepEqual([item.rev, item.next, item.lastSeen, out.stale.length], [saved.rev, saved.next, isSeen ? undefined : NOW.slice(0, 10), isSeen ? 0 : 1], what)
+    assert.deepEqual([item.rev, item.next, item.lastSeen, out.stale.length], [saved.rev, isSeen ? saved.next : withoutCommand(saved.next), isSeen ? undefined : NOW.slice(0, 10), isSeen ? 0 : 1], what)
   }
+})
+
+test('an item that was not looked at now has no command, whatever the reason', async t => {
+  const { scan } = setUp(t), found = finds('a', target => [plain('a', target, { path: '', fix: 'keep-work', fixFacts: { steps: 'fetch', command: "git fetch 'origin'" } })])
+  const broken = fakeCheck('a', async () => { throw new Error('x') }), other = finds('b', () => [])
+  assert.equal(one((await scan([found])).items).next.command, "git fetch 'origin'")
+  for (const [what, checks] of Object.entries({ 'its check stopped': [broken], 'its check did not run': [other] })) {
+    const item = one((await scan(checks)).items)
+    assert.deepEqual([item.next.command, item.next.text, Boolean(item.lastSeen)], [undefined, 'fetch', true], what)
+  }
+  assert.equal(one((await scan([found])).items).next.command, "git fetch 'origin'", 'and has it again')
 })
 
 test('a dismissed finding stays quiet when it is seen again in part', async t => {

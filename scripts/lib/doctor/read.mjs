@@ -3,9 +3,8 @@
 // outside it, or a pipe that never answers, so every part of a path is looked at before
 // anything is opened. root is trusted and absolute; rel comes from the project.
 //
-// readInside(root, rel, {max = 1 MB, exact = false, buffer = false}) -> {ok: true, text, mtimeMs} | {ok: false,
+// readInside(root, rel, {max = 1 MB, exact = false}) -> {ok: true, text, mtimeMs} | {ok: false,
 //   why, utf16?}. Bytes that are not valid UTF-8 become U+FFFD in text; with exact they are 'binary'.
-//   With buffer it is {ok: true, bytes, mtimeMs}, and nothing is 'binary'.
 //   utf16: true beside 'binary' when it begins like a text in UTF-16. isUtf16(bytes) -> the same question
 // readOwners(root, rel, {max, notIn}) -> the same for a file of the owner's own configuration, which may be a
 //   link, or lie behind one: programs that manage such files make them. It is followed once, to its end, and
@@ -56,7 +55,7 @@ function locate(root, rel) {
   }
 }
 
-export function readInside(root, rel, { max = MAX_BYTES, exact = false, buffer = false } = {}) {
+export function readInside(root, rel, { max = MAX_BYTES, exact = false } = {}) {
   const no = why => ({ ok: false, why })
   const at = locate(root, rel)
   if (at.why) return no(at.why)
@@ -71,7 +70,6 @@ export function readInside(root, rel, { max = MAX_BYTES, exact = false, buffer =
     if (st.size > max) return no('too-big')
     const bytes = readUpTo(fd, st.size, max)
     if (bytes === null) return no('too-big')
-    if (buffer) return { ok: true, bytes, mtimeMs: st.mtimeMs }
     if (isUtf16(bytes)) return { ...no('binary'), utf16: true }
     if (bytes.subarray(0, BINARY_LOOK).includes(0) || (exact && !isUtf8(bytes))) return no('binary')
     return { ok: true, text: bytes.toString('utf8'), mtimeMs: st.mtimeMs }

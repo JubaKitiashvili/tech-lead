@@ -10,7 +10,8 @@
 //   the state throws, and a TypeError for a check that registry refuses.
 //   findings    ranked, from `list` of the state, of these groups (default: those of `checks`): also
 //               what checks outside this scan found earlier. stale: its check was to run now and did not look at
-//               it again. lastSeen: an ISO instant, when it was not looked at now, for whatever reason.
+//               it again. lastSeen: an ISO instant, when it was not looked at now, for whatever reason; then its
+//               fixFacts have no command, because one belongs to what this scan has seen.
 //               partial: true, without rev: found now and not saved
 //   collapsed   [{text, count}]
 //   notChecked  [{check, reason, kind: 'needs-you'|'not-available', text, fix?}]. Of the runner:
@@ -74,7 +75,8 @@ export async function runChecks(ctx, given, { groups, alongside } = {}) {
 
   const shown = new Set(groups ?? checks.map(check => check.group)), tried = runs.filter(run => run.applies).map(run => run.check.id)
   const saved = store.list({ tried, done, dismissed: true }).filter(f => shown.has(f.group))
-  const all = joinSameSecret([...saved, ...onlyNew(store.assess(unsaved), saved)], { order: runs.map(run => run.check.id) })
+  const fresh = onlyNew(store.assess(unsaved), saved) // it marks what was seen again
+  const all = joinSameSecret([...saved.map(withoutOldCommand), ...fresh], { order: runs.map(run => run.check.id) })
   const results = runs.filter(run => run.result)
   const notChecked = runs.flatMap(({ check, result, problem }) => [...(problem ? [problem] : []), ...(result?.notChecked ?? [])].map(entry => ({ check: check.id, ...entry })))
   if (scan.illegible > 0) {
@@ -199,6 +201,12 @@ function onlyNew(unsaved, saved) {
     } else if (same.evidence.length === f.evidence.length && nameOf(same.target) === nameOf(f.target) && stepOf(same) === stepOf(f)) Object.assign(same, { stale: false, lastSeen: undefined })
   }
   return out
+}
+
+function withoutOldCommand(f) {
+  if (!f.fixFacts?.command || !(f.stale || f.lastSeen)) return f
+  const { command, ...fixFacts } = f.fixFacts
+  return { ...f, fixFacts }
 }
 
 const stepOf = ({ text, path, inexact = false, line = null, fix, fixFacts = null }) => canonicalJson([text, path, inexact, line, fix, fixFacts])
