@@ -77,7 +77,7 @@ test('no piece of a secret in a path is in the item, in its sentences or in what
     const v = inPath(value)
     secrets.push([kind === 'slack-webhook' ? v.replace(/^.*services./, '') : v, `src/a${front || '/'}${v}${end}`])
   }
-  const findings = secrets.map(([, file], i) => secret({ path: file, values: [value(i)], rule: `r${i}`, text: `${fileNamed(file)} holds a key`, fix: 'revoke', fixFacts: { steps: `take it out of ${fileNamed(file)}, in '${file}'`, command: `git -C '${file}' status` } }))
+  const findings = secrets.map(([, file], i) => secret({ path: file, values: [value(i)], rule: `r${i} ${file}`, seen: { kind: 'github-token', files: [file] }, text: `${fileNamed(file)} holds a key`, fix: 'revoke', fixFacts: { steps: `take it out of ${fileNamed(file)}, in '${file}'`, command: `git -C '${file}' status` } }))
   s.saveTarget('leaks', FILES, findings)
   const saved = filesBelow(doctorOf(state)).filter(entry => entry.isFile).map(entry => fs.readFileSync(entry.file, 'utf8')).join('\n'), shown = JSON.stringify([findings, s.list()])
   assert.ok(saved.includes('holds a key'))

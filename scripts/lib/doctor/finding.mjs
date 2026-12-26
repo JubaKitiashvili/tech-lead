@@ -102,7 +102,7 @@ export function finding({
   // Names from a file can hold half a character, which has no canonical form.
   const id = sha256Hex(canonicalJson([check, raw, rule].map(s => s.toWellFormed()))).slice(0, 8)
   return withoutUndefined({
-    id: `${group === 'work' ? 'work' : 'sec'}-${id}`, check, group, rule: cleanText(rule), path: cleanPath(raw),
+    id: `${group === 'work' ? 'work' : 'sec'}-${id}`, check, group, rule: strict(rule), path: cleanPath(raw),
     // Two paths can look the same once they are cleaned; repeats are found with these.
     pathId: hash16(raw), folderId: hash16(path.posix.dirname(path.posix.normalize(raw.replace(/^\/+/, '')))),
     line, target: where, scope: where.scope ?? 'repo', family, evidence: unique(proof), count: bits?.length ?? count, text: cleanSentence(text, MAX_TEXT), fix,
@@ -149,8 +149,11 @@ function oneEach(list) {
 
 const byKey = key => (a, b) => (a[key] < b[key] ? -1 : a[key] > b[key] ? 1 : 0)
 
+// A name or a line from a file, which can hold a path too: what is masked in either.
+const strict = (s, max) => cleanText(cleanPath(s, Infinity), max)
+
 function cleaned(x) {
-  if (typeof x === 'string') return cleanText(x)
+  if (typeof x === 'string') return strict(x)
   if (Array.isArray(x)) return x.map(cleaned)
   if (x && typeof x === 'object') need(Object.keys(x).every(k => PLAIN_WORDS.test(k)), 'the names of facts are plain words')
   if (x && typeof x === 'object') return withoutUndefined(Object.fromEntries(Object.entries(x).map(([k, v]) => [k, cleaned(v)])))
@@ -167,7 +170,7 @@ function factsForFix(facts) {
     out[key] = cleanSentence(rest[key], Infinity)
     need(out[key].length <= MAX_TEXT, `${key} is too long`)
   }
-  return typeof command === 'string' && [cleanText, cleanPath].every(clean => clean(command, MAX_TEXT) === command) ? { ...out, command } : out
+  return typeof command === 'string' && strict(command, MAX_TEXT) === command ? { ...out, command } : out
 }
 
 // ---------------------------------------------------------------- how severe
