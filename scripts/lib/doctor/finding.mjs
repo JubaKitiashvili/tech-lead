@@ -44,7 +44,7 @@
 // rank(findings) -> Finding[]: class, certain before look, security before work, id
 import path from 'node:path'
 import { canonicalJson, sha256Hex } from '../canonical.mjs'
-import { cleanText } from './secrets.mjs'
+import { cleanPath, cleanText } from './secrets.mjs'
 
 export const FIXES = Object.freeze([
   'drop-rule', 'ignore-file', 'prune-worktrees', 'pin', 'key-in-code', 'workflow', 'table-security', 'package',
@@ -100,7 +100,7 @@ export function finding({
   // Names from a file can hold half a character, which has no canonical form.
   const id = sha256Hex(canonicalJson([check, raw, rule].map(s => s.toWellFormed()))).slice(0, 8)
   return withoutUndefined({
-    id: `${group === 'work' ? 'work' : 'sec'}-${id}`, check, group, rule: cleanText(rule), path: cleanText(raw),
+    id: `${group === 'work' ? 'work' : 'sec'}-${id}`, check, group, rule: cleanText(rule), path: cleanPath(raw),
     // Two paths can look the same once they are cleaned; repeats are found with these.
     pathId: hash16(raw), folderId: hash16(path.posix.dirname(path.posix.normalize(raw.replace(/^\/+/, '')))),
     line, target: where, scope: where.scope ?? 'repo', family, evidence: unique(proof), count: bits?.length ?? count, text: cleanText(text, MAX_TEXT), fix,

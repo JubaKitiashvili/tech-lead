@@ -28,6 +28,8 @@
 //   as a name
 // maskText(text) -> string: known secrets, and what looks like one, as `<secret 40 chars lower+digits>`
 // cleanText(s, max = 200) -> string: one masked line without control or invisible characters
+// cleanPath(path) -> string: the same for a path. From `~/` or `/` on it is one of this Mac, which the project did not
+//   choose: each name in it counts alone, and an id such as a program gives to a folder is no secret
 //
 // now: milliseconds, a Date or an ISO instant; the real clock when absent. scanString and judgeValue
 // also take localDefaults, SHA-256 of keys that are the same on every machine, for the test.
@@ -754,15 +756,21 @@ function wordMask(text) {
   }
 }
 
-function secretRanges(text) {
+const NAME_IN_PATH = /[^/]+/g, ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+
+function secretRanges(text, isPath) {
   const ranges = [], maskEndOf = wordMask(text)
   for (const hit of [...find(text)].sort((a, b) => a.end - b.end)) {
     const { start, end, quoted, why, value } = hit, maskEnd = quoted === undefined ? why === 'ref' ? start : hit.maskEnd ?? end : maskEndOf(hit)
     if (maskEnd > start && why !== 'empty' && !OWN_MASK.test(value)) ranges.push([start, maskEnd])
   }
-  for (const m of text.matchAll(RUN)) {
-    // Digits and letters mixed, or both cases in a way that no name has.
-    if ((mixes(m[0]) || /[a-z][A-Z].*[a-z][A-Z]/.test(m[0])) && !isReadable(m[0])) ranges.push([m.index + m[0].match(LEAD)[0].length, m.index + m[0].length])
+  for (const part of isPath ? text.matchAll(NAME_IN_PATH) : [{ index: 0, 0: text }]) {
+    if (isPath && ID.test(part[0])) continue
+    for (const m of part[0].matchAll(RUN)) {
+      const at = part.index + m.index
+      // Digits and letters mixed, or both cases in a way that no name has.
+      if ((mixes(m[0]) || /[a-z][A-Z].*[a-z][A-Z]/.test(m[0])) && !isReadable(m[0])) ranges.push([at + m[0].match(LEAD)[0].length, at + m[0].length])
+    }
   }
   return ranges
 }
@@ -794,9 +802,9 @@ function uncut(text, re) {
   return { text: out, from, to }
 }
 
-function masked(text, cuts) {
-  const ranges = secretRanges(text), whole = uncut(text, cuts)
-  if (whole) for (const [a, z] of secretRanges(whole.text)) ranges.push([whole.from[a], whole.to[z - 1]])
+function masked(text, cuts, isPath = false) {
+  const ranges = secretRanges(text, isPath), whole = uncut(text, cuts)
+  if (whole) for (const [a, z] of secretRanges(whole.text, isPath)) ranges.push([whole.from[a], whole.to[z - 1]])
   ranges.sort((a, b) => a[0] - b[0])
   let out = '', at = 0
   for (let i = 0; i < ranges.length;) {
@@ -814,3 +822,4 @@ const UNSEEN = new RegExp(`${ANSI}|${INVISIBLE}`, 'gv')
 const oneLine = s => s.replace(UNSEEN, '').replace(/[\s\u0085]+/g, ' ').trim()
 const cut = (s, max) => (/[\ud800-\udbff]$/.test(s.slice(0, max)) ? s.slice(0, max - 1) : s.slice(0, max))
 export const cleanText = (s, max = 200) => cut(oneLine(masked(String(s ?? ''), CUT_IN_NAME)), max)
+export const cleanPath = path => (/^~?\//.test(path) ? cut(oneLine(masked(path, CUT_IN_NAME, true)), 200) : cleanText(path))

@@ -1,6 +1,7 @@
 // tests/doctor/next.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { made, noLeak, token } from './config-fixture.mjs'
 import { fakeHome, makeRepo } from './fixture.mjs'
 import { sha256Hex } from '../../scripts/lib/canonical.mjs'
 import { finding, FIXES } from '../../scripts/lib/doctor/finding.mjs'
@@ -76,4 +77,27 @@ test('finding: a command that cleaning would change is left out, rules and steps
   for (const facts of [{ steps: 'step '.repeat(200) }, { rules: '3, '.repeat(400) }]) assert.throws(() => made(facts), TypeError)
   const long = `${'step '.repeat(60)}end`
   assert.equal(made({ steps: long }).steps, long)
+})
+
+test('a file of the owner outside the repository is an edit, whatever quick could do in the repository', () => {
+  for (const path of ['~/.claude.json', '/opt/claude/.claude.json', '~/.claude/settings.json']) assert.equal(nextFor('pin', { path }, { quickReady: true }).kind, 'edit', path)
+  assert.match(nextFor('pin', { path: '~/.claude.json' }, { quickReady: true }).text, /^after your yes, pin it .* in ~\/\.claude\.json$/)
+  for (const path of ['.mcp.json', 'a/~/.mcp.json', '']) assert.equal(nextFor('pin', { path }, { quickReady: true }).kind, 'quick', path)
+})
+
+test('the path of a file on this Mac is shown as it is, and a secret in one is not', () => {
+  const step = path => {
+    const f = finding({ check: 'x', group: 'security', rule: 'r', path, target: { wt: null, name: 'x' }, evidence: ['abcdef0123456789'], count: 1, text: 't', fix: 'pin', cls: 'convenient' })
+    return nextFor(f.fix, { path: f.path }).text
+  }
+  const id = [8, 4, 4, 4, 12].map((n, i) => made(n, `id ${i}`, '0123456789abcdef')).join('-')
+  for (const folder of [`~/Library/Application Support/tool/profiles/${id}/home`, '/Users/sam2/Work2026/K8sTools/v2Beta7x', '~/.config/claude-work-2']) assert.ok(step(`${folder}/.claude.json`).endsWith(` in ${folder}/.claude.json`), folder)
+  for (const value of [token(), made(40, 'path'), `${made(20, 'a')}-${made(20, 'b')}`]) for (const root of ['~/', '/Users/sam/']) {
+    const text = step(`${root}tools/${value}/.claude.json`)
+    assert.ok(text.includes(`${root}tools/<secret `) && text.endsWith('/.claude.json'), text)
+    noLeak(value, text)
+  }
+  // In the project a name can be anything.
+  assert.match(step(`docs/${id}/.mcp.json`), /<secret /)
+  noLeak('hunter2x9', step('~/x/db_password=hunter2x9/.claude.json'))
 })

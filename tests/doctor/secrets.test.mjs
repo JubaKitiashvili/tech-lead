@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, createHmac, generateKeyPairSync } from 'node:crypto'
 import {
-  cleanText, envLines, facts, joinedKeys, judgeValue, jwtKind, maskText, norm, pemKind, scanString, secretHash,
+  cleanPath, cleanText, envLines, facts, joinedKeys, judgeValue, jwtKind, maskText, norm, pemKind, scanString, secretHash,
   secretName, valueKind,
 } from '../../scripts/lib/doctor/secrets.mjs'
 
@@ -656,7 +656,7 @@ test('a value that ends in backslashes ends at its quote', () => {
 
 // ---- fix round 3
 
-const EXPORTS = { cleanText, envLines, facts: v => facts({ kind: 'x', name: v, value: v }), joinedKeys: v => joinedKeys([v, v, MARK('END')]), judgeValue: v => judgeValue(v, { name: 'TOKEN' }), jwtKind, maskText, norm, pemKind,
+const EXPORTS = { cleanPath, cleanText, envLines, facts: v => facts({ kind: 'x', name: v, value: v }), joinedKeys: v => joinedKeys([v, v, MARK('END')]), judgeValue: v => judgeValue(v, { name: 'TOKEN' }), jwtKind, maskText, norm, pemKind,
   scanString, secretHash: v => secretHash(Buffer.alloc(32), v), secretName, valueKind }
 test('no text makes an export throw, and a broken key hides nothing beside it', () => {
   const token = FAKES['github-token'], key = (label, body) => `${MARK('BEGIN', label)}\n${body}\n${MARK('END', label)}`
