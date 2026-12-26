@@ -434,6 +434,14 @@ test('not clean: what the lockfile does not let us read', async t => {
   await staysOpen(t, 'version 1', { ...none, change: write(JSON.stringify({ lockfileVersion: 1, dependencies: { a: { version: '1.0.0' } } })), reason: [] })
 })
 
+test('uv: a wheel from another server is said, and the package is not asked about', async t => {
+  const lock = LOCK.uv.replace(/https:\/\/files\.pythonhosted\.org(?=\S*\/click-8)/g, 'https://files.example.com')
+  assert.notEqual(lock, LOCK.uv)
+  const { sent, open } = await look(t, shop(t, 'uv', { 'uv.lock': lock }))
+  assert.ok(sent.length > 0 && !JSON.stringify(sent).includes('"click"'))
+  assert.deepEqual(open.map(n => [n.reason, n.text]), [['misplaced', "1 package in 'uv.lock' was not checked: an address does not lead to the file of this name and version at PyPI, so nobody knows what is installed; look at `url` there"]])
+})
+
 test('the time runs out: said, and what was found stays', async t => {
   const { env } = fakeHome(t), r = project(t, { a: '1.0.0' })
   await look(t, r, { env, answers: { npm: { a: BAD } } })

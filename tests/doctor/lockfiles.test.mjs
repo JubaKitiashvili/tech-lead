@@ -168,6 +168,24 @@ test('uv: a name among the members is a member only when it is a folder here', (
   }
 })
 
+test('uv: a wheel or sdist that is not the file of this name and version at files.pythonhosted.org is misplaced', () => {
+  const files = 'https://files.pythonhosted.org/packages/a1/b2/c3', lockWith = (rest, { name = 'good-lib', version = '1.0.0', registry = 'https://pypi.org/simple' } = {}) => `version = 1\n[[package]]\nname = "${name}"\nversion = "${version}"\nsource = { registry = "${registry}" }\n${rest}\n[[package]]\nname = "demo"\nversion = "0.1.0"\nsource = { virtual = "." }\ndependencies = [{ name = "${name}" }]\n`
+  const from = (...args) => { const { ok, packages, misplaced, leftOut } = read('uv', { lock: lockWith(...args), manifests: {} }); return ok ? (packages.length ? 'pypi' : misplaced ? 'misplaced' : leftOut ? 'elsewhere' : 'lost') : 'not read' }
+  const wheel = (...urls) => `wheels = [${urls.map(url => `{ url = "${url}", hash = "sha256:00" }`).join(', ')}]`, sdist = url => `sdist = { url = "${url}", hash = "sha256:00" }`, good = `${files}/good_lib-1.0.0-py3-none-any.whl`
+  for (const [rest, more] of [
+    [''], [wheel(good)], [`${sdist(`${files}/good_lib-1.0.0.tar.gz`)}\n${wheel(good, `${files}/good_lib-1.0.0-2-cp312-cp312-macosx_11_0_arm64.whl`)}`], [sdist(`${files}/Good.Lib-1.0.zip`)], [sdist(`${files}/good__lib-1.0.0.tar.gz`)], [sdist(`${files}/good-lib-1.0.0.tar.bz2`)],
+    [sdist(`${files}/lib2-3-1.0.0-beta.2.tar.gz`), { name: 'lib2-3', version: '1.0.0b2' }], [wheel(`${files}/good_lib-1%212.0-py3-none-any.whl`), { version: '1!2.0' }],
+  ]) assert.equal(from(rest, more), 'pypi', rest)
+  for (const rest of [
+    wheel('http://127.0.0.1:8931/good_lib-1.0.0-py3-none-any.whl'), wheel(good, good.replace('files.pythonhosted.org', 'files.example.com')), sdist('https://files.example.com/good_lib-1.0.0.tar.gz'), `${sdist('https://files.example.com/good_lib-1.0.0.tar.gz')}\n${wheel(good)}`,
+    wheel(good.replace('https:', 'http:')), wheel(good.replace('.org/', '.org:8443/')), wheel(good.replace('.org/', '.org.example.com/')), wheel(good.replace('https://', 'https://me:pw@')), wheel(good.replace('https://', 'https://files.pythonhosted.org@example.com/')), wheel('git+https://files.pythonhosted.org/good_lib-1.0.0-py3-none-any.whl'),
+    wheel(`${files}/evil-1.0.0-py3-none-any.whl`), wheel(`${files}/good_lib-0.9.0-py3-none-any.whl`), wheel(`${files}/good_lib-1.0.0.whl`), sdist(`${files}/good-lib-extra-1.0.0.tar.gz`), sdist(`${files}/good_lib-1.0.1.tar.gz`), wheel(`${files}/good_lib-1.0.0-py3-none-any.whl%2f..%2fevil-1.0.0-py3-none-any.whl`), wheel(`${files}/%zz`),
+    'wheels = [{ path = "good_lib-1.0.0-py3-none-any.whl" }]', 'sdist = { path = "good_lib-1.0.0.tar.gz" }', 'wheels = [{ filename = "good_lib-1.0.0-py3-none-any.whl" }]',
+  ]) assert.equal(from(rest), 'misplaced', rest)
+  assert.deepEqual([from('wheels = "x"'), from('sdist = "x"'), from('wheels = ["x"]')], ['not read', 'not read', 'not read'])
+  assert.equal(from(wheel('https://pypi.example.com/good_lib-1.0.0-py3-none-any.whl'), { registry: 'https://pypi.example.com/simple' }), 'elsewhere')
+})
+
 test('npm: a bundled package comes from where the package that holds it comes from', () => {
   const holder = 'node_modules/holder', bundled = { version: '1.0.0', inBundle: true }, more = { [`${holder}/node_modules/one`]: bundled, [`${holder}/node_modules/one/node_modules/two`]: bundled, [`${holder}/node_modules/@demo/three`]: bundled }
   const from = (resolved, registries) => { const { packages, leftOut, misplaced } = read('npm', { lock: npmLock({ holder: { version: '1.0.0', resolved } }, { more }), manifests: {}, registries }); return [packages.map(p => `${p.name}${p.isUnsaid ? '?' : ''}`), leftOut, misplaced] }

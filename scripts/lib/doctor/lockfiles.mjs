@@ -18,8 +18,8 @@
 //     isDev         on a package: only development needs it
 //     leftOut       how many packages come from another place than npmjs or PyPI
 //     byRegistry    [{name, version}] of those that another registry may have: by their address, or by the settings. Not from git or a file
-//     misplaced     how many have an address at npmjs that is not the one of their name and version: nobody knows what
-//                   they are
+//     misplaced     how many have an address at npmjs, or in uv.lock any address, that is not the one of their name and
+//                   version: nobody knows what they are
 //     missing       how many dependencies lead to a package that the lockfile does not hold
 //     unknownLines  [number]
 //     older, unread from olderThan: names in which the manifests differ, and manifests that could not be compared
@@ -28,12 +28,15 @@
 // Dependencies that are another project of the same workspace, or a link, end there: that one has its own manifest.
 import { entriesOf, isTable, olderThan, own, pythonName, textOf } from './manifests.mjs'
 import { NO_SETTINGS } from './registries.mjs'
+import { PYTHON } from './versions.mjs'
 import { lineOf, readToml, readYaml } from './yaml-toml.mjs'
 
 export const LOCKFILES = Object.freeze({ 'package-lock.json': 'npm', 'npm-shrinkwrap.json': 'npm', 'pnpm-lock.yaml': 'pnpm', 'uv.lock': 'uv' })
 
 const NPMJS = 'registry.npmjs.org'
 const PYPI = /^https:\/\/pypi\.org\/simple\/?$/
+const PYPI_FILES = 'https://files.pythonhosted.org' // where the files of pypi.org are
+const MAX_FILE_NAME = 500
 // Steps of one text; an ordinary file of 20 MB needs a twentieth.
 const MAX_STEPS = 5e8
 const PER_LOOK = 1000 // steps between two looks at the time
@@ -374,8 +377,9 @@ function readUv(text, graph) {
     if (!byName.has(p.name)) byName.set(p.name, [])
     byName.get(p.name).push(i)
     if (isMember(p)) return
-    const { registry } = p.source
-    node(`${i}`, p, registry === undefined ? 'elsewhere' : PYPI.test(graph.text(registry)) ? 'registry' : 'mirror')
+    const { registry } = p.source, files = [...(p.sdist === undefined ? [] : [p.sdist]), ...list(p.wheels)].map(file => graph.table(file))
+    const isPlaced = file => { graph.inTime(); return isOfPypi(graph.text(file.url), p.name, graph.text(p.version)) }
+    node(`${i}`, p, registry === undefined ? 'elsewhere' : !PYPI.test(graph.text(registry)) ? 'mirror' : files.every(isPlaced) ? 'registry' : 'misplaced')
     // An extra is a package of its own that needs the package.
     for (const extra of Object.keys(graph.table(p['optional-dependencies']))) {
       node(`${i} ${extra}`, p, graph.nodes[at.get(`${i}`)].from)
@@ -414,6 +418,17 @@ function readUv(text, graph) {
   }
   graph.importers = [...new Set([...importers.keys(), ...(groups ? ['.'] : [])])]
   return { importers, groups }
+}
+
+// uv takes the file from this address, whatever the registry in `source` is.
+function isOfPypi(address, name, version) {
+  let url, file
+  try { url = new URL(address); file = decodeURIComponent(url.pathname.split('/').at(-1)) } catch { return false }
+  if (url.origin !== PYPI_FILES || url.username || url.password || file.length > MAX_FILE_NAME) return false
+  // name-version-(build-)python-abi-platform.whl, or name-version.tar.gz, where the name can have dashes and digits too.
+  const [, wheel, wheelVersion] = /^([^-/]+)-([^-/]+)(?:-[^-/]+){3,4}\.whl$/.exec(file) ?? [], [, source] = /^([^/]+)\.(?:zip|tgz|tar(?:\.\w+)?)$/.exec(file) ?? []
+  if (wheel !== undefined) return pythonName(wheel) === pythonName(name) && PYTHON.compare(wheelVersion, version) === 0
+  return source !== undefined && [...source.matchAll(/-/g)].some(({ index }) => pythonName(source.slice(0, index)) === pythonName(name) && PYTHON.compare(source.slice(index + 1), version) === 0)
 }
 
 const READERS = { npm: readNpm, pnpm: readPnpm, uv: readUv }
