@@ -57,6 +57,39 @@ test('the forms in which people write the head of a pull request', () => {
   for (const command of ['git diff ${{ github.event.pull_request.head.sha }}', 'gh pr view 1', '# gh pr checkout 1', 'git fetch origin main', 'git merge-base a ${{ github.event.pull_request.head.sha }}']) assert.deepEqual(heads(flow('pull_request_target', ['run: |', `  ${command}`])), [], command)
 })
 
+test('the head repository cloned or fetched in a command, and a head that goes through a variable of the step', async t => {
+  const pr = 'github.event.pull_request', of = (lines, trigger = 'pull_request_target') => heads(flow(trigger, ['run: |', ...lines.map(line => `  ${line}`)]))
+  for (const field of ['full_name', 'clone_url', 'git_url', 'ssh_url', 'html_url']) {
+    const at = field === 'full_name' ? 'https://github.com/' : ''
+    for (const command of [`git clone ${at}\${{ ${pr}.head.repo.${field} }} pr && cd pr && npm ci`, `git -c a=b clone --depth 1 "${at}\${{ ${pr}.head.repo.${field} }}"`, `git fetch ${at}\${{${pr}.head.repo.${field}}} main`, `gh repo clone \${{ ${pr}.head.repo.${field} }} pr -- --depth 1`]) assert.deepEqual(of([command]), ['other'], command)
+    assert.deepEqual(of([`git clone ${at}\${{ github.event.workflow_run.head_repository.${field} }}`], 'workflow_run'), ['other'], field)
+    assert.deepEqual(of([`git clone ${at}\${{ ${pr}.base.repo.${field} }}`, `echo \${{ ${pr}.head.repo.${field} }}`, `gh repo view \${{ ${pr}.head.repo.${field} }}`]), [], field)
+  }
+  assert.deepEqual(of([`git clone -b \${{ github.head_ref }} https://github.com/\${{ ${pr}.head.repo.full_name }}`]), ['head branch'])
+  const sha = `\${{ ${pr}.head.sha }}`
+  for (const [lines, want] of [
+    [[`SHA="${sha}"`, 'git fetch origin "$SHA"', 'git checkout "$SHA"', 'npm ci'], ['head sha', 'head sha']], [[`export SHA=${sha}`, 'git reset --hard ${SHA}'], ['head sha']], [[`A=1 REF='\${{ github.head_ref }}' # b`, 'git switch $REF'], ['head branch']],
+    [[`if [ -n "$X" ]; then SHA=${sha}; fi; git checkout $SHA`], ['head sha']], [[`SHA=${sha}`, 'OTHER="$SHA"', 'git checkout $OTHER'], ['head sha']], [[`SHA="\${{ ${pr}.head.sha || github.sha }}"`, 'git checkout $SHA'], ['head sha']], [[`git checkout \${{ ${pr}.head.sha || github.sha }}`], ['head sha']],
+    [[`URL=\${{ ${pr}.head.repo.clone_url }}`, 'git clone "$URL" pr'], ['other']], [['N=${{ github.event.number }}', 'REF=refs/pull/$N/merge', 'git fetch origin $REF'], ['merge ref']],
+    // Another variable, another command, and one that is only spoken of.
+    [[`SHA=${sha}`, 'git checkout $sha $SHA2', 'git log $SHA', 'echo $SHA'], []], [['git checkout $SHA', `SHA=${sha}`], []], [[`# SHA=${sha}`, 'git checkout $SHA'], []], [[`SHA=\${{ ${pr}.base.sha }}`, 'git checkout $SHA'], []],
+  ]) assert.deepEqual(of(lines), want, lines.join('\n'))
+  assert.deepEqual(heads(flow('pull_request_target', ['run: |', '  REF="$HEAD"', '  git checkout $REF', 'env:', `  HEAD: ${sha}`])), ['head sha'])
+  assert.deepEqual(heads(flow('pull_request_target', ['run: git clone "$URL" pr', 'env:', `  URL: \${{ ${pr}.head.repo.clone_url }}`])), ['other'])
+  // In a step of its own the variable is another one.
+  assert.deepEqual(heads(flow('pull_request_target', [`run: SHA=${sha}`], ['run: git checkout $SHA'])), [])
+  await none(t, repo(t, { 'a.yml': flow('pull_request', ['run: |', `  SHA=${sha}`, '  git checkout $SHA', `  git clone \${{ ${pr}.head.repo.clone_url }}`]) }), ID)
+  const f = await one(t, repo(t, { 'a.yml': flow('pull_request_target', ['run: |', `  SHA=${sha}`, '  git checkout $SHA']) }), ID)
+  assert.deepEqual([f.rule, f.line], ['pr-head-checkout', 8])
+})
+
+test('a script with very many open expressions, operators or variables is read in a moment', () => {
+  const start = process.cpuUsage()
+  for (const part of ['${{ ', '&& ', 'A=$A ', 'A= ', "${{ '"]) readWorkflow(flow('pull_request_target', ['run: |', `  ${part.repeat(500000 / part.length)}`]))
+  const { user, system } = process.cpuUsage(start)
+  assert.ok(user + system < 15e6, `${(user + system) / 1e6} s`)
+})
+
 test('a ref that another step makes is needs-you', async t => {
   const r = repo(t, { 'a.yml': flow('pull_request_target', checkout('${{ steps.pr.outputs.sha }}')) })
   const { findings, notChecked } = await look(t, r)
