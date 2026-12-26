@@ -1,5 +1,5 @@
 // scripts/lib/doctor/checks/github.mjs
-// What the remotes of the repository say: a login in an address, and what GitHub knows about the
+// What the remotes of the repository say: a password or token in an address, and what GitHub knows about the
 // repository. GitHub is asked only through `gh api`, with GET, in an empty folder. Of an alert only the
 // fields named here are looked at; its texts, and what gh prints on stderr, go nowhere.
 //
@@ -72,11 +72,11 @@ function credentialFinding(ctx, { name, url, pushUrls }, settings) {
   if (!all.length) return []
   const steps = written.length
     ? 'revoke it at its provider, set the address without it, and let gh or the key chain do the login'
-    : 'revoke it at its provider, and take it out of the insteadOf rule in your git settings that puts it into the address'
+    : 'revoke it at its provider, and take it out of the insteadOf or pushInsteadOf rule in your git settings that puts it into the address'
   return [finding({
     check: 'remote-credential', group: 'security', rule: `remote ${name}`, target: REMOTES, count: all.length, cls: 'important', fix: 'revoke',
     evidence: all.map(address => ctx.hash(`remote ${address}`)),
-    text: `The address of the remote ${named(name)} holds a login, readable for every program that can read the git settings`,
+    text: `The address of the remote ${named(name)} holds a password or token, readable for every program that can read the git settings`,
     fixFacts: { steps, ...cleanAddress(ctx, name, settings, written) },
   })]
 }
@@ -286,7 +286,7 @@ async function lookAt(ctx, ask, repository) {
     const target = targetOf(name), { alerts, ...problem } = await askAll(ask, `repos/${repository.name}/${path}`)
     const reason = problem.problem === 'status' && !alerts.length ? why(problem, repository) : undefined
     if (reason === 'off') off.push(what)
-    else if (reason === 'none') out.notChecked.push({ reason: name, kind: 'not-available', text: `GitHub has no ${what} for this repository, or does not show them to this account` })
+    else if (reason === 'none') out.notChecked.push({ reason: name, kind: 'not-available', text: `${what}: not in use for this repository on GitHub, or not shown to this account` })
     if (reason) return
     const { findings, collapsed = [], odd } = await read(ctx, { alerts, repository, target, ask })
     const gap = problem.problem ? problem : odd ? { problem: 'unreadable' } : null
@@ -386,7 +386,7 @@ async function secretFindings(ctx, { alerts, repository: { name }, target, ask }
 // Fixed words for the kinds of place: commit, wiki_commit, issue_body, pull_request_review_comment ...
 function placeIn({ json }) {
   if (!Array.isArray(json)) return 'not read'
-  const words = json.map(({ type } = {}) => (!isText(type) ? 'other' : /comment/.test(type) ? 'comment' : ['wiki', 'commit', 'issue', 'pull_request', 'discussion'].find(word => type.startsWith(word))?.replace('_', ' ') ?? 'other'))
+  const words = json.map(entry => entry?.type).map(type => (!isText(type) ? 'other' : /comment/.test(type) ? 'comment' : ['wiki', 'commit', 'issue', 'pull_request', 'discussion'].find(word => type.startsWith(word))?.replace('_', ' ') ?? 'other'))
   return [...new Set(words)].sort().join(', ') || 'not read'
 }
 

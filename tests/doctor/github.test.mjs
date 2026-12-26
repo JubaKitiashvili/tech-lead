@@ -57,7 +57,7 @@ const LATER = [
   ['dependabot', no(403, 'something new'), {}, NEEDS, /status 403 \(Dependabot alerts\)/], ['dependabot', no(404, 'Not Found'), {}, NEEDS, /status 404/], ['dependabot', no(500, 'disabled'), {}, NEEDS, /status 500/], ['dependabot', ok({ message: 'x' }), {}, NEEDS, /form/], ['dependabot', { exit: 1 }, {}, NEEDS, /no answer/],
   ['secrets', no(404, 'Secret scanning is disabled on this repository.'), {}, NEEDS, /switched off.*secret scanning$/], ['secrets', no(404, 'Secret scanning is disabled on this repository.'), GUEST, NOT, /secret scanning/], ['secrets', no(404, 'Secret scanning is disabled on this repository.'), PRIVATE, NOT, /secret scanning/],
   ['secrets', no(404, 'Not Found'), {}, NEEDS, /status 404/], ['secrets', no(404, 'Not Found'), PRIVATE, NOT, /secret scanning/], ['secrets', no(401, 'x'), PRIVATE, NEEDS, /login/], ['secrets', no(429, 'x'), PRIVATE, NEEDS, /limit/], ['secrets', no(500, 'x'), PRIVATE, NEEDS, /status 500/],
-  ['code', no(404, 'no analysis found'), {}, NOT, /code scanning/], ['code', no(403, 'Advanced Security must be enabled for this repository to use code scanning.'), PRIVATE, NOT, /code scanning/], ['code', no(404, 'Not Found'), {}, NEEDS, /status 404/], ['code', ok([null]), {}, NEEDS, /form/],
+  ['code', no(404, 'no analysis found'), {}, NOT, /^code scanning: not in use for this repository on GitHub, or not shown to this account$/], ['code', no(403, 'Advanced Security must be enabled for this repository to use code scanning.'), PRIVATE, NOT, /code scanning/], ['code', no(404, 'Not Found'), {}, NEEDS, /status 404/], ['code', ok([null]), {}, NEEDS, /form/],
   ['branch', no(404, 'Branch not found'), {}, NEEDS, /status 404/], ['branch', ok({}), {}, NEEDS, /form/], ['branch', no(500, 'x'), GUEST, null], ['branch', no(500, 'x'), PRIVATE, null],
 ]
 
@@ -175,7 +175,7 @@ test('more than five pages: not to the end, and gh is never sent to the address 
 test('secret alerts: urgent in public, important in private; facts, the kind of place, and never the value', async t => {
   const value = token('alert'), list = ok([leaked(3, { secret: value }), leaked(4, { secret_type: `x ${value}`, validity: 'odd', created_at: SECRET_TEXT })])
   const places = `${SLUG}/secret-scanning/alerts/3/locations?per_page=100`
-  const answers = { ...withAnswer('secrets', list), [places]: ok([{ type: 'commit', details: { path: SECRET_TEXT } }, { type: 'issue_comment' }, { type: 'pull_request_body' }, { type: SECRET_TEXT }]) }
+  const answers = { ...withAnswer('secrets', list), [places]: ok([{ type: 'commit', details: { path: SECRET_TEXT } }, { type: 'issue_comment' }, { type: 'pull_request_body' }, { type: SECRET_TEXT }, null]) }
   const s = setUp(t, { answers }), { findings, needs, text } = await s.run('github')
   assert.deepEqual(needs, [])
   const [a, b] = findings.sort((x, y) => x.seen.number - y.seen.number)
@@ -317,7 +317,7 @@ test('a token only in a push URL is found', async t => {
   s.r.git('config', 'remote.origin.pushurl', `https://${key}@github.com/${SLUG}`)
   const { findings: [f], text, needs } = await s.run('remote-credential')
   assert.deepEqual([f.cls, next(f).kind, next(f).command, needs], ['important', 'owner', `git remote set-url --push origin https://github.com/${SLUG}.git`, []])
-  assert.match(f.text, /remote 'origin' holds a login/)
+  assert.match(f.text, /remote 'origin' holds a password or token, readable/)
   noLeak(key, text)
   s.r.shell(next(f).command)
   assert.deepEqual((await s.run('remote-credential')).findings, [])
@@ -335,6 +335,14 @@ test('a login in a second address, in one of another host, and in an insteadOf r
   const f = await run()
   assert.match(next(f).text, /insteadOf/)
   assert.equal(next(f).command, undefined)
+  // Only for pushing: the address that git fetches from stays clean.
+  s.r.git('config', '--remove-section', `url.https://me:${secret}@github.com/`)
+  assert.equal(await run(), undefined)
+  s.r.git('config', `url.https://me:${secret}@github.com/.pushInsteadOf`, 'https://github.com/')
+  assert.equal(s.r.git('remote', 'get-url', 'origin'), URL)
+  const push = await run()
+  assert.deepEqual([push?.count, next(push).command], [1, undefined])
+  assert.match(next(push).text, /pushInsteadOf/)
 })
 
 test('the checks are in the list, and only the one that asks GitHub needs the network', () => {

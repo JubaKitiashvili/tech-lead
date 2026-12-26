@@ -35,7 +35,7 @@ test('sensitive-branch: src/auth/login.ts yes; docs/auth.md, tests/auth.test.ts,
 
 test('names that say it, in every spelling, and names that do not', () => {
   for (const file of ['src/authMiddleware.ts', 'lib/useSession.ts', 'app/OAuthProvider.tsx', 'oauth2Client.js', 'nextauth.config.js', 'src/authentication.py', 'server/authorize.go', 'api/webhooks/stripe.ts', 'src/PaymentForm.tsx', 'src/billing/index.ts', 'rowPolicies.sql', 'user_roles.rb', 'src/api/tokens.ts', 'refresh-token.ts', 'lib/cryptography.ts', 'verifyJWT.ts', 'permissions.py', 'secrets.ts', 'LOGIN.PHP', 'src/reset-password.ts', 'src/theme/auth/tokens.ts']) assert.ok(isSensitive(file), file)
-  for (const file of ['src/authors.ts', 'src/author/list.ts', 'src/tokenizer.py', 'src/secretary.ts', 'src/obsession.ts', 'src/theme/tokens.ts', 'styles/tokens.css', 'src/colors.tokens.json', 'src/index.ts', 'src/controller.ts', 'src/police.ts', 'auth/README.md', 'src/__tests__/login.ts', 'examples/auth.ts', '']) assert.ok(!isSensitive(file), file)
+  for (const file of ['src/authors.ts', 'src/author/list.ts', 'src/tokenizer.py', 'src/secretary.ts', 'src/obsession.ts', 'src/theme/tokens.ts', 'styles/tokens.css', 'src/colors.tokens.json', 'src/tokens.css', 'src/brand.tokens.json', 'src/index.ts', 'src/controller.ts', 'src/police.ts', 'auth/README.md', 'src/__tests__/login.ts', 'examples/auth.ts', '']) assert.ok(!isSensitive(file), file)
 })
 
 test('sensitive-branch: a deleted file, one in a merge, one already on the default branch, one not committed', async t => {
@@ -151,7 +151,7 @@ test('deep-scan: never; 12 commits since; a scan of one folder, one of a list an
   const s = setUp(t), { r } = s, first = r.git('rev-parse', 'HEAD')
   assert.equal((await deep(s)).last.state, 'never')
   report(r.dir, 1, first, { scan_prefix: 'web/' }); report(r.dir, 2, first, { scope: ['src', 'api'] }); report(r.dir, 3, first, { revision: { sparse: true } })
-  report(r.dir, 4, first, { mode: 'scan.changes' }); report(r.dir, 5, '--all'); report(r.dir, 6, 'HEAD'); report(r.dir, -400, first)
+  report(r.dir, 4, first, { mode: 'scan.changes' }); report(r.dir, 5, '--all'); report(r.dir, 6, 'HEAD'); report(r.dir, 11, first, { revision: { commit: [first] } }); report(r.dir, -400, first)
   assert.deepEqual((await deep(s)).last, { state: 'never', text: 'No deep security scan of the whole repository is on record here' })
   r.git('checkout', '-q', '-b', 'side'); const side = r.git('commit', '-q', '--allow-empty', '-m', 'side') || r.git('rev-parse', 'HEAD'); r.git('checkout', '-q', 'main')
   report(r.dir, 7, side); report(r.dir, 8, 'a'.repeat(40))

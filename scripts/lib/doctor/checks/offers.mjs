@@ -162,7 +162,7 @@ function wholeScan({ mode, scope, scan_prefix: prefix, generated_at: made, revis
   const at = typeof made === 'string' ? Date.parse(made) : NaN
   const isWhole = mode === 'scan.full' && Array.isArray(scope) && !scope.length && prefix === '' && revision && !revision.sparse
   // A report from the future says nothing about when.
-  return isWhole && COMMIT.test(revision.commit) && at < now + DAY ? [{ commit: revision.commit, at, dirty: Boolean(revision.dirty) }] : []
+  return isWhole && typeof revision.commit === 'string' && COMMIT.test(revision.commit) && at < now + DAY ? [{ commit: revision.commit, at, dirty: Boolean(revision.dirty) }] : []
 }
 
 async function lastOf({ repo }, scans) {
