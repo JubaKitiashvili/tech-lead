@@ -7,8 +7,9 @@ import path from 'node:path'
 import v8 from 'node:v8'
 import vm from 'node:vm'
 import { spawn, spawnSync } from 'node:child_process'
+import { cli } from '../../scripts/doctor.mjs'
 import { openRepo, readBlobs, readGit } from '../../scripts/lib/doctor/git-read.mjs'
-import { REAL_GIT, STATUS, beside, fakeHome, gitInFront, makeRepo, plainGit, script, tempDir, treeHash } from './fixture.mjs'
+import { REAL_GIT, STATUS, beside, fakeHome, gitHas, gitInFront, makeRepo, plainGit, script, tempDir, treeHash } from './fixture.mjs'
 
 const MB = 1024 * 1024
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -18,6 +19,11 @@ const underSettings = (t, dir, command, more = false) =>
   readGit(dir, STATUS, { env: gitInFront(t, `for a; do if [ "$a" = status ]; then ${more ? '' : 'exec '}'${REAL_GIT}' -C '${dir}' ${command}\nexit; fi; done`) })
 
 // ---------------------------------------------------------------- nothing runs
+
+// git starts the commands of [hook "<name>"] sections since 2.54. Before it these two traps cannot fire, and that they do
+// not is what the tests want to see then; every other trap has to fire with every git.
+const CONFIG_HOOKS = ['config-hook-named', 'config-hook-empty'], knowsConfigHooks = gitHas(2, 54)
+const firesConfigHooks = names => { for (const name of CONFIG_HOOKS) assert.equal(names.includes(name), knowsConfigHooks, `${name}: ${names}`) }
 
 // A repository, a linked worktree and a submodule in which every program git could start is a
 // script that adds its name to the file `ran`.
@@ -93,7 +99,8 @@ test('the fixture can fail: plain git status does run the filter', t => {
   plainGit(r.linked, ['status'])
   plainGit(r.dir, ['-c', 'filter.proc.process=', 'status'])
   plainGit(r.dir, ['log', '-1'])
-  for (const name of ['clean-linked', 'fsmonitor', 'submodule-fsmonitor', 'gpg', 'hook-post-index-change', 'config-hook-named', 'config-hook-empty']) assert.ok(r.names().includes(name), `${name}: ${r.names()}`)
+  for (const name of ['clean-linked', 'fsmonitor', 'submodule-fsmonitor', 'gpg', 'hook-post-index-change']) assert.ok(r.names().includes(name), `${name}: ${r.names()}`)
+  firesConfigHooks(r.names())
 })
 
 test('a filter whose name is not valid UTF-8 is UNSAFE_CONFIG', async t => {
@@ -108,7 +115,8 @@ test('hooks run neither from the hooks folder nor from the config, whatever the 
   await underSettings(t, r.dir, 'update-index --refresh').catch(() => {})
   assert.deepEqual(r.names(), [])
   plainGit(r.dir, ['-c', 'filter.proc.process=', 'update-index', '--refresh'])
-  for (const name of ['hook-post-index-change', 'config-hook-named', 'config-hook-empty']) assert.ok(r.names().includes(name), `${name}: ${r.names()}`)
+  assert.ok(r.names().includes('hook-post-index-change'), `${r.names()}`)
+  firesConfigHooks(r.names())
 })
 
 test('the project cannot ask for a look into its submodules', async t => {
@@ -175,12 +183,20 @@ test('a partial clone fetches nothing', async t => {
   up.git('-C', dir, 'config', 'remote.origin.uploadpack', script(beside(up, 'pack'), `touch '${ran}'; exit 1`))
   const oid = up.git('rev-parse', 'HEAD:a.txt')
 
-  const repo = await openRepo(dir)
-  assert.equal(repo.partial, true)
-  await assert.rejects(repo.git(['cat-file', '-p', oid]), { code: 128 })
-  const got = []
-  await readBlobs(dir, [oid], (...a) => { got.push(a) })
-  assert.deepEqual(got, [[oid, null, 'missing']])
+  if (gitHas(2, 45)) {
+    const repo = await openRepo(dir)
+    assert.equal(repo.partial, true)
+    await assert.rejects(repo.git(['cat-file', '-p', oid]), { code: 128 })
+    const got = []
+    await readBlobs(dir, [oid], (...a) => { got.push(a) })
+    assert.deepEqual(got, [[oid, null, 'missing']])
+  } else {
+    // GIT_NO_LAZY_FETCH is not known yet: nothing is read, and the owner is told what to do.
+    for (const call of [() => openRepo(dir), () => readGit(dir, ['cat-file', '-p', oid]), () => readBlobs(dir, [oid], () => {})]) await assert.rejects(call, { code: 'OLD_GIT' })
+    const { code, out } = await cli(['scan', '--quick', '--dir', dir], fakeHome(t).env)
+    assert.deepEqual([code, out.state, out.reason], [3, 'refused', 'old-git'])
+    assert.match(out.detail, /2\.45 for a partial clone; update git/)
+  }
   assert.equal(fs.existsSync(ran), false)
 
   plainGit(dir, ['cat-file', '-p', oid])
@@ -370,6 +386,9 @@ test('a partial clone with a git below 2.45 is OLD_GIT before anything reads an 
     await assert.rejects(openRepo(r.dir, { env: old }), { code: 'OLD_GIT' }, key)
     await assert.rejects(readGit(r.dir, STATUS, { env: old }), { code: 'OLD_GIT' }, key)
     await assert.rejects(readBlobs(r.dir, [], () => {}, { env: old }), { code: 'OLD_GIT' }, key)
+    const { code, out } = await cli(['scan', '--quick', '--dir', r.dir], old)
+    assert.deepEqual([code, out.state, out.reason], [3, 'refused', 'old-git'])
+    assert.match(out.detail, /2\.45 for a partial clone; update git/)
     assert.deepEqual([...new Set(fs.readFileSync(log, 'utf8').trim().split('\n'))].sort(), ['config', 'rev-parse'], key)
     assert.equal((await openRepo(r.dir, { env: enough })).partial, true, key)
   }
