@@ -134,12 +134,18 @@ test('a partial target: the item keeps its id and rev, a new place brings a dism
   assert.equal((await judgeThird(...bridged.items)).changed.length, 2)
 })
 
-test('an item in `stale`: only when nobody looked at any of its places', async t => {
+test('an item in `stale`: only when nobody looked at the place whose step is shown', async t => {
   const { scan } = setUp(t)
   await scan({ files: [at('a', [1])], history: [at('gone', [2]), at('gone 2', [2])] })
   const half = await scan({ files: [at('a', [1])] })
   assert.deepEqual(half.items.map(item => [item.path, item.lastSeen]).sort(), [['a', undefined], ['gone', '2026-12-24']])
   assert.deepEqual(half.stale, half.items.filter(item => item.path === 'gone').map(({ id, rev }) => ({ id, rev })))
+  // The old version was seen now, but the step is about the file.
+  const { scan: old } = setUp(t)
+  const older = [at('b', [1], { more: { shipped: true } })]
+  await old({ files: [at('a', [1], { test: true })], history: older })
+  const file = await old({ history: older })
+  assert.deepEqual([one(file).path, one(file).lastSeen, file.stale.length], ['a', '2026-12-24', 1])
   // Of two places one was seen now, in a part of a scan.
   const { scan: other } = setUp(t)
   await other({ files: [at('a', [1]), at('b', [1])] })

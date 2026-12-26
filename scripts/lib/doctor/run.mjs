@@ -37,6 +37,7 @@
 import { insideOf, contextFor } from './context.mjs'
 import { registry } from './checks/index.mjs'
 import { count, fileNamed, some } from './checks/work-common.mjs'
+import { canonicalJson } from '../canonical.mjs'
 import { stopTools } from './exec.mjs'
 import { covers, FIXES, judgedValues } from './finding.mjs'
 import { joinSameSecret } from './same-secret.mjs'
@@ -185,7 +186,8 @@ function save(store, run, { done, unsaved, isOver }) {
 }
 
 // The findings that are not saved and say more than the saved one with the same id. That one counts
-// as looked at again when all of it was seen.
+// as looked at again when all of it was seen, and when what the owner would act on is still the same: its text and its
+// command are shown, and this scan may have found that they no longer hold.
 function onlyNew(unsaved, saved) {
   const out = [], byId = Map.groupBy(saved, s => s.id)
   for (const f of unsaved) {
@@ -194,10 +196,12 @@ function onlyNew(unsaved, saved) {
     if (!same) {
       const { rev, ...rest } = f
       out.push({ ...rest, partial: true })
-    } else if (same.evidence.length === f.evidence.length && nameOf(same.target) === nameOf(f.target)) Object.assign(same, { stale: false, lastSeen: undefined })
+    } else if (same.evidence.length === f.evidence.length && nameOf(same.target) === nameOf(f.target) && stepOf(same) === stepOf(f)) Object.assign(same, { stale: false, lastSeen: undefined })
   }
   return out
 }
+
+const stepOf = ({ text, path, inexact = false, line = null, fix, fixFacts = null }) => canonicalJson([text, path, inexact, line, fix, fixFacts])
 
 // One line per check and rule, and one for all that came with packages.
 function linesOf(findings) {

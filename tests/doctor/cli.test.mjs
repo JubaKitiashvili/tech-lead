@@ -460,6 +460,20 @@ test('partial findings are in the report, marked, without a rev, and not in the 
   assert.deepEqual([worse.rev, worse.partial, worse.cls, worse.count], [rev, undefined, 'urgent', 2])
 })
 
+test('seen again in part: the saved item is only seen now when its step is still the one of now', async t => {
+  const { scan } = setUp(t), more = { fix: 'prune-worktrees', cls: 'convenient', path: '', text: '1 worktree is left over', fixFacts: { steps: 'after your yes, remove it', command: "git worktree remove '/w'" } }
+  const rule = rules => ({ fix: 'drop-rule', text: 'A rule holds a key', path: '.claude/settings.json', line: 3, fixFacts: { rules } })
+  for (const [what, was, now, isSeen] of [
+    ['the same', more, more, true], ['the same rule', rule('1'), rule('1'), true],
+    ['a worktree that has got an ignored .env', more, { ...more, fixFacts: { steps: 'look at .env in it, which goes with the folder' } }, false],
+    ['a rule that moved', rule('1'), rule('2'), false], ['another sentence', more, { ...more, text: 'x' }, false], ['another line', rule('1'), { ...rule('1'), line: 4 }, false],
+  ]) {
+    const saved = one((await scan([finds('a', target => [plain('a', target, was)])])).items)
+    const out = await scan([fakeCheck('a', async ctx => ({ done: [], targets: null, partial: [{ target: here(ctx), findings: [plain('a', here(ctx), now)] }] }))], [], { env: { TECH_LEAD_NOW: LATER } }), item = one(out.items)
+    assert.deepEqual([item.rev, item.next, item.lastSeen, out.stale.length], [saved.rev, saved.next, isSeen ? undefined : NOW.slice(0, 10), isSeen ? 0 : 1], what)
+  }
+})
+
 test('a dismissed finding stays quiet when it is seen again in part', async t => {
   const { scan, env, r } = setUp(t)
   const { id, rev } = one((await scan([finds('a', target => [secret('a', target, [value(1), value(2)])])])).items)
