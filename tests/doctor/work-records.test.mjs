@@ -14,7 +14,7 @@ test('worktrees: dead records in one line, and what pruning would lose', async t
   const f = await one(t, r, 'worktrees')
   assert.match(f.text, /2 worktree records/); assert.match(f.text, /one'/)
   assert.equal(next(f).command, `git -C '${r.dir}' worktree prune`)
-  assert.match(next(f).text, /^if you moved the folder, run git worktree repair <new path> instead; .* a record and what was staged there are lost$/)
+  assert.match(next(f).text, /^if you moved the folder, run git worktree repair <new path> instead; .* none of them holds a commit or a staged file that is nowhere else$/)
   losesNothing(r, f)
   for (const name of ['three', 'four']) fs.rmSync(worktree(r, name, 2), { recursive: true })
   // A commit that only such a record holds would be lost with it.
@@ -36,7 +36,7 @@ test('worktrees: a dead record with a submodule, with an edit put aside, with a 
       make(r, dir, path.join(r.dir, '.git/worktrees/gone')); fs.rmSync(dir, { recursive: true })
       const f = await one(t, r, 'worktrees')
       assert.equal(next(f).command, undefined); assert.match(next(f).text, /repair <new path> instead; else first /)
-      assert.match(f.text, what === 'submodule' ? /holds the git data of a submodule \('kit'\)/ : /holds commits that may be on no branch/)
+      assert.match(f.text, what === 'submodule' ? /it may still hold work that is nowhere else: submodule 'kit'$/ : /it may still hold work that is nowhere else: commits/)
       if (what === 'submodule') assert.match(next(f).text, /first look at what is in 'worktrees\/gone\/modules' of the git folder, because/)
     })
   }
@@ -51,7 +51,7 @@ test('worktrees: every kind of record at once, with long names, still fits', asy
   for (const what of ['plain', 'split', 'away', 'taken', 'loose']) fs.rmSync(path.join(path.dirname(r.dir), long(what)), { recursive: true })
   r.git('init', '-q', path.join(path.dirname(r.dir), long('taken')))
   const f = await one(t, r, 'worktrees')
-  assert.equal(next(f).command, undefined); assert.match(next(f).text, /connect the disk .*make a branch .*for each HEAD below worktrees\/\*\/modules, because git worktree prune removes all of them/)
+  assert.equal(next(f).command, undefined); assert.match(next(f).text, /connect the disk .*look at .*log -g HEAD --.*for each HEAD below worktrees\/\*\/modules, because git worktree prune removes all of them/)
 })
 
 // Two that git takes for gone although they are there: before 2.48 one with a relative record, and with every git one
@@ -196,7 +196,7 @@ test('worktrees: a commit that only the log of a submodule names is named by the
 test('worktrees: more submodules than can be named, and one without a git folder', async t => {
   const r = clonedPlain(t).away(), modules = path.join(r.dir, '.git/worktrees/side/modules')
   fs.rmSync(worktree(r, 'side', 2), { recursive: true }); fs.mkdirSync(path.join(modules, 'vendor/kit'), { recursive: true })
-  fs.chmodSync(modules, 0); assert.match((await one(t, r, 'worktrees')).text, /git data of a submodule \('modules'\)/); fs.chmodSync(modules, 0o755)
+  fs.chmodSync(modules, 0); assert.match((await one(t, r, 'worktrees')).text, /nowhere else: submodule 'modules'$/); fs.chmodSync(modules, 0o755)
   assert.match(next(await one(t, r, 'worktrees')).text, /look at what is in 'worktrees\/side\/modules' of the git folder/)
   // One that cannot be looked into may hold another.
   fs.writeFileSync(path.join(modules, 'vendor/kit/HEAD'), 'ref: refs/heads/main\n'); fs.mkdirSync(path.join(modules, 'closed'), { mode: 0 })

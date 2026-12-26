@@ -7,8 +7,9 @@ import { isInside } from '../exec.mjs'
 import { finding } from '../finding.mjs'
 import { listInside, readInside, statInside } from '../read.mjs'
 import { cleanSentence } from '../secrets.mjs'
-import { byNul, count, DAY, days, fileNamed, named, placeOf, QUICK, quoted, remotesOf, some, textOf } from './work-common.mjs'
-import { AUTOSTASH, recordOf, statusOf } from './work-files.mjs'
+import { byNul, count, DAY, days, fileNamed, isText, named, placeOf, QUICK, quoted, remotesOf, some, textOf } from './work-common.mjs'
+import { recordOf, statusOf } from './work-files.mjs'
+import { treeOfIndex } from './work-index.mjs'
 import { unpushedWork } from './work-unpushed.mjs'
 
 const IDLE = 14 * DAY
@@ -17,6 +18,8 @@ const MAX_NAMED = 5
 const MAX_TEXT = 500 // letters: a longer text would lose its end
 const MAX_LOOKS = 500 // folders of submodules
 const MAX_LOG = 16 * 1024 * 1024
+const MAX_INDEX = 64 * 1024 * 1024
+const [COMMITS, STAGED] = ['commits', 'staged files']
 const UNDERWAY = /^(?:rebase-merge|rebase-apply|MERGE_HEAD|MERGE_AUTOSTASH|CHERRY_PICK_HEAD|REVERT_HEAD|BISECT_LOG|sequencer)$/
 // What an install, a build or a run makes again, when git ignores it. A shorter list than that of what is no work of
 // one's own in work-files.mjs: notes and settings of a tool are left out there, but nothing brings them back.
@@ -40,32 +43,43 @@ export const worktrees = {
     // What is left over depends on which one is scanned, because that one is in use.
     const LEFT = { wt: repo.worktrees.find(w => w.path === repo.top).id, name: 'left-over' }
     const linked = repo.worktrees.filter(w => !w.main && w.path !== repo.top)
-    const dead = await deadOnes(ctx, linked.filter(w => w.prunable), main)
+    const dead = await deadOnes(ctx, main)
     const { findings, isUnsure } = await leftOver(ctx, linked.filter(w => !w.prunable), main, LEFT)
-    const left = { target: LEFT, findings }
-    // One whose branch was not compared may be left over all the same: then an earlier line stays.
-    return { targets: [DEAD, LEFT], done: [{ target: DEAD, findings: dead }, ...(isUnsure ? [] : [left])], partial: isUnsure && findings.length ? [left] : [] }
+    return { targets: [DEAD, LEFT], done: [{ target: DEAD, findings: dead }, ...(isUnsure ? [] : [{ target: LEFT, findings }])] }
   },
 }
 
 // ---------------------------------------------------------------- what would go with a worktree
 
-// Does its record hold commits that no branch and no remote reaches: a detached HEAD, what its own log of
-// HEAD names, an edit that a rebase put aside? What the log of its branch names stays with the
-// branch. True also when that cannot be told.
-async function holdsCommits({ repo }, w, record) {
-  const own = readInside(repo.common, `${record}logs/HEAD`, { max: MAX_LOG }), ofBranch = w.branch ? readInside(repo.common, `logs/refs/heads/${w.branch}`, { max: MAX_LOG }) : { text: '' }
+// Does its record hold commits that no branch, no tag and no remote reaches: a detached HEAD, what its own log of
+// HEAD names, a ref of its own? What the log of its branch names stays with the branch. True also when that cannot
+// be told, and while something is underway: then other files name commits too.
+async function holdsCommits({ repo }, { head, branch }, record) {
+  const { names } = listInside(repo.common, record)
+  if (!names || names.includes('reftable') || names.some(name => UNDERWAY.test(name)) || hasRefs(repo, `${record}refs`)) return true
+  const own = readInside(repo.common, `${record}logs/HEAD`, { max: MAX_LOG }), ofBranch = branch ? readInside(repo.common, `logs/refs/heads/${branch}`, { max: MAX_LOG }) : { text: '' }
   if (!own.ok && own.why !== 'missing') return true
-  const aside = Object.keys(AUTOSTASH).map(name => readInside(repo.common, record + name).text ?? '')
-  const ids = text => text?.match(/(?<![^\s])(?:[0-9a-f]{40}|[0-9a-f]{64})(?![^\s])/g) ?? []
-  const idsOfLog = text => ids(text?.replace(/^(\S+ \S+).*$/gm, '$1'))
-  const mine = new Set([...(w.head ? [w.head] : []), ...idsOfLog(own.text), ...ids(aside.join('\n'))]), kept = new Set(idsOfLog(ofBranch.text))
+  const idsOfLog = text => text?.replace(/^(\S+ \S+).*$/gm, '$1').match(/(?<![^\s])(?:[0-9a-f]{40}|[0-9a-f]{64})(?![^\s])/g) ?? []
+  const mine = new Set([...(head ? [head] : []), ...idsOfLog(own.text)]), kept = new Set(idsOfLog(ofBranch.text))
   const all = [...new Set([...mine, ...kept])].filter(oid => !/^0+$/.test(oid))
   if (!all.length) return false
   // What git has thrown away already cannot get lost.
   const there = new Set((await repo.git(['cat-file', '--batch-check'], { input: `${all.join('\n')}\n` })).split('\n').map(line => line.split(' ')).filter(([, type]) => type === 'commit').map(([oid]) => oid))
   const input = [...[...mine].filter(oid => there.has(oid)), ...[...kept].filter(oid => there.has(oid)).map(oid => `^${oid}`)].map(line => `${line}\n`).join('')
-  return await repo.git(['rev-list', '--max-count=1', '--stdin', '--not', '--branches', ...remotesOf(repo).args], { input }) !== ''
+  return await repo.git(['rev-list', '--max-count=1', '--stdin', '--not', '--branches', '--tags', ...remotesOf(repo).args], { input }) !== ''
+}
+
+// Refs that are only for this worktree (refs/worktree, refs/bisect, refs/rewritten) are files in its record.
+function hasRefs(repo, folder) {
+  const { names, illegible, why } = listInside(repo.common, folder)
+  if (!names) return why !== 'missing'
+  return illegible.length > 0 || names.some(name => statInside(repo.common, `${folder}/${name}`)?.kind !== 'dir' || hasRefs(repo, `${folder}/${name}`))
+}
+
+// Is something staged there that its commit does not have? tree: that of the commit, or null without one.
+function holdsStaged({ common, head }, record, tree) {
+  const index = readInside(common, `${record}index`, { max: MAX_INDEX, buffer: true })
+  return index.ok ? treeOfIndex(index.bytes, (tree ?? head ?? '').length === 64 ? 32 : 20) !== (tree ?? '') : index.why !== 'missing'
 }
 
 // The submodules whose git folder lies in the record: a commit made there may exist nowhere else. {names, record,
@@ -110,87 +124,127 @@ const fitting = tries => tries.find(text => cleanSentence(text, MAX_TEXT) === te
 
 // ---------------------------------------------------------------- dead records
 
-async function deadOnes(ctx, records, main) {
-  const { repo } = ctx, plain = [], taken = [], away = [], holding = [], split = []
-  // The folder is gone, so only the record itself says which one it belongs to.
-  const recordAt = new Map((listInside(repo.common, 'worktrees').names ?? []).map(name => {
-    const file = readInside(repo.common, `worktrees/${name}/gitdir`, { exact: true })
-    return [file.ok ? path.dirname(path.resolve(repo.common, 'worktrees', name, file.text.replace(/\n$/, ''))) : name, `worktrees/${name}/`]
-  }))
-  for (const w of records) {
-    if (w.locked) continue // somebody said that it comes back
-    const volume = w.path.match(/^\/Volumes\/([^/]+)\//)?.[1], record = recordAt.get(w.path)
-    if (volume && !statInside('/Volumes', volume)) { away.push(w); continue }
-    const modules = record && modulesOf(ctx, record)
-    if (modules) split.push({ w, modules })
-    else if (!record || await holdsCommits(ctx, w, record)) holding.push(w)
-    else if (statInside(w.path, '.git')) taken.push(w)
-    else plain.push(w)
+// The records that `git worktree prune` can take, read as folders, because the list of git leaves some out: [{record,
+// folder, isTaken, isDouble, away, kinds, modules}]. folder: null when it names none. away: the disk that is not
+// connected, or null. isDouble: the folder is that of a worktree that is there. kinds: what may be only in the record.
+// One whose own name is no valid text is not among them: git-read.mjs does not open such a repository.
+async function deadRecords(ctx) {
+  const { repo } = ctx, there = repo.worktrees.filter(w => !w.prunable), live = new Set(there.map(w => recordOf(repo, w.path))), found = []
+  for (const name of listInside(repo.common, 'worktrees').names ?? []) {
+    const record = `worktrees/${name}/`, isIn = file => statInside(repo.common, record + file) !== null
+    // Somebody locked it: it comes back, and git leaves it alone.
+    if (live.has(record) || statInside(repo.common, `worktrees/${name}`)?.kind === 'file' || isIn('locked')) continue
+    const dotGit = readInside(repo.common, `${record}gitdir`, { exact: true }), named = dotGit.ok ? dotGit.text.trimEnd() : ''
+    const folder = named && path.dirname(path.resolve(repo.common, 'worktrees', name, named)), volume = folder && folder.match(/^\/Volumes\/([^/]+)\//)?.[1]
+    found.push({ record, folder: folder || null, away: volume && !statInside('/Volumes', volume) ? volume : null, isTaken: Boolean(folder) && statInside(folder, '.git') !== null, isDouble: there.some(w => w.path === folder) })
   }
-  const all = [...plain, ...holding, ...split.map(x => x.w), ...taken]
+  const dead = found.filter(x => !x.away)
+  const heads = dead.map(({ record }) => readInside(repo.common, `${record}HEAD`, { exact: true }).text?.match(/^(?:ref: refs\/heads\/([^\n]+)|([0-9a-f]{40,64}))\n$/))
+  const trees = dead.length ? (await repo.git(['cat-file', '--batch-check'], { input: heads.map(m => `${m ? m[2] ?? `refs/heads/${m[1]}` : 'HEAD-of-nothing'}^{tree}\n`).join('') })).split('\n').map(line => /^([0-9a-f]+) tree /.exec(line)?.[1] ?? null) : []
+  for (const [i, x] of dead.entries()) {
+    const [, branch, head] = heads[i] ?? []
+    x.modules = modulesOf(ctx, x.record)
+    x.kinds = [
+      (!heads[i] || await holdsCommits(ctx, { branch, head }, x.record)) && COMMITS, holdsStaged(repo, x.record, trees[i]) && STAGED,
+      x.modules && `submodule ${some(x.modules.names.map(name => named(name, 30)), { max: 1 })}`,
+      // git keeps one of the two and prunes the other, and nobody knows which.
+      x.isDouble && 'the place of a worktree that is there',
+    ].filter(Boolean)
+  }
+  return found
+}
+
+async function deadOnes(ctx, main) {
+  const { repo } = ctx, found = await deadRecords(ctx), away = [...new Set(found.flatMap(x => x.away ?? []))], all = found.filter(x => !x.away)
   if (!all.length) return []
-  const where = quoted(main), gone = [...plain, ...holding, ...split.map(x => x.w)], list = (some_, max) => some(some_.map(w => fileNamed(shortPlace(ctx, w), 40)), { max })
-  const says = [
-    gone.length && `${count(gone.length, 'worktree record points', 'worktree records point')} to ${gone.length === 1 ? 'a folder that is' : 'folders that are'} gone: ${list(gone)}`,
-    holding.length && `${list(holding, 1)} ${holding.length === 1 ? 'holds' : 'hold'} commits that may be on no branch`,
-    split.length && `${list(split.map(x => x.w), 1)} ${split.length === 1 ? 'holds' : 'hold'} the git data of a submodule (${some(split.flatMap(x => x.modules.names).map(name => named(name, 30)), { max: 1 })}), and a commit made there may exist nowhere else`,
-    taken.length && `${count(taken.length, 'worktree record names', 'worktree records name')} a folder that another repository uses now: ${list(taken)}`,
-  ]
-  const first = some_ => fileNamed(shortPlace(ctx, some_[0]), 24)
+  const where = quoted(main), taken = all.filter(x => x.isTaken && !x.isDouble), gone = all.filter(x => !taken.includes(x)), holding = all.filter(x => x.kinds.length)
+  const placeIn = (x, max) => fileNamed(x.folder ? shortPlace(ctx, { path: x.folder }) : x.record.slice(0, -1), max), list = (those, max, letters = 40) => some(those.map(x => placeIn(x, letters)), { max })
+  const [lost, nowhere] = [gone.filter(x => x.folder), gone.filter(x => !x.folder)]
+  const says = (max, maxHeld, letters) => [
+    lost.length && `${count(lost.length, 'worktree record points', 'worktree records point')} to ${lost.length === 1 ? 'a folder that is' : 'folders that are'} gone: ${list(lost, max, letters)}`,
+    nowhere.length && `${count(nowhere.length, 'worktree record names', 'worktree records name')} no folder: ${list(nowhere, max, letters)}`,
+    taken.length && `${count(taken.length, 'worktree record names', 'worktree records name')} a folder that another repository uses now: ${list(taken, max, letters)}`,
+    holding.length && all.length === 1 ? `it may still hold work that is nowhere else: ${holding[0].kinds.join(', ')}` : holding.length && `${holding.length} of them may still hold work that is nowhere else: ${some(holding.map(x => `${placeIn(x, letters)} (${x.kinds.join(', ')})`), { max: maxHeld })}`,
+  ].filter(Boolean).join('; ')
   // git would remove the records of these too, although the worktrees are there.
   const atRisk = repo.worktrees.filter(w => w.savedBy), isExact = where && atRisk.every(w => quoted(w.path))
   const savings = !atRisk.length ? [null] : [
     isExact && `run ${atRisk.map(w => `git -C ${where} worktree ${w.savedBy} ${quoted(w.path)}`).join(' and ')}`,
     'save each worktree that is there and that git worktree list calls prunable (git worktree repair <path>, or git worktree lock <path> when that changes nothing)',
   ].filter(Boolean)
-  const before = (rescue, saving = savings[0]) => [
-    saving, away.length && `connect the disk of ${first(away)}`, holding.length && `make a branch for the commits of ${first(holding)}`, rescue,
-  ].filter(Boolean)
-  const steps = (first, isTakenSaid = true) => [
-    gone.length && 'if you moved the folder, run git worktree repair <new path> instead',
-    gone.length && (first.length ? `else first ${first.join(', ')}, because git worktree prune removes all of them`
-      : 'else, after your yes, remove the records with git worktree prune: a record and what was staged there are lost'),
-    isTakenSaid && taken.length && `${gone.length ? 'prune leaves the records of folders that another repository uses' : 'git worktree prune leaves these records'}: delete them by hand in worktrees of the git folder`,
-  ].filter(Boolean).join('; ')
-  const ways = split.length ? rescues(split.map(x => x.modules)) : [null]
+  const split = holding.flatMap(x => x.modules ?? []), ways = split.length ? rescues(split) : [null]
+  const isFree = !holding.length && !atRisk.length && !away.length
+  const steps = (saving, look, way, isTakenSaid) => {
+    const first = [saving, away.length && `connect the ${away.length === 1 ? 'disk' : 'disks'} ${some(away.map(name => named(name, 20)))}`, look, way].filter(Boolean).join(', ')
+    return [
+      gone.length && 'if you moved the folder, run git worktree repair <new path> instead',
+      first ? `${gone.length ? 'else ' : ''}first ${first}${gone.length ? ', because git worktree prune removes all of them' : ''}`
+        : gone.length && 'else, after your yes, remove the records with git worktree prune: none of them holds a commit or a staged file that is nowhere else',
+      isTakenSaid && taken.length && `${gone.length ? 'prune leaves the records of folders that another repository uses' : 'git worktree prune leaves these records'}: ${taken.some(x => x.kinds.length) ? 'when nothing in them is needed, ' : ''}delete them by hand in worktrees of the git folder`,
+    ].filter(Boolean).join('; ')
+  }
   // What was taken over is in the next scan again, when there is no room for it here.
-  const step = fitting([true, false].flatMap(isTakenSaid => savings.flatMap(saving => ways.map(way => steps(before(way, saving), isTakenSaid)))))
+  const step = fitting([
+    ...[true, false].flatMap(isTakenSaid => savings.flatMap(saving => ways.flatMap(way => looksAt(holding).map(look => steps(saving, look, way, isTakenSaid))))),
+    'do not run git worktree prune yet: first connect the disks that are away, and save what is in the folders in worktrees of the git folder and what git worktree list calls prunable',
+  ])
+  const text = [[undefined, undefined, 40], [1, undefined, 40], [1, undefined, 24], [1, 2, 24], [1, 1, 24]].map(how => says(...how))
   return [finding({
-    check: 'worktrees', group: 'work', rule: 'dead', target: DEAD, evidence: all.map(w => ctx.hash(`worktree ${w.path}`)), count: all.length, cls: 'convenient', fix: 'prune-worktrees',
-    text: says.filter(Boolean).join('; '), fixFacts: { steps: step, ...(plain.length && !before(ways[0]).length && where && { command: `git -C ${where} worktree prune` }) },
+    check: 'worktrees', group: 'work', rule: 'dead', target: DEAD, count: all.length, cls: 'convenient', fix: 'prune-worktrees', text: text.find(one => one.length <= MAX_TEXT) ?? text.at(-1),
+    // What the step depends on is in it: a record in which something was found is another matter.
+    evidence: all.map(x => ctx.hash(`worktree ${x.folder ?? x.record} ${JSON.stringify([x.kinds, x.isTaken, isFree])}`)),
+    fixFacts: { steps: step, ...(gone.length && isFree && where && { command: `git -C ${where} worktree prune` }) },
   })]
+}
+
+// How to look at what these records hold, the best wording first. git gets the record by name, because the folder
+// from which it would find it is gone. For a submodule there is a step of its own.
+function looksAt(holding) {
+  const those = holding.filter(x => x.isDouble || x.kinds.includes(COMMITS) || x.kinds.includes(STAGED)), git = 'git --git-dir=<folder>'
+  if (!those.length) return [null]
+  const has = kind => those.some(x => x.kinds.includes(kind)), folders = those.map(x => quoted(x.record.slice(0, -1))), log = 'log -g HEAD --', staged = 'diff --cached --name-status'
+  const long = [
+    has(COMMITS) && `${git} ${log} and ${git} for-each-ref name commits (make a branch for those on none)`, has(STAGED) && `${git} ${staged} names staged files`,
+  ].filter(Boolean).join(', '), short = `with ${git} ${log} and ${staged}`
+  return [
+    ...[folders.every(Boolean) && some(folders, { max: Infinity }), 'each folder in worktrees that is named here'].filter(Boolean)
+      .flatMap(places => [`in the git folder look at ${places}${long && `: ${long}`}`, `in the git folder look at ${places} ${short}`]),
+    `look at each folder in worktrees (git --git-dir=<it> ${log}, diff --cached)`,
+  ]
 }
 
 const shortPlace = ({ home }, { path: folder }) => (folder.startsWith(`${home}/`) ? `~${folder.slice(home.length)}` : folder)
 
 // ---------------------------------------------------------------- left over
 
-// {findings, isUnsure}
+// {findings, isUnsure}. isUnsure: an earlier line stays, because none of them could be read or compared. Only while each
+// is on a branch: that line can have a command, which would take new commits on a detached HEAD with it.
 async function leftOver(ctx, linked, main, target) {
   const orca = orcaFolders(ctx), found = []
-  let isUnsure = false
-  const idle = linked.filter(w => !w.path.includes('/.claude/worktrees/') && !isInside(w.path, orca)).map(w => ({ w, idle: idleFor(ctx, w) })).filter(x => x.idle >= IDLE)
+  let unsure = 0
+  const own = linked.filter(w => !w.path.includes('/.claude/worktrees/') && !isInside(w.path, orca))
+  const idle = own.map(w => ({ w, idle: idleFor(ctx, w) })).filter(x => x.idle >= IDLE)
   await Promise.all(idle.map(async x => {
     let status
     try { status = await statusOf(ctx, x.w) } catch (e) {
       if (typeof e?.code !== 'number' && e?.code !== 'UNSAFE_CONFIG') throw e
-      isUnsure = true // unreadable, and `uncommitted` says so
+      if (x.w.branch) unsure++ // unreadable, and `uncommitted` says so
       return
     }
     if (!status.isClean) return
     const { w } = x, work = await unpushedWork(ctx), record = recordOf(ctx.repo, w.path)
-    if (work.state === 'known' && w.head && work.mayBeLost(w.head)) { isUnsure ||= work.isUnsure(w.head); return }
+    if (work.state === 'known' && w.head && work.mayBeLost(w.head)) { if (w.branch && work.isUnsure(w.head)) unsure++; return }
     const [commits, ignored, linked] = await Promise.all([holdsCommits(ctx, w, record), ignoredIn(ctx, w), submodulesIn(ctx, w)])
     // git removes none with a submodule in it, and for git the folder for their git data is enough, even an empty one.
     const isRefused = linked.length > 0 || statInside(ctx.repo.common, `${record}modules`) !== null
     found.push({ ...x, record, isKnown: work.state === 'known' || !w.head, commits, ignored, modules: modulesOf(ctx, record), linked, isRefused })
   }))
-  if (!found.length) return { findings: [], isUnsure }
+  if (!found.length) return { findings: [], isUnsure: unsure > 0 && unsure === own.length }
   const inUse = await foldersInUse(ctx)
   const all = found.sort((a, b) => b.idle - a.idle || (a.w.path < b.w.path ? -1 : 1))
     .map(x => ({ ...x, label: x.w.locked ? 'locked' : inUse?.some(folder => `${folder}/`.startsWith(`${x.w.path}/`)) ? 'in use' : '' }))
   const free = all.filter(x => !x.label)
-  return { findings: free.length ? [leftOverFinding(ctx, { free, all, inUse, main, target })] : [], isUnsure }
+  return { findings: free.length ? [leftOverFinding(ctx, { free, all, inUse, main, target })] : [], isUnsure: false }
 }
 
 function leftOverFinding(ctx, { free, all, inUse, main, target }) {
@@ -221,7 +275,7 @@ function leftOverFinding(ctx, { free, all, inUse, main, target }) {
   const lookAt = isShort => refused.length > 0 && `look at ${own}changes in ${isMany ? `${isShort ? '' : 'the '}submodules` : 'the submodule'}`
   const first = (rescue, isShort) => [
     !inUse && (isShort ? 'see if a program runs there' : 'look whether a program still works there'),
-    shown.some(x => x.commits) && (isShort ? 'make a branch for commits on none' : 'make a branch for the commits that are on none (git log -g in that folder names them)'),
+    shown.some(x => x.commits) && (isShort ? 'make a branch for commits on none' : 'make a branch for the commits that are on none (git log -g and git for-each-ref in that folder name them)'),
     rescue, lookAt(isShort), shown.some(x => x.ignored.length) && (isShort ? 'copy ignored files that you need' : 'copy the ignored files that you still need, because they go too'),
   ].filter(Boolean)
   const byForce = isShort => (!refused.length ? '' : shown.length === 1 ? ' --force (git asks for it when there is a submodule)' : isShort ? ', --force for a submodule (git asks)' : ', and with --force where a submodule is (git asks for it)')
@@ -229,7 +283,9 @@ function leftOverFinding(ctx, { free, all, inUse, main, target }) {
   const steps = (way, isShort) => `${first(way).length ? `first ${first(way, isShort).join('; ')}; then, ` : ''}after your yes, remove ${shown.length === 1 ? 'it' : isShort ? 'these' : 'the ones named here'} with git worktree remove${byForce(isShort)}`
   const [where, folder] = [quoted(main), quoted(shown[0].w.path)]
   return finding({
-    check: 'worktrees', group: 'work', rule: 'left-over', target, evidence: shown.map(x => ctx.hash(`worktree ${x.w.path}`)), count: free.length, cls: 'convenient', fix: 'prune-worktrees', text,
+    check: 'worktrees', group: 'work', rule: 'left-over', target, count: free.length, cls: 'convenient', fix: 'prune-worktrees', text,
+    // All that the step depends on is in it. Else an earlier step, with a command, could come back as the one of today.
+    evidence: shown.map(x => ctx.hash(`worktree ${x.w.path} ${JSON.stringify([x.w.head, x.commits, x.isRefused, x.isKnown, submodulesOf(x), x.ignored.length > 0, inUse !== null])}`)),
     fixFacts: {
       steps: fitting([false, true].flatMap(isShort => ways.map(way => steps(way, isShort)))),
       ...(inUse && shown.length === 1 && clear.length === 1 && where && folder && { command: `git -C ${where} worktree remove ${folder}` }),
@@ -240,8 +296,8 @@ function leftOverFinding(ctx, { free, all, inUse, main, target }) {
 // The submodules that are filled there: [{name, isWhole}]. isWhole: its git folder is in it, and goes with it.
 async function submodulesIn({ repo }, w) {
   const files = []
-  await repo.gitIn(w.path, ['ls-files', '--stage', '-z'], { onStdout: byNul(entry => { if (entry.startsWith('160000 ')) files.push(textOf(entry.slice(entry.indexOf('\t') + 1))) }) })
-  return files.map(name => ({ name, inside: statInside(w.path, `${name}/.git`) })).filter(x => x.inside).map(({ name, inside }) => ({ name, isWhole: inside.kind === 'dir' }))
+  await repo.gitIn(w.path, ['ls-files', '--stage', '-z'], { onStdout: byNul(entry => { if (entry.startsWith('160000 ')) files.push(entry.slice(entry.indexOf('\t') + 1)) }) })
+  return files.map(file => ({ name: textOf(file), inside: isText(file) ? statInside(w.path, `${textOf(file)}/.git`) : { kind: 'dir' } })).filter(x => x.inside).map(({ name, inside }) => ({ name, isWhole: inside.kind === 'dir' }))
 }
 
 // What git ignores there and nothing makes again: it exists nowhere else, and goes with the folder.
@@ -269,10 +325,11 @@ function idleFor({ repo, now }, w) {
 
 // The working folders of this user's processes, or null when nobody can say.
 async function foldersInUse(ctx) {
-  const { stdout, timedOut, missing } = await ctx.tool('lsof', ['-a', '-u', String(process.getuid()), '-d', 'cwd', '-Fpn'], { timeoutMs: LSOF_MS })
-  // It can end with an error and still have a list. A whole one has this process in it.
+  const { stdout, stderr, code, signal, timedOut, missing } = await ctx.tool('lsof', ['-a', '-u', String(process.getuid()), '-d', 'cwd', '-Fpn'], { timeoutMs: LSOF_MS })
+  // It can end with 1 and still have a list, but then it has nothing to complain about. A whole one ends with a line
+  // end and has this process in it.
   const lines = stdout.split('\n')
-  if (missing || timedOut || !lines.includes(`p${process.pid}`)) return null
+  if (missing || timedOut || signal || (code !== 0 && stderr.trim()) || lines.at(-1) !== '' || !lines.includes(`p${process.pid}`)) return null
   return lines.filter(line => line.startsWith('n')).map(line => unescaped(line.slice(1)))
 }
 

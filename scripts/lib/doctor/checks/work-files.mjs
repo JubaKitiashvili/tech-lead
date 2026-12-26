@@ -3,20 +3,22 @@
 // worktree of the repository. Each worktree is a target of its own, whichever one is scanned.
 //
 // statusOf(ctx, worktree) -> Promise<Status>, made once per scan and worktree:
-//   {isClean        nothing changed, nothing untracked, nothing hidden: as `git worktree remove` sees it
+//   {isClean        known for sure: nothing changed, nothing untracked, nothing hidden
 //    changed        [{path, oid, isStaged, isMoved}]: tracked and not deleted, no .DS_Store. oid: the staged version. isStaged:
 //                   only that one is left. isMoved: nothing but its name is new, as after `git mv`
 //    filtered       [path]: look changed, but a filter (Git LFS) decides that, and the scan runs none
 //    untracked      [path], at most MAX_LOOKS, and `untrackedCount`: without folders and files of tools
 //    made, madeIn   number of untracked files that tools wrote, and [name] of a few of their folders
 //    nested         [path]: untracked folders that are repositories of their own
-//    hidden         number of files on disk that git was told not to look at}
+//    hidden         number of files on disk that git was told not to look at
+//    illegible      number of such files whose name is no valid text, so that nobody can look for them
+//    isUnread       git complained: it could not open a folder, for example}
 //   Paths are latin1, one character per byte.
 import path from 'node:path'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { finding } from '../finding.mjs'
 import { readInside, statInside } from '../read.mjs'
-import { byNul, count, fileNamed, named, OLD, placeOf, QUICK, quoted, RECENT, shared, since, some, textOf } from './work-common.mjs'
+import { byNul, count, fileNamed, isText, named, OLD, placeOf, QUICK, quoted, RECENT, shared, since, some, textOf } from './work-common.mjs'
 
 const STATUS = ['status', '--porcelain=v2', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=dirty']
 // What tools write for themselves. Not dist, build or tmp: people keep work of their own there. A link
@@ -27,6 +29,8 @@ const MADE_BY_AGENTS = /(?:^|\/)(\.(?:claude|codex|agents|cursor|gemini|opencode
 const MADE_FILE = /(?:^|\/)(\.DS_Store)$|\.(?:log|pyc)$/
 // The Finder writes it anew whenever a folder is looked at. Of all that tools write only this is no work when git tracks it too.
 const FINDER = /(?:^|\/)\.DS_Store$/
+// Not the hints of git: one of them is about a setting that the scan makes.
+const COMPLAINT = /^(?!hint:)./m
 const MAX_LOOKS = 40000
 const LOOKS_PER_TURN = 500
 const MAX_EVIDENCE = 200
@@ -61,7 +65,8 @@ async function readStatus(ctx, { path: folder }) {
   })
   const hiddenFiles = []
   const onFile = byNul(entry => { if (/^[a-zS] /.test(entry)) hiddenFiles.push(entry.slice(2)) })
-  await Promise.all([repo.gitIn(folder, STATUS, { onStdout: onStatus }), repo.gitIn(folder, ['ls-files', '-v', '-z'], { onStdout: onFile })])
+  let isUnread = false
+  await Promise.all([repo.gitIn(folder, STATUS, { onStdout: onStatus, onWarnings: text => { isUnread = COMPLAINT.test(text) } }), repo.gitIn(folder, ['ls-files', '-v', '-z'], { onStdout: onFile })])
 
   const underFilter = new Set()
   if (changed.length) {
@@ -76,14 +81,15 @@ async function readStatus(ctx, { path: folder }) {
     })
   }
   // A sparse checkout marks what it left out in the same way; that is not on the disk.
-  let hidden = 0
+  let hidden = 0, illegible = 0
   for (const [i, file] of hiddenFiles.entries()) {
     if (i % LOOKS_PER_TURN === 0) await turn(ctx)
-    if (statInside(folder, textOf(file))) hidden++
+    if (!isText(file)) illegible++
+    else if (statInside(folder, textOf(file))) hidden++
   }
   return {
-    isClean: entries === 0 && hidden === 0, changed: changed.filter(c => !underFilter.has(c.path)).map(({ isAdded, ...c }) => ({ ...c, isMoved: isAdded && deleted.has(c.oid) })),
-    made, madeIn: [...madeIn], filtered: [...underFilter], untracked, untrackedCount, nested, hidden,
+    isClean: entries === 0 && hidden === 0 && illegible === 0 && !isUnread, changed: changed.filter(c => !underFilter.has(c.path)).map(({ isAdded, ...c }) => ({ ...c, isMoved: isAdded && deleted.has(c.oid) })),
+    made, madeIn: [...madeIn], filtered: [...underFilter], untracked, untrackedCount, nested, hidden, illegible, isUnread,
   }
 }
 
@@ -124,6 +130,8 @@ export const uncommitted = {
         })
       }
       if (doubt.tooMany) notChecked.push({ reason: 'too-many', kind: 'needs-you', text: `${count(doubt.tooMany, 'file')} in ${placeOf(ctx, worktree.path)} that git does not know were too many to read all their dates` })
+      if (doubt.isUnread) notChecked.push({ reason: 'not-read', kind: 'needs-you', text: `git status could not read all of ${placeOf(ctx, worktree.path)}, a folder that may not be opened for example, so nobody knows if there is uncommitted work in it` })
+      if (doubt.illegible) notChecked.push({ reason: 'names', kind: 'needs-you', text: `${count(doubt.illegible, 'file')} in ${placeOf(ctx, worktree.path)} ${doubt.illegible === 1 ? 'is' : 'are'} hidden from git status and ${doubt.illegible === 1 ? 'has a name that is' : 'have names that are'} no valid text, so nobody knows if there is a change in ${doubt.illegible === 1 ? 'it' : 'them'}` })
       if (doubt.undated) notChecked.push({ reason: 'no-date', kind: 'needs-you', text: `${count(doubt.undated, 'uncommitted file')} in ${placeOf(ctx, worktree.path)}: the date could not be read` })
     }
     const own = await ownRepositories(ctx, read)
@@ -134,14 +142,14 @@ export const uncommitted = {
     const madeIn = [...new Set(read.flatMap(look => look.doubt.madeIn))].sort()
     add(made, `${count(made, 'file')} that git does not know ${made === 1 ? 'was' : 'were'} left out, because tools write such files${madeIn.length ? `: in ${some(madeIn.map(name => named(textOf(name))))}` : ''}`)
     return {
-      done: read.filter(({ doubt, findings }) => findings.length || !(doubt.undated || doubt.tooMany || doubt.filtered.length)).map(({ worktree, findings }) => ({ target: targetOf(worktree), findings })),
+      done: read.filter(({ doubt, findings }) => findings.length || !(doubt.undated || doubt.tooMany || doubt.filtered.length || doubt.isUnread || doubt.illegible)).map(({ worktree, findings }) => ({ target: targetOf(worktree), findings })),
       // A worktree whose folder is gone may be on a disk that is not connected.
       targets: repo.worktrees.map(targetOf), notChecked, collapsed,
     }
   },
 }
 
-// {findings, doubt: {filtered, undated, hidden, tooMany, made, madeIn}, nested}
+// {findings, doubt: {filtered, undated, hidden, illegible, isUnread, tooMany, made, madeIn}, nested}
 async function lookAt(ctx, worktree) {
   const status = await statusOf(ctx, worktree)
   const changed = await datesOf(ctx, worktree, status.changed), fresh = await datesOf(ctx, worktree, status.untracked.map(file => ({ path: file })))
@@ -150,7 +158,7 @@ async function lookAt(ctx, worktree) {
   return {
     findings: [f, putAside(ctx, worktree)].filter(Boolean), nested: status.nested,
     doubt: {
-      filtered: filtered.old.map(x => x.path), undated: changed.undated + fresh.undated, hidden: status.hidden, made: status.made, madeIn: status.madeIn,
+      filtered: filtered.old.map(x => x.path), undated: changed.undated + fresh.undated, hidden: status.hidden, illegible: status.illegible, isUnread: status.isUnread, made: status.made, madeIn: status.madeIn,
       tooMany: status.untrackedCount > status.untracked.length && !fresh.old.length ? status.untrackedCount : 0,
     },
   }
@@ -162,7 +170,7 @@ async function datesOf(ctx, { path: folder }, files) {
   let newest = -Infinity, undated = 0
   for (const [i, { path: file, oid, isStaged, isMoved }] of files.entries()) {
     if (i % LOOKS_PER_TURN === 0) await turn(ctx)
-    const st = isStaged ? objectOf(ctx, oid) ?? indexOf(ctx, folder) : isMoved ? indexOf(ctx, folder) : statInside(folder, textOf(file))
+    const st = isStaged ? objectOf(ctx, oid) ?? indexOf(ctx, folder) : isMoved ? indexOf(ctx, folder) : isText(file) ? statInside(folder, textOf(file)) : { mtimeMs: null }
     if (!st) continue
     if (st.mtimeMs === null) { undated++; continue }
     newest = Math.max(newest, st.mtimeMs)
