@@ -412,9 +412,10 @@ function isPattern(user, value, options) {
 
 // scheme://user:password@host. The rest of the address is only looked at, not consumed, and ends
 // before the next ://, so each part of the text is read once.
-// In a path (isPath) one slash is enough. There an address has a limit, because the next one may begin in it.
+// In a path (isPath) one slash is enough, the scheme can be the end of any name, and the user can be an address (`me@x.io`).
+// There an address has a limit, because the next one may begin in it.
 const URL_LOGIN = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}:\/\/([^\s:/@"'`<>]{0,128}):(?=((?:(?!:\/\/)(?:[^\s"'`]|["'`](?=[\w%])))+))/gi
-const PATH_LOGIN = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}:\/{1,2}([^\s:/@"'`<>]{0,128}):(?=((?:[^\s"'`]|["'`](?=[\w%])){1,500}))/gi
+const PATH_LOGIN = /:\/{1,2}([^\s:/"'`<>]*):(?=((?:[^\s"'`]|["'`](?=[\w%])){1,500}))/g
 function* urlPasswords(text, options) {
   for (const m of text.matchAll(options.isPath ? PATH_LOGIN : URL_LOGIN)) {
     const [, user, address] = m

@@ -384,7 +384,14 @@ test('an address with a password in a path: one slash or two', () => {
     assert.match(cleanPath(p), shown)
     assert.equal(sharesPiece(cleanPath(p), PASS, 4), false)
   }
-  for (const p of ['mirror/https:/db.acme.dev:8080/x@2x.png', 'mirror/https:/db.acme.dev/pkg@1.0.0/x', 'C:/Users/me@home/x']) assert.equal(cleanPath(p), p)
+  // Whatever stands before it in the same folder name, and an address as the name of the user.
+  for (const front of ['', '7', '2024-', '.', '-', '_', 'copy-of-the-old-company-repositories-', 'v1.2+', 'a'.repeat(120)]) for (const scheme of ['https', 'postgres', '']) for (const slash of ['/', '//']) for (const user of ['me', '', 'me@x.io', '@me', 'u'.repeat(140)]) {
+    const start = `mirror/${front}${scheme}:${slash}${user}:`, shown = cleanPath(`${start}${PASS}@h.dev/notes.js`, 4000)
+    assert.ok(shown.endsWith('@h.dev/notes.js') && /<secret [^>]*>@h\.dev/.test(shown), `${front} ${scheme} ${slash} ${user}`)
+    assert.equal(sharesPiece(shown, PASS, 4), false, start)
+    assert.equal(sharesPiece(cleanSentence(`'${start}${PASS}@h.dev/notes.js' holds it`), PASS, 4), false, start)
+  }
+  for (const p of ['mirror/https:/me@x.io:8080/x@2x.png', 'notes:/2024/a:b/c@d.md', 'mirror/https:/db.acme.dev:8080/x@2x.png', 'mirror/https:/db.acme.dev/pkg@1.0.0/x', 'C:/Users/me@home/x']) assert.equal(cleanPath(p), p)
 })
 
 test('a sentence keeps the names that stand in quotes, and masks all else as cleanText does', () => {
@@ -466,7 +473,7 @@ test('time grows with the length, also for hostile text', () => {
   // Only whole pieces, and an even number: one quote more or less can double what there is to read.
   const fill = (piece, size) => piece.repeat(2 * Math.ceil(size / piece.length / 2)), size = 32 * 1024
   const near = ['a', 'A', '0', '-', '_', '=', '.', '/', '\\', '"', "'", '%', '$', ' ', '\n', '\u200b', '\u001b[', 'a_', 'a.', 'a-', 'aB', 'A1', 'a1', '%41', '\\"', '"+"', '${', '$(', '{{',
-    'eyJ', 'eyJaaaaaaaa.', 'a://', 'a://b:', 'a://b:c@', 'a:/b:c', 'a:/b:', 'https://u:p', '://', 'curl ', 'curl -u ', 'curl -u a:b ', ' -u a:b', 'bearer ', 'token=', 'token="', "token=\\'", 'token= ', 'token=a&', 'token: ',
+    'eyJ', 'eyJaaaaaaaa.', 'a://', 'a://b:', 'a://b:c@', 'a:/b:c', 'a:/b:', ':/', ':/@', ':/@:', ':/a@b:c@', 'https://u:p', '://', 'curl ', 'curl -u ', 'curl -u a:b ', ' -u a:b', 'bearer ', 'token=', 'token="', "token=\\'", 'token= ', 'token=a&', 'token: ',
     'token=1a2b3c4d ', '--token ', 'password', 'sshpass -p ', 'aws_secret_access_key', 'aws_secret_access_key=', 'secret_', 'sk' + '-', 'sk' + '-ant-', 'gh' + 'p_', 'SG' + '.a', 'dp' + '.st.', 'xo' + 'xb-', '1:', '12345678:AA',
     'token==', 'A="', 'A="\\"\n', 'TOKEN=\\\n', 'TOKEN="a\n', 'TOKEN=a\n', "TOKEN='\\'\n", 'gh' + 's_1_eyJ', 'gh' + 's_1_eyJaaaaaaaaaaaa.', 'xo' + 'xd-%2B', 'curl -x a -H "', 'curl -u a: b ', 'curl \\\n', '$A ', '#a:', 'curl "', "curl '\n", 'curl a"b"', 'curl $(', 'curl $(a(', 'curl ${', 'curl a\\ b', 'curl -u"a:b"', 'curl `', 'curl "\\"\n', '"\'`', 'TOKEN=a"b,', 'TOKEN=a",\'; ', '"TOKEN=a"b', '\\\\"', 'TOKEN="\\\\"', '--token a" ', 'a(', 'curl $(curl ', 'curl;', 'curl a && ', ')', '$(', '<(', '>', '&', "'a' ", '"a"b', '\\\\', '`a` ', '-u a:b ', '"$(', 'curl "$(', 'curl "$(curl -u a:b', 'curl "$(\n', 'curl <(', 'curl "a\nb" ', 'curl "a\n', "curl 'a\n", '"curl ', '"curl a" ', "'curl \\'a", '"curl \\\\n', 'curl \\"a ', ' \\"a\\"', 'curl a:*)', 'curl > ', '"${$(', '${', '"$(a) ', '`"$(', "export A='\\", "TOKEN='\\' ", 'token: string ',
     MARK('BEGIN', 'PGP ').replace('KEY', 'KEY BLOCK') + '\nlQ', MARK('BEGIN'), MARK('BEGIN') + '\n', MARK('BEGIN') + '\\n' + made(64), MARK('END'), '-----BEGIN A ', '<secret 1 chars ',
