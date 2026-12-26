@@ -593,6 +593,39 @@ test('a lockfile that git ignores is read; a manifest without a lockfile, or out
   assert.deepEqual([inside.findings, inside.notChecked, inside.sent], [[], [], []])
 })
 
+test('dependencies of tools without a lockfile that the doctor reads are named, all of them in one line, and only while no lockfile of theirs is there', async t => {
+  const quiet = async files => { const { findings, open, sent, quiet: said } = await look(t, makeRepo(t, { files })); assert.deepEqual([findings, open, sent], [[], [], []]); return said }
+  const manifests = {
+    'pom.xml': '<project><dependencies><dependency><artifactId>a</artifactId></dependency></dependencies></project>', 'mix.lock': '%{}\n', 'mix.exs': 'defp deps do\n', 'setup.py': "setup(install_requires=['a'])\n", 'setup.cfg': '[options]\ninstall_requires =\n  a\n',
+    Pipfile: '[packages]\na = "*"\n', 'Cargo.toml': '[dependencies]\na = "1"\n', Gemfile: "gem 'a'\n", 'composer.json': '{"require":{"a/b":"1"}}',
+  }
+  const line = names => `the dependencies in ${names} were not checked for known vulnerabilities: there is no lockfile that the doctor reads`
+  for (const [file, text] of Object.entries(manifests)) assert.deepEqual((await quiet({ [`api/${file}`]: text })).map(n => [n.reason, n.text]), [['no-lockfile', line(`'api/${file}'`)]], file)
+  const all = await quiet({ ...manifests, 'package.json': projectOf({ a: '1.0.0' }) })
+  assert.deepEqual(all.map(n => n.reason), ['no-lockfile'])
+  assert.match(all[0].text, /^the dependencies in .* and \d+ more were not checked/)
+  assert.deepEqual((await quiet({ 'build.gradle': 'x\n' })).map(n => n.reason), ['gradle'])
+  // With the lockfile of the tool, here or further up, that one is named and the manifest is not.
+  for (const [file, lock, reason] of [['Pipfile', 'Pipfile.lock', 'pipenv'], ['Cargo.toml', 'Cargo.lock', 'cargo'], ['Gemfile', 'Gemfile.lock', 'ruby'], ['composer.json', 'composer.lock', 'composer']]) {
+    assert.deepEqual((await quiet({ [`api/${file}`]: manifests[file], [lock]: 'x\n' })).map(n => n.reason), [reason], file)
+    assert.deepEqual((await quiet({ [file]: manifests[file], [`other/${lock}`]: 'x\n' })).map(n => n.reason).sort(), [reason, 'no-lockfile'].sort(), file)
+  }
+  const { quiet: beside } = await look(t, shop(t, 'uv', { Pipfile: manifests.Pipfile }))
+  assert.ok(beside.some(n => n.text === line("'Pipfile'")), 'uv.lock says nothing about a Pipfile')
+  assert.deepEqual((await quiet({ 'mix.exs': manifests['mix.exs'], 'mix.lock': '%{}\n' })).map(n => n.text), [line("'mix.lock'")])
+  // What names no dependency, and what is a test.
+  assert.deepEqual(await quiet({ 'setup.cfg': '[flake8]\nmax-line-length = 100\n', 'setup.py': 'from setuptools import setup\nsetup()\n', 'Cargo.toml': '[package]\nname = "a"\n', 'composer.json': '{"name":"a/b"}', 'pom.xml': '<project/>', 'tests/a/pom.xml': manifests['pom.xml'], 'node_modules/a/Gemfile': 'x\n' }), [])
+})
+
+test('pyproject.toml: every place that can hold dependencies counts, and a file that is not understood too', async t => {
+  const head = '[build-system]\nrequires = ["hatchling"]\n[project]\nname = "x"\n', named = async text => (await look(t, makeRepo(t, { files: { 'pyproject.toml': text } }))).quiet.map(n => n.reason)
+  for (const text of [
+    `${head}dependencies = ["a"]\n`, `${head}dependencies = [ # why\n  "a",\n]\n`, `${head}dependencies = [\n  # why\n  'a'\n]\n`, `${head}[project.optional-dependencies]\nweb = ["a"]\n`, `${head}[dependency-groups]\ndev = ["a"]\n`, 'dependency-groups = { dev = ["a"] }\n', 'project.dependencies = ["a"]\n',
+    '[tool.uv]\ndev-dependencies = ["a"]\n', '[tool.pdm.dev-dependencies]\ntest = ["a"]\n', '[tool.poetry.dependencies]\na = "1"\n', '[tool.poetry.group.dev.dependencies]\na = "1"\n', '[tool.poetry.dev-dependencies]\na = "1"\n', `<<<<<<< HEAD\n${head}dependencies = ["a"]\n`,
+  ]) assert.deepEqual(await named(text), ['no-lockfile'], text)
+  for (const text of [head, `${head}dependencies = []\n`, `${head}dependencies = [ # none\n]\n[project.optional-dependencies]\nweb = []\n[dependency-groups]\n`, `${head}description = "dependencies = ['a']"\n`, `${head}# dependencies = ["a"]\n`, '[tool.ruff]\nline-length = 100\n']) assert.deepEqual(await named(text), [], text)
+})
+
 // ---------------------------------------------------------------- the whole command
 
 test('the whole command: all checks together, --allow-npm-names, --offline', t => {

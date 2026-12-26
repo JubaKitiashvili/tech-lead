@@ -14,11 +14,13 @@ import path from 'node:path'
 import { askNpm, askOsv, SEVERITIES } from '../advisories.mjs'
 import { finding } from '../finding.mjs'
 import { LOCKFILES, lockVersion, readLock } from '../lockfiles.mjs'
+import { entriesOf, isTable, own } from '../manifests.mjs'
 import { readInside, statInside } from '../read.mjs'
 import { registriesOf } from '../registries.mjs'
 import { cleanText } from '../secrets.mjs'
 import { isTestPath } from '../test-paths.mjs'
 import { NPM, PYTHON } from '../versions.mjs'
+import { readToml } from '../yaml-toml.mjs'
 import { hereTarget, pause, SECURITY } from './config-common.mjs'
 import { count, fileNamed, named, some } from './work-common.mjs'
 
@@ -37,7 +39,15 @@ const YES = 'npm-names'
 const { dirname, basename, join } = path.posix
 const timeout = () => Object.assign(new Error('the time is over'), { code: 'TIMEOUT' })
 const IN_PACKAGES = /(?:^|\/)node_modules\//
-const MANIFESTS = { 'package.json': 'js', 'pyproject.toml': 'python' }
+// family: any lockfile of the same family covers it. lock: only this one does; without both, none that the doctor knows.
+// mayHave: whether a text can name dependencies
+const MANIFESTS = {
+  'package.json': { family: 'js', mayHave: text => /"(?:devD|optionalD|d)ependencies"\s*:\s*\{\s*"/.test(text) }, 'pyproject.toml': { family: 'python', mayHave: hasPythonDependencies },
+  'setup.py': { family: 'python', mayHave: text => REQUIRES.test(text) }, 'setup.cfg': { family: 'python', mayHave: text => REQUIRES.test(text) }, Pipfile: { lock: 'Pipfile.lock', mayHave: text => /packages/.test(text) },
+  'Cargo.toml': { lock: 'Cargo.lock', mayHave: text => /dependencies/.test(text) }, Gemfile: { lock: 'Gemfile.lock', mayHave: () => true }, 'composer.json': { lock: 'composer.lock', mayHave: text => /"require/.test(text) },
+  'mix.exs': { lock: 'mix.lock', mayHave: () => true }, 'mix.lock': { mayHave: () => true }, 'pom.xml': { mayHave: text => /dependency|plugin|parent/.test(text) },
+}
+const REQUIRES = /(?:install|setup|tests|extras)_require/
 const FAMILY = { npm: 'js', pnpm: 'js', uv: 'python' }
 // With its dashes half of all these ids look like a secret, and cleaning masks them.
 const idOf = ({ id }) => (id.startsWith('GHSA-') ? id.replaceAll('-', ' ') : id)
@@ -52,7 +62,7 @@ const plural = (n, one, more) => (n === 1 ? one : more)
 // All files of the project outside node_modules, and lockfiles beside a manifest that git ignores.
 async function filesOf(ctx) {
   const { tracked, untracked } = await ctx.files(), files = new Set([...tracked.map(f => f.path), ...untracked].filter(file => !IN_PACKAGES.test(file)))
-  const folders = new Set([...files].filter(file => Object.hasOwn(MANIFESTS, basename(file))).map(dirname))
+  const folders = new Set([...files].filter(file => manifestAt(file)?.family).map(dirname))
   let n = 0
   for (const folder of folders) {
     if (n++ % PER_TURN === 0) await pause(ctx)
@@ -65,14 +75,26 @@ const locksIn = (ctx, files) => files.filter(file => Object.hasOwn(LOCKFILES, ba
 
 const upwards = folder => (folder === '.' ? ['.'] : [folder, ...upwards(dirname(folder))])
 
-// Manifests that name dependencies, without those of tests and examples.
+const manifestAt = file => (Object.hasOwn(MANIFESTS, basename(file)) ? MANIFESTS[basename(file)] : undefined)
+
+// Manifests that name dependencies, without those of tests and examples. One that is there and cannot be read may name some.
 function* withDependencies(ctx, files) {
   for (const file of files) {
-    const family = Object.hasOwn(MANIFESTS, basename(file)) ? MANIFESTS[basename(file)] : null
-    if (!family || isTestPath(file)) continue
-    const { ok, text } = readInside(ctx.repo.top, file)
-    if (ok && /"(?:devD|optionalD|d)ependencies"\s*:\s*\{\s*"|^[ \t]*dependencies[ \t]*=[ \t]*\[\s*["']|^\[tool\.poetry\.dependencies\]/m.test(text)) yield { file, folder: dirname(file), family }
+    const manifest = manifestAt(file)
+    if (!manifest || isTestPath(file)) continue
+    const { ok, text, why } = readInside(ctx.repo.top, file)
+    if (ok ? manifest.mayHave(text) : why !== 'missing') yield { file, folder: dirname(file), family: manifest.family, lock: manifest.lock }
   }
+}
+
+// In the project, its extras and groups, and what uv, PDM and Poetry have besides.
+function hasPythonDependencies(text) {
+  const { data, unknown } = readToml(text), project = own(data, 'project'), tool = name => own(own(data, 'tool'), name)
+  if (unknown.length) return /dependenc/.test(text)
+  const holds = x => (Array.isArray(x) ? x.length > 0 : isTable(x) && Object.keys(x).length > 0)
+  const lists = [own(project, 'optional-dependencies'), own(data, 'dependency-groups'), own(tool('pdm'), 'dev-dependencies')].flatMap(table => entriesOf(table).map(([, list]) => list))
+  const groups = entriesOf(own(tool('poetry'), 'group')).map(([, group]) => own(group, 'dependencies'))
+  return [own(project, 'dependencies'), own(tool('uv'), 'dev-dependencies'), own(tool('poetry'), 'dependencies'), own(tool('poetry'), 'dev-dependencies'), ...lists, ...groups].some(holds)
 }
 
 // ---------------------------------------------------------------- one lockfile
@@ -410,9 +432,9 @@ const otherLockfiles = {
       const { version, isRead } = ok ? lockVersion(kind, text) : {}
       if (version && !isRead) add(`${kind}-version`, `the packages in ${fileNamed(file)} were not checked for known vulnerabilities: the doctor does not read version ${version.slice(0, 10)} of this format`)
     }
-    const covered = locksByFolder(files)
-    const left = [...withDependencies(ctx, files)].filter(({ folder, family }) => !upwards(folder).some(at => covered.has(`${family} ${at}`)))
-    if (left.length) add('no-lockfile', `the dependencies in ${some(left.map(({ file }) => fileNamed(file)))} were not checked for known vulnerabilities: there is no lockfile`)
+    const covered = locksByFolder(files), all = new Set(files), isCovered = ({ folder, family, lock }) => upwards(folder).some(at => (family ? covered.has(`${family} ${at}`) : lock && all.has(join(at, lock))))
+    const left = [...withDependencies(ctx, files)].filter(manifest => !isCovered(manifest))
+    if (left.length) add('no-lockfile', `the dependencies in ${some(left.map(({ file }) => fileNamed(file)))} were not checked for known vulnerabilities: there is no lockfile that the doctor reads`)
     return { done: [], targets: [], notChecked }
   },
 }
