@@ -11,6 +11,7 @@
 //   take from this call on, in real time.
 // For run.mjs: insideOf(ctx) -> the scan behind a ctx from openScan; its end() ends that ctx. contextFor(scan, {timeoutMs,
 //   needsNetwork}) -> {ctx, cutAt, end()}: the ctx of one check.
+// isVersion(bytes, oid) -> boolean: git keeps these bytes under this id
 //
 // ctx = {
 //   repo         from openRepo. git and gitIn wait until fewer than four git processes run, and
@@ -224,7 +225,7 @@ async function readIndex(repo) {
   }
 }
 
-const isVersion = (bytes, oid) => createHash(oid.length === 40 ? 'sha1' : 'sha256').update(`blob ${bytes.length}\0`).update(bytes).digest('hex') === oid
+export const isVersion = (bytes, oid) => createHash(oid.length === 40 ? 'sha1' : 'sha256').update(`blob ${bytes.length}\0`).update(bytes).digest('hex') === oid
 
 async function readTexts(repo, { staged }, file) {
   const here = readInside(repo.top, file, { max: MAX_TEXT })
@@ -288,8 +289,8 @@ async function tipsOfGone(git, remotes) {
   })
   if (!gone.length) return ''
   const lines = column => Buffer.from(`${gone.map(ref => ref[column]).join('\n')}\n`, 'latin1')
-  // The tips by themselves too: a branch can be without a reflog.
-  return Buffer.concat([lines(1), await git(['rev-list', '--walk-reflogs', '--stdin'], { input: lines(0), buffer: true, timeoutMs: Infinity })])
+  // The tips by themselves too: a branch can be without a reflog. A tip that is not there would end git.
+  return Buffer.concat([lines(1), await git(['rev-list', '--walk-reflogs', '--ignore-missing', '--stdin'], { input: lines(0), buffer: true, timeoutMs: Infinity })])
 }
 
 // isWhole: what is not in it is not there, as far as this clone knows.

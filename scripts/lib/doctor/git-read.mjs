@@ -71,7 +71,7 @@ const LINKS_MS = 3000
 // LC_ALL: "dubious ownership" is recognised by its text. The two ASKPASS programs only fail.
 const VARS = Object.freeze({
   GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: 'none', GIT_PAGER: 'cat',
-  GIT_TERMINAL_PROMPT: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_TRACE2: '0', GIT_TRACE2_PERF: '0',
+  GIT_TERMINAL_PROMPT: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null', GIT_TRACE2: '0', GIT_TRACE2_PERF: '0',
   GIT_TRACE2_EVENT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', LC_ALL: 'C',
 })
 const CONFIG = Object.freeze([

@@ -15,7 +15,8 @@
 //   key                      Buffer for secretHash
 //   checkTarget(check, target, findings?) -> the target as it is saved; a TypeError when saveTarget or
 //                            prune would not take it
-//   saveTargets(check, [{target, findings}]) -> [boolean], all in one write: false when a scan that started
+//   saveTargets(check, [{target, findings, unread?}]) -> [boolean], all in one write. unread: [pathId], whose earlier
+//                            findings stay, and are stale in `list`. false when a scan that started
 //                            later was there; `list` of this store then calls the findings of this target
 //                            stale. Of a clean target for which nothing was saved only a mark is kept, so
 //                            that a slower scan which started earlier does not bring its finding back
@@ -353,15 +354,27 @@ export function openState(repo, { env = process.env, now = Date.now(), wt, order
     for (const file of files) fs.rmSync(file, { force: true })
   }
 
+  // The earlier findings of files that nobody could read again: they stay as they were, with the time when they were seen.
+  // Of a finding that was seen again in part the other values stay.
+  function withUnread(findings, old, unread) {
+    const kept = (old?.findings ?? []).filter(f => unread.includes(f.pathId)).flatMap(f => {
+      const now = findings.find(x => x.id === f.id), lost = (f.values ?? []).filter(v => !now?.evidence.includes(v.hash))
+      if (now && !lost.length) return []
+      const values = now && [...now.values, ...lost]
+      return [{ ...f, ...(now && { values, evidence: values.map(v => v.hash).sort(), count: values.length }), lastSeen: f.lastSeen ?? old.started }]
+    })
+    return [...findings.filter(f => !kept.some(x => x.id === f.id)), ...kept]
+  }
+
   function saveTargets(check, given) {
-    const batch = given.map(({ target: wanted, findings }) => { const target = checkTarget(check, wanted, findings); return { target, findings, key: targetKey(target) } })
+    const batch = given.map(({ target: wanted, findings, unread = [] }) => { const target = checkTarget(check, wanted, findings); return { target, findings, unread, key: targetKey(target) } })
     if (new Set(batch.map(x => x.key)).size < batch.length) throw new TypeError('state: a target is there twice')
     const saved = new Set()
     for (const [home, list] of Map.groupBy(batch, x => homeOf(x.target.scope))) {
       const all = resultsIn(home, check).get(check) ?? { files: [], turn: 0, entries: new Map() }, turn = all.turn + 1
       const mine = list.filter(({ key }) => !isNewer(all.entries.get(key) ?? null, 'started'))
-      for (const { key, target, findings } of mine) {
-        const old = all.entries.get(key)?.result, ids = new Set(findings.map(f => f.id)), gone = new Set((old?.findings ?? []).map(f => f.id).filter(id => !ids.has(id)))
+      for (const { key, target, findings: seen, unread } of mine) {
+        const old = all.entries.get(key)?.result, findings = withUnread(seen, old, unread), ids = new Set(findings.map(f => f.id)), gone = new Set((old?.findings ?? []).map(f => f.id).filter(id => !ids.has(id)))
         all.entries.set(key, { started, turn, ...((old || findings.length) && { result: { started, turn, target, findings, fixed: (old?.fixed ?? 0) + gone.size } }) })
         saved.add(key)
       }
@@ -449,7 +462,7 @@ export function openState(repo, { env = process.env, now = Date.now(), wt, order
       // Another check may have finished a target of the same name. The time does not tell: a fixed clock
       // gives two scans the same one.
       const isSeen = finished.has(key) && written.has(`${check} ${key}`)
-      return result.findings.map(f => ({ ...f, stale: tried.includes(check) && !isSeen, ...(!isSeen && { lastSeen: result.started }) }))
+      return result.findings.map(f => ({ ...f, stale: tried.includes(check) && (!isSeen || Boolean(f.lastSeen)), ...(!isSeen && { lastSeen: f.lastSeen ?? result.started }) }))
     })))
   }
 

@@ -234,6 +234,19 @@ test('review focus 1: a target that did not finish closes nothing, its neighbour
   assert.deepEqual(s.list().map(f => f.stale), [false])
 })
 
+test('findings of a path that was not read stay as they were, with the time when they were seen, and are stale', t => {
+  const { open } = setUp(t), a = plain({ path: 'a' }), b = plain({ path: 'b' })
+  open(10).saveTarget('packages', FILES, [a, b])
+  for (const day of [11, 12]) {
+    const s = open(day)
+    s.saveTargets('packages', [{ target: FILES, findings: [], unread: [a.pathId] }])
+    assert.deepEqual(s.list({ tried: ['packages'], done: [FILES] }).map(f => [f.id, f.text, f.stale, f.lastSeen]), [[a.id, a.text, true, T(10)]])
+  }
+  const s = open(13)
+  s.saveTarget('packages', FILES, [a])
+  assert.deepEqual(s.list({ tried: ['packages'], done: [FILES] }).map(f => [f.id, f.stale, f.lastSeen]), [[a.id, false, undefined]])
+})
+
 test('a target that one check finished says nothing about another check with the same target', t => {
   const { open } = setUp(t)
   open(10).saveTarget('packages', FILES, [plain()])
