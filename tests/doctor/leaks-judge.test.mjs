@@ -1,0 +1,73 @@
+// What a hit of gitleaks is worth: which value, how sure, or nothing.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { judgeHit, ownHits } from '../../scripts/lib/doctor/checks/leak-judge.mjs'
+import { json, made, MARK, privateKey, token } from './config-fixture.mjs'
+import { REAL } from './leaks-fixture.mjs'
+
+const NOW = Date.parse('2026-12-24T10:00:00Z'), HEX = '0123456789abcdef'
+const judge = (hit, text) => judgeHit({ line: 1, match: hit.value, ...hit }, { lines: text?.split('\n'), now: NOW }).map(({ kind, certainty, value }) => [kind, certainty, value])
+const generic = (name, value) => judge({ rule: 'generic-api-key', value, match: `${name} = "${value}"` })
+
+test('a known format is certain, another rule of gitleaks is worth a look, a sample is nothing', () => {
+  assert.deepEqual(judge({ rule: 'github-pat', value: token() }), [['github-token', 'certain', token()]])
+  const value = made(40, 'other')
+  assert.deepEqual(judge({ rule: 'okta-access-token', value }), [['okta-access-token', 'look', value]])
+  assert.deepEqual(judge({ rule: 'okta-access-token', value: 'your-token-goes-here-1234' }), [])
+})
+
+test('generic-api-key counts only with a name of a secret and a value that no hash, name or word is', () => {
+  const value = made(30, 'g')
+  assert.deepEqual(generic('clientSecret', value), [['named-secret', 'look', value]])
+  assert.equal(generic('deploy_key', value).length, 1)
+  for (const [name, other] of [['token_url', value], ['cache_key', value], ['author', value], ['secret', made(64, 'h', HEX)], ['secret', made(40, 'h', HEX)], ['token', '3f2504e0-4f89-41d3-9a0c-0305e82c3301'], ['SECRET', 'STRIPE_WEBHOOK_V2_NAME'], ['token', 'refresh-token-expired']]) assert.deepEqual(generic(name, other), [], `${name} ${other}`)
+})
+
+test('a password in an address: not of this machine, not a reference, and the whole of it', () => {
+  const value = `${made(12, 'pw')}@${made(6, 'pw')}`, url = match => judge({ rule: 'tl-password-in-url', value: match })
+  assert.deepEqual(url(`://me:${value}@db.example.dev/x`), [['password-in-url', 'look', value]])
+  assert.deepEqual([url(`://me:${value}@localhost:5432/x`), url('://me:${PASSWORD}@db.example.dev/x'), url('://postgres:postgres@db/x')], [[], [], []])
+  assert.deepEqual(url(`://x:${token()}@github.com/a/b`), [['github-token', 'certain', token()]])
+})
+
+test('a login of curl: the password alone, and nothing when the command talks to this machine', () => {
+  const value = made(20, 'login'), command = (host, quote = '') => `curl -s \\\n  -u ${quote}me:${value}${quote} \\\n  https://${host}/x`
+  const hit = { rule: 'curl-auth-user', value: `me:${value}`, line: 2 }
+  assert.deepEqual(judge(hit, command('example.dev')), [['basic-auth', 'look', value]])
+  assert.deepEqual(judge({ ...hit, value: `"me:${value}"` }, command('example.dev', '"')), [['basic-auth', 'look', value]])
+  assert.deepEqual(judge(hit, command('localhost:3000')), [])
+  assert.deepEqual(judge(hit), [['basic-auth', 'look', value]]) // the text could not be read again
+})
+
+test('a Kubernetes Secret is judged by what is in its base64, a Terraform password without its quotes', () => {
+  const b64 = text => Buffer.from(text).toString('base64'), value = made(20, 'k8s')
+  assert.deepEqual(judge({ rule: 'kubernetes-secret-yaml', value: `db-password: ${b64(value)}` }), [['named-secret', 'look', value]])
+  assert.deepEqual(judge({ rule: 'kubernetes-secret-yaml', value: `token: "${b64(token())}"` }), [['github-token', 'certain', token()]])
+  assert.deepEqual(judge({ rule: 'kubernetes-secret-yaml', value: `password: ${b64('changeme')}` }), [])
+  assert.deepEqual(judge({ rule: 'hashicorp-tf-password', value: `"${value.slice(0, 16)}"` }), [['hashicorp-tf-password', 'look', value.slice(0, 16)]])
+})
+
+test('a format that begins in the middle of a word is none', () => {
+  const value = REAL['resend-key'], hit = { rule: 'tl-provider-token', value }
+  assert.equal(judge(hit, `k = "${value}"`).length, 1)
+  assert.equal(judge(hit, `const core_${value}`).length, 0)
+  assert.equal(judge(hit, `x_${value} "${value}"`).length, 1)
+  assert.equal(judge(hit, `"a\\n${value}"`).length, 1)
+  assert.equal(judge(hit).length, 1)
+})
+
+test('our own: private keys, and in current files the formats that gitleaks is not asked for', () => {
+  const key = privateKey().trim(), lines = key.split('\n'), found = (text, options) => ownHits(text, options).map(({ rule, line, value }) => [rule, line, value])
+  assert.deepEqual(found(`a\n${key}\n${key.replace(lines[1], lines[2])}\n`).map(([, line]) => line), [2]) // the second one is no key any more
+  assert.deepEqual(found(`a\n${key}\nb\n${key}`).map(([, line]) => line), [2, lines.length + 3])
+  // Cut short before a whole one, in a JSON string, and over permission rules.
+  assert.ok(found(`${lines[0]}\nMIIB\n${key}\n`).some(([, line, value]) => line === 3 && value === key))
+  assert.equal(found(JSON.stringify({ a: 1, key: `${key}\n` }, null, 2))[0][1], 3)
+  const rules = found(json({ allow: ['Bash(ls)', ...lines.map(line => `Bash(${line}:*)`)] }))
+  assert.deepEqual([rules.length, rules[0][1], rules[0][2]], [1, 4, key])
+  assert.deepEqual(found(`${MARK('BEGIN')}\n...\n${MARK('END')}`), [])
+  for (const kind of ['telegram-bot-token', 'google-key', 'aws-key-id']) {
+    assert.deepEqual(found(`x\n"${REAL[kind]}"`, { isCurrent: true }), [['tl-provider-token', 2, REAL[kind]]])
+    assert.deepEqual(found(`x\n"${REAL[kind]}"`), [])
+  }
+})

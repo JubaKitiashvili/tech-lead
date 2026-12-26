@@ -9,8 +9,8 @@
 //   processes  how many may run at once
 //   deadline   milliseconds as Date.now() gives: after it nothing more is read, and gitleaks has endMs to answer
 //   generic    also the rule generic-api-key, which takes any long value beside a word such as key or token
-//   hits       [{source, rule, line, value, match, allowComment}], each value once for a text and a rule. source: the
-//              object that the source gave. match: what the rule took, value included; allowComment: gitleaks:allow
+//   hits       [{source, rule, line, value, match, allowComment}], each value once for a text and a rule. source: what
+//              the source gave, without the text, one object for each text. match: what the rule took, value included; allowComment: gitleaks:allow
 //              is on one of its lines. Private keys are not among them: see private-keys.mjs
 //   healthy    false when a process did not prove that it read everything. What it did say is in hits all the same
 //   finished   false when the source was not read to its end
@@ -112,9 +112,9 @@ export async function searchTexts(source, { run, processes, deadline, endMs = 20
 
     const texts = source[Symbol.asyncIterator]?.() ?? source[Symbol.iterator](), table = lineTable()
     let chunk = { pieces: [], size: 0 }, finished = false, turn = Date.now()
-    const send = async from => {
-      for (const piece of piecesOf(table, from.path, from.text)) {
-        // Of the source only what the caller needs is kept, never the text.
+    // Everything but the text is kept until the answers are here.
+    const send = async ({ text, ...from }) => {
+      for (const piece of piecesOf(table, from.path, text)) {
         chunk.pieces.push({ piece, from })
         chunk.size += piece.text.length
         if (chunk.size < CHUNK) continue

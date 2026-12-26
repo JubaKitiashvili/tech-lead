@@ -6,9 +6,9 @@
 // currentTexts(ctx, deadline) -> {texts, state}: the files of this checkout as they are, their staged versions
 //   when these differ, untracked files, and ignored ones below .claude, but no ignored env file: secrets belong
 //   there. texts: an async iterable of {path, text, oid?}; oid when git keeps exactly this text
-// savedTexts(ctx, deadline) -> {texts, state, versionsOf(paths)}: every version that a branch, a tag, a stash or a
+// savedTexts(ctx, deadline) -> {texts, state, versionsOf(paths), isListed()}: every version that a branch, a tag, a stash or a
 //   reflog leads to, the newest first. git gives one path for a version, also when several files share it.
-//   versionsOf(Set of paths) -> [{oid, path}] of the listed ones
+//   versionsOf(Set of paths) -> [{oid, path}] of the listed ones; isListed() -> whether these are all
 //   state, filled while texts is read: {big, utf16, missing: how many were not read because they are too big, are
 //   in UTF-16, or this clone does not hold them, gaps: [path] that cannot be opened, listed, searched, isWhole:
 //   false when it did not come to its end, and then why: 'timeout' or 'git', which cannot read something}
@@ -125,7 +125,7 @@ async function* stagedTexts(ctx, staged, deadline, state) {
 
 export function savedTexts(ctx, deadline) {
   const state = { big: 0, utf16: 0, missing: 0, listed: 0, searched: 0, isWhole: false }, lines = [], more = signal()
-  let isListed = false, isLeft = false
+  let isListed = false, isWhole = false, isLeft = false
   // The list is kept, as text, because it is needed once more and says how many there are.
   const list = async () => {
     const between = new PassThrough(), timeoutMs = deadline - Date.now()
@@ -155,7 +155,7 @@ export function savedTexts(ctx, deadline) {
     }
   }
   async function* read() {
-    const listing = list().finally(() => { isListed = true; more.ring() })
+    const listing = list().then(() => { isWhole = true }).finally(() => { isListed = true; more.ring() })
     listing.catch(() => {})
     try {
       for await (const { oid, path, bytes, why } of blobs(ctx, versions(), deadline)) {
@@ -173,7 +173,7 @@ export function savedTexts(ctx, deadline) {
       state.why = e?.code === 'TIMEOUT' ? 'timeout' : 'git'
     } finally { isLeft = true }
   }
-  return { state, texts: read(), versionsOf: paths => lines.flatMap(part => [...versionsIn(part)].filter(({ path }) => paths.has(path))) }
+  return { state, texts: read(), isListed: () => isWhole, versionsOf: paths => lines.flatMap(part => [...versionsIn(part)].filter(({ path }) => paths.has(path))) }
 }
 
 const versionsIn = part => part.split('\n').slice(0, -1).map(line => { const at = line.indexOf(' '); return { oid: line.slice(0, at), path: nameOf(line.slice(at + 1)) } })

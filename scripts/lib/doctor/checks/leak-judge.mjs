@@ -1,0 +1,113 @@
+// scripts/lib/doctor/checks/leak-judge.mjs
+// What a hit in a text is worth, and what we look for ourselves. Pure.
+//
+// judgeHit({rule, value, match, line}, {lines, now}) -> [{kind, certainty, value, name?, needle}], mostly one or none.
+//   lines: those of the text, for the rules in NEEDS_TEXT; without them these are judged by the value alone.
+//   needle: how the value stands in the text
+// NEEDS_TEXT    rules whose hits can only be judged with what stands around them
+// fitsPath(rule, path) -> boolean: gitleaks has the rule for files of another name
+// ownHits(text, {isCurrent}?) -> [{rule, value, line, allowComment}]: private keys, and in a current file the formats of
+//   which gitleaks is not asked (NOT_ASKED). Of old versions these are not looked for
+import { NOT_ASKED, OWN_FORMAT } from '../gitleaks.mjs'
+import { pemBlocks } from '../private-keys.mjs'
+import { joinedKeys, judgeValue, scanString, secretName, TOKEN_FORMATS } from '../secrets.mjs'
+import { judged } from './config-common.mjs'
+
+const CURL = 'curl-auth-user'
+export const NEEDS_TEXT = new Set([OWN_FORMAT, CURL])
+const PATHS = { 'freemius-secret-key': /\.php$/i, 'hashicorp-tf-password': /\.(?:tf|hcl)$/i, 'kubernetes-secret-yaml': /\.ya?ml$/i, 'nuget-config-password': /nuget\.config$/i }
+export const fitsPath = (rule, path) => !Object.hasOwn(PATHS, rule) || PATHS[rule].test(path)
+
+const live = hits => hits.filter(hit => hit.certainty !== 'skip')
+const withNeedle = hits => hits.map(hit => ({ needle: hit.value, ...hit }))
+
+export function judgeHit(hit, { lines, now }) {
+  const { rule, value, match } = hit
+  if (rule === 'generic-api-key') return withNeedle(genericHits(value, match, now))
+  // The rule takes the address without its scheme, which says nothing about the password.
+  if (rule === 'tl-password-in-url') return withNeedle(live(scanString(`https${match}`, { now })))
+  if (rule === CURL) return withNeedle(curlHits(hit, lines, now))
+  if (rule === 'kubernetes-secret-yaml') return kubernetesHits(value, now)
+  if (rule === OWN_FORMAT && lines && !isFree(value, lines[hit.line - 1] ?? '')) return []
+  return withNeedle(live([judgeValue(value, { rule, now })]))
+}
+
+// ---------------------------------------------------------------- generic-api-key
+
+const NO_SECRET = /^(?:[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{56}|[0-9a-f]{64}|[0-9a-f]{96}|[0-9a-f]{128}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i
+const CONSTANT = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/
+
+function genericHits(value, match, now) {
+  if (NO_SECRET.test(value) || CONSTANT.test(value)) return []
+  // At most some hundred characters: the rule limits them.
+  const words = match.slice(0, match.lastIndexOf(value)).split(/[\s"'`=:>|,?]+/).filter(Boolean), name = words.at(-1) ?? ''
+  return judged(value, { name: secretName(name) ? name : words.join(' '), now })
+}
+
+// ---------------------------------------------------------------- rules that need more than the value
+
+const MAX_COMMAND = 4000 // characters before and behind the login
+
+// Where a command leads to says whether its login is one for this machine.
+function curlHits({ value, line }, lines, now) {
+  const plain = value.replace(/^(["'])(.*)\1$/s, '$2'), colon = plain.indexOf(':')
+  const alone = () => live([judgeValue(plain.slice(colon + 1) || plain.slice(0, colon), { rule: 'basic-auth', now })])
+  if (!lines?.[line - 1]) return alone()
+  let from = line - 1, to = line
+  while (from > 0 && line - from < 40 && isContinued(lines[from - 1])) from--
+  while (to < lines.length && to - line < 40 && isContinued(lines[to - 1])) to++
+  const text = lines.slice(from, to).join('\n'), at = Math.max(0, text.indexOf(plain))
+  const hits = scanString(text.slice(Math.max(0, at - MAX_COMMAND), at + MAX_COMMAND), { now }).filter(hit => hit.kind === 'basic-auth' && plain.includes(hit.value))
+  return hits.length ? live(hits) : alone()
+}
+const isContinued = line => /\\\r?$/.test(line)
+
+function kubernetesHits(value, now) {
+  const colon = value.indexOf(':'), name = value.slice(0, colon).trim(), needle = value.slice(colon + 1).replace(/^[\s|>+-]+/, '').replace(/^["']|["']$/g, '')
+  const bytes = Buffer.from(needle, 'base64'), text = bytes.toString('utf8')
+  const isText = bytes.length > 0 && !/[\p{Cc}\ufffd]/u.test(text.replace(/\s/g, ''))
+  return live([judgeValue(isText ? text : needle, { name, rule: secretName(name) ? 'named-secret' : 'kubernetes-secret-yaml', now })]).map(hit => ({ ...hit, name, needle }))
+}
+
+const FORMATS = TOKEN_FORMATS.map(({ kind, prefix, rest, front }) => ({ kind, whole: new RegExp(`^${prefix}${rest}$`), front: new RegExp(`${front}$`) }))
+const LONGEST_FRONT = 24 // a colour code
+function isFree(value, line) {
+  const format = FORMATS.find(({ whole }) => whole.test(value))
+  if (!format || !line.includes(value)) return true // changed since, or joined from pieces
+  for (let i = line.indexOf(value); i !== -1; i = line.indexOf(value, i + value.length)) if (format.front.test(line.slice(Math.max(0, i - LONGEST_FRONT), i))) return true
+  return false
+}
+
+// ---------------------------------------------------------------- ours
+
+const UNASKED = NOT_ASKED.map(({ prefix, rest, front }) => new RegExp(`${prefix}(?<=${front}${prefix})${rest}`, 'g'))
+
+export function ownHits(text, { isCurrent = false } = {}) {
+  const found = [...privateKeys(text)]
+  if (isCurrent) for (const re of UNASKED) for (const m of text.matchAll(re)) found.push({ rule: OWN_FORMAT, value: m[0], at: m.index })
+  if (!found.length) return []
+  const lines = text.split('\n')
+  let line = 1, next = text.indexOf('\n')
+  return found.sort((a, b) => a.at - b.at).map(({ rule, value, at }) => {
+    for (; next !== -1 && next < at; next = text.indexOf('\n', next + 1)) line++
+    return { rule, value, line, allowComment: lines[line - 1].includes('gitleaks:allow') }
+  })
+}
+
+function* privateKeys(text) {
+  if (!text.includes('PRIVATE KEY')) return
+  // A key over several strings, one on each line, as in a list of permission rules.
+  const starts = [0]
+  for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) starts.push(i + 1)
+  const strings = starts.map((start, i) => stringOf(text.slice(start, (starts[i + 1] ?? text.length + 1) - 1))), joined = joinedKeys(strings)
+  for (const { from, value } of joined) yield { rule: 'private-key', value, at: starts[from] }
+  for (const { start, end, kind } of pemBlocks(text)) {
+    // Its first piece alone looks like a key that was cut off.
+    if (kind === 'real' && !joined.some(({ from, to }) => start >= starts[from] && start < (starts[to + 1] ?? Infinity))) yield { rule: 'private-key', value: text.slice(start, end), at: start }
+  }
+}
+function stringOf(line) {
+  const text = line.trim().replace(/,$/, '')
+  if (!text.startsWith('"')) return null
+  try { const value = JSON.parse(text); return typeof value === 'string' ? value : null } catch { return null }
+}
