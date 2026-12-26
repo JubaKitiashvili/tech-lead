@@ -797,6 +797,11 @@ checked" line each time, or once per project when you can do nothing about it.
 - An app password of Google (four groups of four letters) is recognised only
   next to a name that says password. About 3 in 100 are missed (silent), and a
   few groups of ordinary words are taken for one.
+- A password that reads as plain words is not named, and one of letters only often
+  is not: it cannot be told from a sample text (silent).
+- A password behind a short option of a command in a permission rule, such as
+  `mysql -p...`, `docker login -p ...` or `redis-cli -a ...`, is not named (silent).
+- A private key that is locked with a passphrase is not named (silent).
 - In a folder for tests, fixtures, examples or docs, a private key and a password
   that just its name gives away are counted in one line and are not items.
 - Only the first 1,000 places in one text, and about 20,000 in one search, are
