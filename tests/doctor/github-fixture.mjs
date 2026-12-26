@@ -51,11 +51,12 @@ export const ok = (body, headers) => ({ status: 200, body, headers })
 export const no = (status, message, headers) => ({ status, body: { message, documentation_url: SECRET_TEXT }, headers })
 export const REPO = (more = {}) => ({ full_name: SLUG, private: false, visibility: 'public', default_branch: 'main', archived: false, fork: false, permissions: { admin: true }, description: SECRET_TEXT, ...more })
 export const PATHS = {
+  generic: 'secret-scanning/alerts?state=open&per_page=100&hide_secret=true&secret_type=ec_private_key,generic_private_key,http_basic_authentication_header,http_bearer_authentication_header,mongodb_connection_string,mysql_connection_url,openssh_private_key,password,pgp_private_key,postgres_connection_string,rsa_private_key',
   dependabot: 'dependabot/alerts?state=open&per_page=100', secrets: 'secret-scanning/alerts?state=open&per_page=100&hide_secret=true', code: 'code-scanning/alerts?state=open&per_page=100', branch: 'branches/main',
 }
 export const at = (name, slug = SLUG) => `${slug}/${PATHS[name] ?? name}`
 export const ALL_CLEAN = (slug = SLUG, more = {}) => ({
-  [slug]: ok(REPO({ full_name: slug, ...more })), [at('dependabot', slug)]: ok([]), [at('secrets', slug)]: ok([]), [at('code', slug)]: ok([]), [at('branch', slug)]: ok({ protected: true }),
+  [slug]: ok(REPO({ full_name: slug, ...more })), [at('dependabot', slug)]: ok([]), [at('secrets', slug)]: ok([]), [at('generic', slug)]: ok([]), [at('code', slug)]: ok([]), [at('branch', slug)]: ok({ protected: true }),
 })
 
 export function setUp(t, { answers = ALL_CLEAN(), url = URL, files = { 'a.txt': 'a' }, remotes = {} } = {}) {

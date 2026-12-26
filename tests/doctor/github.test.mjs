@@ -13,7 +13,8 @@ import { ALL_CLEAN, at, no, ok, REPO, SECRET_TEXT, setUp, SLUG, URL } from './gi
 import { fakeCheck, scanIn } from './scan-fixture.mjs'
 
 const next = f => nextFor(f.fix, { ...f.fixFacts, path: f.path })
-const withAnswer = (name, answer, more) => ({ ...ALL_CLEAN(SLUG, more), [at(name)]: answer })
+// What GitHub refuses, it refuses for both lists of secrets.
+const withAnswer = (name, answer, more) => ({ ...ALL_CLEAN(SLUG, more), [at(name)]: answer, ...(name === 'secrets' && answer.status !== 200 && { [at('generic')]: answer }) })
 const ghsa = n => `GHSA-${['aaaa', 'bbbb', 'cccc'][n % 3]}-${String(n).padStart(4, 'x')}-zzzz`
 const vulnerable = (n, { name = 'web-kit', severity = 'high', file = 'package-lock.json', ecosystem = 'npm', scope = 'runtime', ...advisory } = {}) => ({
   number: n, state: 'open', dependency: { package: { ecosystem, name }, manifest_path: file, scope },
@@ -26,7 +27,7 @@ const nextLink = more => ({ Link: `<https://api.github.com/repositories/1/x?per_
 test('nothing found: every question is done, and nothing is said', async t => {
   const s = setUp(t), { findings, notChecked, collapsed, facts, checksRun } = await s.run('github')
   assert.deepEqual([findings, notChecked, collapsed, facts.visibility, checksRun], [[], [], [], { [SLUG]: 'public' }, 1])
-  assert.equal(s.calls().length, 5)
+  assert.equal(s.calls().length, 6)
 })
 
 test('gh gets GET questions in an empty folder, and of the environment only what it needs', async t => {
@@ -96,9 +97,9 @@ test('every row of the answer table, for the other questions; none of them close
 })
 
 test('what is switched off is one line, and one missing login too', async t => {
-  const s = setUp(t, { answers: { ...withAnswer('dependabot', no(403, 'disabled')), [at('secrets')]: no(404, 'is disabled') } })
+  const s = setUp(t, { answers: { ...withAnswer('dependabot', no(403, 'disabled')), [at('secrets')]: no(404, 'is disabled'), [at('generic')]: no(404, 'is disabled') } })
   assert.deepEqual((await s.run('github')).needs.map(n => n.text), ['switched off for this repository on GitHub: Dependabot alerts and secret scanning'])
-  s.answer({ [SLUG]: ok(REPO()), ...Object.fromEntries(['dependabot', 'secrets', 'code', 'branch'].map(name => [at(name), no(401, 'x')])) })
+  s.answer({ [SLUG]: ok(REPO()), ...Object.fromEntries(['dependabot', 'secrets', 'generic', 'code', 'branch'].map(name => [at(name), no(401, 'x')])) })
   assert.equal((await s.run('github')).needs.length, 1)
 })
 
@@ -190,6 +191,31 @@ test('secret alerts: urgent in public, important in private; facts, the kind of 
   assert.deepEqual((await s.run('github')).findings.map(f => f.cls), ['important', 'important'])
 })
 
+test('private keys, connection strings and passwords, which GitHub lists only when asked by name, are found; an alert in both lists counts once', async t => {
+  const own = [leaked(5, { secret_type: 'http_basic_authentication_header' }), leaked(6, { secret_type: 'password' }), leaked(7, { secret_type: 'rsa_private_key' })]
+  const s = setUp(t, { answers: { ...withAnswer('secrets', ok([leaked(3), own[0]])), [at('generic')]: ok(own) } })
+  const { findings, needs } = await s.run('github')
+  assert.deepEqual([findings.map(f => f.seen.number).sort(), needs], [[3, 5, 6, 7], []])
+  for (const words of ['http basic authentication header', 'password', 'rsa private key']) assert.ok(findings.some(f => f.text.includes(`, ${words}, open since 2026-11-02`)), words)
+  assert.equal(s.calls().filter(({ args }) => /alerts\/5\/locations/.test(args[4])).length, 1)
+})
+
+test('secret scanning is clean only when both lists were read to the end', async t => {
+  const s = setUp(t), second = `${at('generic')}&page=2`
+  const refusals = [no(422, 'A filter is invalid'), no(404, 'Secret scanning is disabled on this repository.'), no(403, 'You are not authorized'), no(500, 'x'), ok({}), ok([], nextLink('page=2'))]
+  for (const name of ['secrets', 'generic']) {
+    for (const answer of refusals) {
+      const what = `${name} ${JSON.stringify(answer)}`
+      s.answer({ ...ALL_CLEAN(), [at('secrets')]: ok([leaked(1)]) })
+      assert.equal((await s.run('github')).findings.length, 1)
+      s.answer({ ...ALL_CLEAN(), [at(name)]: answer, [second]: no(500, 'x'), [`${at('secrets')}&page=2`]: no(500, 'x') })
+      const { findings, notChecked } = await s.run('github')
+      assert.deepEqual([findings.map(f => f.stale), notChecked.map(n => n.kind)], [[true], [NEEDS]], what)
+      assert.match(notChecked[0].text, /\(secret scanning\)$/, what)
+    }
+  }
+})
+
 test('a dismissed alert stays quiet, also after the repository was renamed', async t => {
   const s = setUp(t, { answers: withAnswer('secrets', ok([leaked(3)])) }), { findings: [{ id, rev }], store } = await s.run('github')
   store.judge([{ id, rev, as: 'dismissed', reason: 'revoked' }])
@@ -274,9 +300,32 @@ test('remotes that are not on GitHub, that ssh does not explain, and none at all
   assert.deepEqual([r.findings.length, r.needs], [1, []])
   s.r.git('remote', 'rename', 'origin', 'hub'); s.r.git('remote', 'add', 'other', 'https://example.com/x')
   r = await s.run('github')
-  assert.deepEqual([r.findings, r.missing.map(n => n.reason).sort()], [[], ['no-origin', 'other-host']])
-  for (const name of ['hub', 'other']) s.r.git('remote', 'remove', name)
+  assert.deepEqual([r.findings.map(f => f.stale), r.missing.map(n => n.reason), r.needs], [[false], ['other-host'], []], 'the only one on GitHub is asked')
+  s.r.git('remote', 'remove', 'hub')
+  r = await s.run('github')
+  assert.deepEqual([r.findings, r.missing.map(n => n.reason), r.needs], [[], ['other-host'], []], 'none is left on GitHub')
+  s.r.git('remote', 'remove', 'other')
   assert.deepEqual([(await s.run('github')).notChecked, (await s.run('remote-credential')).checksRun], [[], 0])
+})
+
+test('an open urgent alert stays when origin becomes a place that is not GitHub', async t => {
+  const s = setUp(t, { answers: withAnswer('secrets', ok([leaked(1)])) }), { r } = s
+  const shown = async () => { const { findings, needs } = await s.run('github'); return [findings.map(f => [f.cls, f.stale]), needs.map(n => n.text)] }
+  assert.deepEqual(await shown(), [[['urgent', false]], []])
+  r.git('remote', 'rename', 'origin', 'github'); r.git('remote', 'add', 'origin', 'https://gitlab.com/o/r')
+  assert.deepEqual(await shown(), [[['urgent', false]], []])
+  // Two names of one repository are one.
+  r.git('remote', 'add', 'again', `git@github.com:${SLUG}`)
+  assert.deepEqual(await shown(), [[['urgent', false]], []])
+  // With two repositories nobody knows which one counts, with another origin or without one.
+  r.git('remote', 'add', 'upstream', 'https://github.com/example-org/other')
+  s.answer({ ...withAnswer('secrets', ok([leaked(1)])), ...ALL_CLEAN('example-org/other') })
+  const names = "'again', 'github' and 'upstream'", want = [[[true]], [`${names} lead to several repositories on GitHub and none of them is called origin, so none was asked for its alerts`]]
+  for (const step of [() => {}, () => r.git('remote', 'remove', 'origin')]) {
+    step()
+    const [findings, needs] = await shown()
+    assert.deepEqual([findings.map(([, stale]) => [stale]), needs], want)
+  }
 })
 
 test('gh that hangs ends with the check, and what was found stays', async t => {
@@ -343,6 +392,25 @@ test('a login in a second address, in one of another host, and in an insteadOf r
   const push = await run()
   assert.deepEqual([push?.count, next(push).command], [1, undefined])
   assert.match(next(push).text, /pushInsteadOf/)
+})
+
+test('a token in an address that a branch or the push default names itself, also without any remote', async t => {
+  const s = setUp(t), { r } = s, keys = ['fetch', 'push', 'default'].map(name => token(name)), address = key => `https://x:${key}@github.com/${SLUG}`
+  r.git('config', 'branch.main.remote', 'origin'); r.git('config', 'remote.pushDefault', 'origin')
+  assert.deepEqual((await s.run('remote-credential')).findings, [])
+  r.git('config', 'branch.feat/a.b.remote', address(keys[0])); r.git('config', 'branch.feat/a.b.pushRemote', address(keys[1])); r.git('config', 'remote.pushDefault', address(keys[2]))
+  for (const step of [() => {}, () => r.git('remote', 'remove', 'origin')]) {
+    step()
+    const { findings, text, needs } = await s.run('remote-credential')
+    assert.deepEqual([findings.map(f => [f.cls, f.count, next(f).kind]).sort(), needs], [[['important', 1, 'owner'], ['important', 2, 'owner']], []])
+    const [branch, all] = findings.sort((a, b) => b.count - a.count)
+    assert.match(branch.text, /branch 'feat\/a\.b' .*password or token/)
+    assert.match(next(branch).text, /branch\.<name>\.remote and branch\.<name>\.pushRemote/)
+    assert.match(next(all).text, /remote\.pushDefault/)
+    for (const key of keys) noLeak(key, text)
+  }
+  r.git('config', '--remove-section', 'branch.feat/a.b'); r.git('config', '--unset', 'remote.pushDefault')
+  assert.deepEqual((await s.run('remote-credential')).findings, [])
 })
 
 test('the checks are in the list, and only the one that asks GitHub needs the network', () => {

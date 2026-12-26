@@ -3,10 +3,11 @@
 // repository. GitHub is asked only through `gh api`, with GET, in an empty folder. Of an alert only the
 // fields named here are looked at; its texts, and what gh prints on stderr, go nowhere.
 //
-// remoteCredential: Check, quick: a password or token inside a fetch or push address
+// remoteCredential: Check, quick: a password or token inside a fetch or push address, of a remote or one that a
+//   branch or remote.pushDefault names itself
 // github: Check, full: who can see each GitHub repository (facts.visibility, by the owner/repo of the address,
 //   in lower case), and for the main one its open alerts and its default branch. The main one is `origin`;
-//   without an origin it is the only remote.
+//   when that is not on GitHub, or there is none, it is the only repository on GitHub that the remotes lead to.
 //   Targets: repository:<hash of the address's owner/repo>, and dependabot, secret-scanning, code-scanning and
 //   branch, each with :<hash of the name that GitHub gives>. One that was not read to the end is not done
 //   A Dependabot finding has `parts`, whose hashes are those of the packages check: ctx.hash('<advisory> <package>').
@@ -47,23 +48,47 @@ const wordFor = name => (/^[\w.][\w.-]*$/.test(name) ? name : /^[-+]/.test(name)
 const REMOTES = Object.freeze({ wt: null, name: 'remotes' })
 
 export const remoteCredential = {
-  ...SECURITY, id: 'remote-credential', applies: hasRemotes,
+  ...SECURITY, id: 'remote-credential',
+  applies: async ctx => hasRemotes(ctx) || (await addressSettings(ctx.repo)).length > 0,
   async run(ctx) {
-    const settings = await addressSettings(ctx.repo)
-    const findings = ctx.repo.remotes.flatMap(remote => credentialFinding(ctx, remote, settings.filter(s => s.name === remote.name)))
+    const settings = await addressSettings(ctx.repo), ofRemotes = settings.filter(s => !DIRECT[s.key])
+    const findings = [
+      ...ctx.repo.remotes.flatMap(remote => credentialFinding(ctx, remote, ofRemotes.filter(s => s.name === remote.name))),
+      ...directFindings(ctx, settings.filter(s => DIRECT[s.key])),
+    ]
     return { done: [{ target: REMOTES, findings }], targets: [REMOTES] }
   },
 }
 
-// [{name, key: 'url'|'pushurl', url}] as they are written, before a rule such as insteadOf changes them.
+// Settings that hold the name of a remote or an address; `git push -u <address>` writes the first one.
+const DIRECT = { remote: 'branch.<name>.remote', pushremote: 'branch.<name>.pushRemote', pushdefault: 'remote.pushDefault' }
+
+// [{name, key: 'url'|'pushurl', or one of DIRECT, url}] as they are written, before a rule such as insteadOf
+// changes them. name: of the remote or the branch; undefined for pushdefault.
 async function addressSettings({ git }) {
   const out = []
   const onStdout = byNul(entry => {
-    const [, name, key, url] = textOf(entry).match(/^remote\.([\s\S]*)\.(url|pushurl)\n([\s\S]*)$/) ?? []
+    const [, name, key, url] = textOf(entry).match(/^(?:remote|branch)\.(?:([^\n]*)\.)?(url|pushurl|remote|pushremote|pushdefault)\n([\s\S]*)$/) ?? []
     if (key) out.push({ name, key, url })
   })
-  try { await git(['config', '-z', '--get-regexp', '^remote[.].*[.](url|pushurl)$'], { onStdout }) } catch (e) { if (e.code !== 1) throw e } // 1: none
+  const keys = '^(remote[.].*[.](url|pushurl)|branch[.].*[.](remote|pushremote)|remote[.]pushdefault)$'
+  try { await git(['config', '-z', '--get-regexp', keys], { onStdout }) } catch (e) { if (e.code !== 1) throw e } // 1: none
   return out
+}
+
+// One finding for each branch, and one for the push default.
+function directFindings(ctx, settings) {
+  const held = settings.filter(s => parseRemote(s.url, ctx.resolveSshHost).credential)
+  return [...Map.groupBy(held, s => s.name).values()].map(list => {
+    const [{ name }] = list, all = [...new Set(list.map(s => s.url))], keys = some([...new Set(list.map(s => DIRECT[s.key]))])
+    const whose = name === undefined ? 'The address to push to by default' : `An address in the settings of the branch ${named(name)}`
+    return finding({
+      check: 'remote-credential', group: 'security', rule: name === undefined ? 'push default' : `branch ${name}`, target: REMOTES, count: all.length, cls: 'important', fix: 'revoke',
+      evidence: all.map(address => ctx.hash(`remote ${address}`)),
+      text: `${whose} holds a password or token, readable for every program that can read the git settings`,
+      fixFacts: { steps: `revoke it at its provider, and put the name of a remote in place of the address in the git setting ${keys}${name === undefined ? '' : ` of the branch ${named(name)}`}` },
+    })
+  })
 }
 
 function credentialFinding(ctx, { name, url, pushUrls }, settings) {
@@ -183,8 +208,11 @@ export const github = {
     const places = placesOf(ctx), notChecked = elsewhere(places)
     const isAllKnown = !places.some(place => place.isUnsure || place.kind === 'unparsed')
     if (!places.some(place => place.slug)) return { done: [], targets: isAllKnown ? [] : null, notChecked }
-    const main = places.find(place => place.remote.name === 'origin') ?? (places.length === 1 ? places[0] : null)
-    if (!main) notChecked.push({ reason: 'no-origin', kind: 'not-available', text: 'no remote is called origin, so GitHub was asked who can see each repository, but not for alerts' })
+    const main = mainOf(places)
+    if (!main) {
+      const names = some(places.filter(place => place.slug).map(place => named(place.remote.name)))
+      notChecked.push({ reason: 'no-origin', kind: 'needs-you', text: `${names} lead to several repositories on GitHub and none of them is called origin, so none was asked for its alerts`, fix: 'give the one that you work with the name origin (git remote rename)' })
+    }
     return withTempFolder(async cwd => {
       const ask = asker(ctx, cwd), bySlug = Map.groupBy(places.filter(place => place.slug), place => place.slug)
       const repositories = await eachOf([...bySlug], async ([slug, list]) => {
@@ -198,7 +226,7 @@ export const github = {
       const own = repositories.find(repository => isMain(repository) && !repository.problem)
       const looked = own ? await lookAt(ctx, ask, own) : { done: [], partial: [], targets: [], collapsed: [], notChecked: [] }
       // One that this account cannot see is a fact about that repository; the rest means that nobody looked.
-      const isBlind = !isAllKnown || failed.some(repository => isMain(repository) || repository.problem !== 'not-seen')
+      const isBlind = !isAllKnown || !main || failed.some(repository => isMain(repository) || repository.problem !== 'not-seen')
       return {
         done: [...done, ...looked.done], partial: looked.partial, collapsed: looked.collapsed,
         targets: isBlind ? null : [...repositories.map(repository => repository.target), ...looked.targets],
@@ -206,6 +234,11 @@ export const github = {
       }
     })
   },
+}
+
+function mainOf(places) {
+  const onHub = places.filter(place => place.slug)
+  return onHub.find(place => place.remote.name === 'origin') ?? (new Set(onHub.map(place => place.slug)).size === 1 ? onHub[0] : null)
 }
 
 function elsewhere(places) {
@@ -244,11 +277,20 @@ function renamed(ctx, { slug, name, remotes, target }) {
 // ---------------------------------------------------------------- the main repository
 
 const NOT_FOR_US = /not authorized/i
+// Without secret_type GitHub lists the alerts of providers only; these have to be asked for by name. All names of the
+// tables "Supported generic patterns" and "Supported AI-detected patterns" (read on 2026-12-26) in
+// https://docs.github.com/en/code-security/reference/secret-security/supported-secret-scanning-patterns
+// The parameter: https://docs.github.com/en/rest/secret-scanning/secret-scanning
+const GENERIC = [
+  'ec_private_key', 'generic_private_key', 'http_basic_authentication_header', 'http_bearer_authentication_header', 'mongodb_connection_string',
+  'mysql_connection_url', 'openssh_private_key', 'password', 'pgp_private_key', 'postgres_connection_string', 'rsa_private_key',
+].join(',')
+const SECRETS = 'secret-scanning/alerts?state=open&per_page=100&hide_secret=true'
 // Why there are no alerts: 'off', what an admin can switch on; 'none', nothing that this account can change;
 // or undefined, which is no known answer.
 const LISTS = [
   {
-    name: 'dependabot', what: 'Dependabot alerts', path: 'dependabot/alerts?state=open&per_page=100', read: dependabotFindings,
+    name: 'dependabot', what: 'Dependabot alerts', paths: ['dependabot/alerts?state=open&per_page=100'], read: dependabotFindings,
     why: ({ status, message }, { isAdmin, isArchived }) => {
       if (status !== 403) return undefined
       if (/disabled/i.test(message)) return isAdmin && !isArchived ? 'off' : 'none'
@@ -256,7 +298,7 @@ const LISTS = [
     },
   },
   {
-    name: 'secret-scanning', what: 'secret scanning', path: 'secret-scanning/alerts?state=open&per_page=100&hide_secret=true', read: secretFindings,
+    name: 'secret-scanning', what: 'secret scanning', paths: [SECRETS, `${SECRETS}&secret_type=${GENERIC}`], read: secretFindings,
     why: ({ status, message }, { visibility, isAdmin, isArchived }) => {
       if (status === 403) return visibility !== 'public' || NOT_FOR_US.test(message) ? 'none' : undefined
       if (status !== 404) return undefined
@@ -266,7 +308,7 @@ const LISTS = [
     },
   },
   {
-    name: 'code-scanning', what: 'code scanning', path: 'code-scanning/alerts?state=open&per_page=100', read: codeFindings,
+    name: 'code-scanning', what: 'code scanning', paths: ['code-scanning/alerts?state=open&per_page=100'], read: codeFindings,
     why: ({ status, message }) => {
       if (status === 404) return /no analysis found/i.test(message) ? 'none' : undefined
       // A private repository without the paid feature: not enabled, or must be enabled first.
@@ -275,6 +317,12 @@ const LISTS = [
   },
 ]
 
+// Several lists as one; an alert that stands in two of them counts once.
+function joined([first, ...others]) {
+  const known = new Set(first.map(alert => alert?.number))
+  return [...first, ...others.flat().filter(alert => !known.has(alert?.number))]
+}
+
 async function lookAt(ctx, ask, repository) {
   const id = ctx.hash(repository.name.toLowerCase()), out = { done: [], partial: [], targets: [], collapsed: [], notChecked: [] }, off = []
   const targetOf = name => {
@@ -282,14 +330,17 @@ async function lookAt(ctx, ask, repository) {
     out.targets.push(target)
     return target
   }
-  const list = async ({ name, what, path, read, why }) => {
-    const target = targetOf(name), { alerts, ...problem } = await askAll(ask, `repos/${repository.name}/${path}`)
-    const reason = problem.problem === 'status' && !alerts.length ? why(problem, repository) : undefined
+  const list = async ({ name, what, paths, read, why }) => {
+    const target = targetOf(name), answers = await Promise.all(paths.map(path => askAll(ask, `repos/${repository.name}/${path}`)))
+    const alerts = joined(answers.map(answer => answer.alerts)), problem = answers.find(answer => answer.problem)
+    // It is why there are no alerts only when each question was answered like that.
+    const reasons = new Set(answers.map(answer => (answer.problem === 'status' && !answer.alerts.length ? why(answer, repository) : undefined)))
+    const reason = reasons.size === 1 ? [...reasons][0] : undefined
     if (reason === 'off') off.push(what)
     else if (reason === 'none') out.notChecked.push({ reason: name, kind: 'not-available', text: `${what}: not in use for this repository on GitHub, or not shown to this account` })
     if (reason) return
     const { findings, collapsed = [], odd } = await read(ctx, { alerts, repository, target, ask })
-    const gap = problem.problem ? problem : odd ? { problem: 'unreadable' } : null
+    const gap = problem ?? (odd ? { problem: 'unreadable' } : null)
     if (gap) out.notChecked.push(problemEntry(gap, what))
     if (!gap) out.done.push({ target, findings })
     else if (findings.length) out.partial.push({ target, findings })
@@ -365,7 +416,8 @@ function dependabotFindings(ctx, { alerts, target }) {
 
 const VALIDITY = { active: ', still valid', inactive: ', no longer valid' }
 
-async function secretFindings(ctx, { alerts, repository: { name }, target, ask }) {
+// clsPublic goes by origin, which may be another repository than this one: so cls says it too.
+async function secretFindings(ctx, { alerts, repository: { name, visibility }, target, ask }) {
   const known = alerts.filter(alert => Number.isSafeInteger(alert?.number) && alert.number > 0)
   const places = new Map(await eachOf(known.slice(0, MAX_PLACES), async ({ number }) => [number, placeIn(await ask(`repos/${name}/secret-scanning/alerts/${number}/locations?per_page=100`))]))
   return {
@@ -374,7 +426,7 @@ async function secretFindings(ctx, { alerts, repository: { name }, target, ask }
       const type = isText(given) && /^[\w-]{1,80}$/.test(given) ? given.replaceAll('_', ' ') : 'unknown kind', validity = Object.hasOwn(VALIDITY, state) ? state : 'unknown'
       const date = isText(created) && /^\d{4}-\d\d-\d\d(?:T|$)/.test(created) ? created.slice(0, 10) : 'unknown'
       return finding({
-        ...base, rule: `secret-alert ${number}`, target, evidence: [ctx.hash(`alert:${name.toLowerCase()}#${number}`)], count: 1, cls: 'important', clsPublic: 'urgent', fix: 'revoke',
+        ...base, rule: `secret-alert ${number}`, target, evidence: [ctx.hash(`alert:${name.toLowerCase()}#${number}`)], count: 1, cls: visibility === 'public' ? 'urgent' : 'important', clsPublic: 'urgent', fix: 'revoke',
         seen: { number, type, validity, date, place: places.get(number) ?? 'not asked' },
         text: `GitHub found a leaked key in this repository (alert ${number}, ${type}, open since ${date}${VALIDITY[validity] ?? ''})`,
         fixFacts: { steps: `open alert ${number} on GitHub under Security, Secret scanning, revoke the key at its provider, and close the alert` },
