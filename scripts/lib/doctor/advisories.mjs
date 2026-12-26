@@ -16,12 +16,12 @@
 //     unread   [package]: not sent, because its name or version has another form than npm or PyPI know
 //     partly   [package]: prereleases. npm says little about them, and what it does not say is not known
 //   }
-// SEVERITIES: from least to most. inRange is that of versions.mjs
+// SEVERITIES: from least to most. What is not rated may be high, so it stands above moderate. inRange is that of versions.mjs
 import { own, pythonName } from './manifests.mjs'
 import { endOf, inRange, isPrerelease, neighbours, NPM, PYTHON } from './versions.mjs'
 
 export { inRange }
-export const SEVERITIES = Object.freeze(['not rated', 'low', 'moderate', 'high', 'critical'])
+export const SEVERITIES = Object.freeze(['low', 'moderate', 'not rated', 'high', 'critical'])
 
 const NPM_URL = 'https://registry.npmjs.org/-/npm/v1/security/advisories/bulk'
 const OSV_URL = 'https://api.osv.dev/v1/'
@@ -38,7 +38,8 @@ const MALWARE = ['CWE-506', 'CWE-912']
 const failed = (reason, more) => Object.assign(new Error(reason), { reason, ...more })
 const need = ok => { if (!ok) throw failed('answer') }
 const isText = x => typeof x === 'string'
-const severityOf = x => (isText(x) && SEVERITIES.includes(x.toLowerCase()) ? x.toLowerCase() : SEVERITIES[0])
+const NOT_RATED = 'not rated'
+const severityOf = x => (isText(x) && SEVERITIES.includes(x.toLowerCase()) ? x.toLowerCase() : NOT_RATED)
 
 async function jsonFrom({ fetch, deadline = Infinity }, url, body) {
   const left = Math.min(deadline - Date.now(), 2 ** 31 - 1)
@@ -168,10 +169,10 @@ function joined(records) {
 function hitOf(name, version, { names, records }) {
   const valid = records.filter(record => !record.withdrawn).sort((a, b) => (a.id < b.id ? -1 : 1))
   if (!valid.length) return null
-  const rated = valid.map(record => severityOf(record.database_specific?.severity)).sort((a, b) => SEVERITIES.indexOf(b) - SEVERITIES.indexOf(a))
+  const rated = valid.map(record => severityOf(record.database_specific?.severity)).filter(severity => severity !== NOT_RATED).sort((a, b) => SEVERITIES.indexOf(b) - SEVERITIES.indexOf(a))
   const ends = valid.map(record => endIn(record, name, version)), highest = key => ends.map(end => end[key]).filter(Boolean).sort(PYTHON.compare).at(-1) ?? null, fixed = highest('fixed')
   return {
-    package: name, version, id: [...names].filter(id => GHSA.test(id)).sort()[0] ?? valid[0].id, severity: rated[0], fixed, lastBad: fixed ? null : highest('lastBad'),
+    package: name, version, id: [...names].filter(id => GHSA.test(id)).sort()[0] ?? valid[0].id, severity: rated[0] ?? NOT_RATED, fixed, lastBad: fixed ? null : highest('lastBad'),
     malware: [...names].some(id => id.startsWith('MAL-')) || valid.some(record => [record.database_specific?.cwe_ids].flat().some(x => MALWARE.includes(x))),
   }
 }

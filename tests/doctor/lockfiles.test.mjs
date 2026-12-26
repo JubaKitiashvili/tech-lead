@@ -208,6 +208,13 @@ test('an optional peer does not bring a package when something else does', () =>
   assert.deepEqual(leads(withB({}), 'c'), ['. a'])
 })
 
+test('the direct dependencies of a package come in the order of their way to it, the shortest first', () => {
+  const needs = (name, on) => [name, entry(name, '1.0.0', { dependencies: { [on]: '1' } })], root = { dependencies: { a: '1.0.0', b: '1.0.0', c: '1.0.0', deep: '1.0.0' } }
+  const lock = npmLock({ ...Object.fromEntries([needs('a', 'x'), needs('x', 'y'), needs('y', 'deep'), needs('b', 'y'), needs('c', 'deep')]), deep: '1.0.0' }, { root })
+  const { packages } = read('npm', { lock, manifests: { 'package.json': JSON.stringify(root) } })
+  assert.deepEqual(packages.find(p => p.name === 'deep').direct.map(d => d.name), ['deep', 'c', 'b', 'a'])
+})
+
 test('versions of the formats: npm 2 and 3, pnpm 9, uv 1', () => {
   assert.deepEqual(Object.values(FILE).map(name => LOCKFILES[name]), Object.keys(FILE))
   for (const [kind, version, isRead] of [['npm', 1, false], ['npm', 2, true], ['npm', 3, true], ['npm', 4, false], ['pnpm', '6.0', false], ['pnpm', '9.0', true], ['pnpm', '10.0', false], ['uv', 1, true], ['uv', 2, false]]) {

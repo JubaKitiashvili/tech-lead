@@ -13,8 +13,8 @@
 //                   cannot be read), 'lines'
 //     packages      [{name, version, isUnsaid, direct}], one for each name and version. isUnsaid: the lockfile does
 //                   not say where it comes from. direct: the direct dependencies that lead to it,
-//                   [{name, importer, dev, isItself?}]; made when it is first read. importer: '.' or a folder. isItself: the direct
-//                   dependency is this package. Empty: nothing in the lockfile leads to it, and dev is in isDev
+//                   [{name, importer, dev, isItself?}], the one with the shortest way first; made when it is first read. importer: '.' or a
+//                   folder. isItself: the direct dependency is this package. Empty: nothing in the lockfile leads to it, and dev is in isDev
 //     isDev         on a package: only development needs it
 //     leftOut       how many packages come from another place than npmjs or PyPI
 //     byRegistry    [{name, version}] of those that another registry may have: by their address, or by the settings. Not from git or a file
