@@ -10,7 +10,7 @@ its context or usage:
 - Workflow scripts turn panels, fan-outs, research, and loop triage into
   typed contracts that code enforces.
 
-**Version 1.1.1.** Checked against Claude Code 2.1.358 on the Anthropic API.
+**Version 1.2.0.** Checked against Claude Code 2.1.358 on the Anthropic API.
 
 ## Contents
 
@@ -53,6 +53,7 @@ its context or usage:
 | `/tech-lead:panel <decision>` | Runs one decision through the two-seat panel | One choice that is expensive to reverse: datastore, data model, public API, migration, security design, or a major dependency |
 | `/tech-lead:research <subject>` | Runs multi-lane research, then fact-checks every lane against primary sources | Vetting a library, tool, model, repo, or dataset before you adopt it |
 | `/tech-lead:media <url-or-path>` | Read-only multimodal observation via Gemini (`agy` subscription): watches video + audio, compares screenshots, or reads heavy PDFs into a typed JSON report | YouTube tech talks/demos, UI bug screen recordings, audio meetings, before/after or Figma-vs-build visual diffs |
+| `/tech-lead:doctor [security\|work]` | Scans the current project without changing it and prints one short ranked list with the next step for each item | A health check: secrets saved where they should not be, risky files, vulnerable packages, and work that exists only on this machine |
 | `/tech-lead:loop [project-path]` | Runs one iteration of a backlog executor, driven by a `.tech-lead/` spine | Working through a project backlog unattended, with brakes and human gates. It keeps working and gets fixes, but no new features; for a simple unattended run use Claude Code's `/goal` |
 
 The skill descriptions trigger on the task type too, so a request such as "add
@@ -87,6 +88,10 @@ slash command. For stricter always-on routing, see
   - argent, for quick's on-device check of React Native UI;
   - `agy` (Google Antigravity CLI, signed in on a Google AI subscription),
     plus `yt-dlp` and `ffmpeg` with `ffprobe`, for `/tech-lead:media`;
+  - `gitleaks` 8.30.1 or later (`brew install gitleaks`), for the secrets that
+    `/tech-lead:doctor` looks for in files and old versions. It needs git 2.40
+    or newer, and uses `gh` for what GitHub knows. Without `gitleaks` or `gh`
+    its report says what was not checked;
   - the superpowers plugin, which the routing rule template refers to.
 
 ## Installation
@@ -321,6 +326,7 @@ is installed.
 /tech-lead:panel Should session state live in Postgres or Redis?
 /tech-lead:research Evaluate drizzle-orm before we adopt it for the billing service
 /tech-lead:media https://www.youtube.com/watch?v=... --clip 02:00-05:00 Extract the settings JSON and claims
+/tech-lead:doctor
 /tech-lead:loop ~/code/my-app
 ```
 
@@ -401,8 +407,8 @@ short:
   the approach, then bring in the Codex peer or a fresh-context
   deep-reasoner. After that you are offered two steps, in this order: one try
   at `/effort max` for that problem, then `/model fable` for a different view.
-- **Sub-skills set their own effort.** `quick`, `loop` and `panel` run the
-  invoking turn at `high`, and `research` at `medium`. After that turn the
+- **Sub-skills set their own effort.** `quick`, `loop`, `panel` and `doctor` run
+  the invoking turn at `high`, and `research` at `medium`. After that turn the
   session level returns. `CLAUDE_CODE_EFFORT_LEVEL` overrides it.
   `/tech-lead` sets none, so it plans at your session level: use `high` or
   above.
@@ -469,7 +475,7 @@ tech-lead uses its Workflow scripts when any of these holds:
 - you say yes when a skill offers a workflow run.
 
 Trigger phrases on their own ("orchestrate", "delegate this") pick the skill
-but do not opt in. `/tech-lead:quick` never uses Workflow.
+but do not opt in. `/tech-lead:quick` and `/tech-lead:doctor` never use Workflow.
 
 The plugin registers four workflows at session start:
 
@@ -691,6 +697,58 @@ your Google AI subscription — no `GEMINI_API_KEY` required.
   (seen on screen) from `verbal_only_claims` (spoken only) and
   `cannot_see_or_verify`. Claude checks local code for bug recordings and
   offers `/tech-lead:research` for external claims.
+
+### `/tech-lead:doctor`
+
+A health check of the project you are in: `/tech-lead:doctor`, or with
+`security` or `work` for one group. A program scans the project, Claude checks
+the urgent items, and you get one short list, worst first, with the next step
+for each. Then it stops, and you pick.
+
+- **Security:**
+  - secrets saved in Claude permission rules, MCP settings, env files that git
+    tracks, remote addresses, and variables that ship to the browser or the app;
+  - secrets in the files of the project and in every old version that git holds
+    (needs `gitleaks`);
+  - what the repository can start on your machine by itself, and GitHub Actions
+    workflows that text from outside can steer;
+  - Supabase tables that the migrations create without row-level security;
+  - packages with a known vulnerability, from the lockfiles of npm, pnpm and uv;
+  - what GitHub knows: open alerts, and a default branch without protection
+    (needs `gh`);
+  - sensitive files changed on this branch, and how long ago the last deep
+    security scan was.
+- **Work at risk:** no remote, commits and tags that were never pushed, old
+  uncommitted changes, stashes, left-over worktrees, and an unfinished
+  `/tech-lead` plan.
+- **How urgent a secret is depends on where it is.** In a public repository it
+  is urgent, in a private one important, and one that never left this machine
+  can wait.
+- **It only reads.** The scan writes nothing into the project, runs none of its
+  code, starts no agent, and prints no secret: the report names its kind, the
+  variable and the line.
+- **What was not checked is said,** with what you can do about it. It is never
+  shown as fine.
+- **What leaves your machine:** names and versions of packages go to the npm
+  registry and, for Python, to [OSV](https://osv.dev). A name whose origin the
+  lockfile does not state is sent only after your yes. `gh` asks GitHub about
+  your own repository. No file content is sent by the scan; the report itself is
+  part of your Claude session. When you ask for a check without the network,
+  all of this is left out.
+- **What it remembers** is in `~/.local/state/tech-lead/doctor/`
+  (`TECH_LEAD_STATE` moves it): what was found, where, and your verdicts, never
+  a secret.
+- **After you pick,** small edits happen in the session, and the rest goes to
+  the skill that fits: `/tech-lead:quick`, `/tech-lead`, `/security-review`, or
+  the Claude Security plugin, which it asks about first because it runs many
+  agents. An item closes when a new scan no longer finds it, or when you say
+  why it does not count.
+
+It does not look for vulnerabilities in your code, and it does not check your
+Claude Code setup: `/security-review`, Claude Security and the built-in
+`/doctor` do that.
+
+<!-- Measured times and known limits of /tech-lead:doctor go here. -->
 
 ## Loop mode
 
@@ -1246,7 +1304,7 @@ See [Items in `STATE.md`](#items-in-statemd) for the format.
 
    ```sh
    pip install skillevaluator==1.5.0
-   for skill in . skills/quick skills/loop skills/panel skills/research skills/media; do
+   for skill in . skills/quick skills/loop skills/panel skills/research skills/media skills/doctor; do
      skillevaluator quality-check "$skill" --min-score 90 -r cli -o /tmp/skill-reports
    done
    ```
@@ -1291,6 +1349,7 @@ skills/
   panel/               /tech-lead:panel
   research/            /tech-lead:research
   media/               /tech-lead:media
+  doctor/              /tech-lead:doctor, the health check of a project
   loop/                /tech-lead:loop, plus references/ (bootstrap, spine templates, clone contract,
                        recovery actions, pick rules, level 3, high-stakes, failure path)
 workflows/
@@ -1317,6 +1376,7 @@ scripts/
   loop-*.mjs             helpers the loop runs (text neutralizer, start point, Codex job, firing lock, recovery planner, clone)
   reflex-bundle.mjs      recovery bundles: save the clone's work, then reset it
   codex-review.mjs       one read-only Codex review with a time limit
+  doctor.mjs             the scan behind /tech-lead:doctor; its checks are in lib/doctor/
   gemini-media.mjs       runs agy, yt-dlp and ffmpeg for /tech-lead:media
   loop-review.mjs        your review of loop work: fetch and retire (your terminal only; no skill runs it)
 tests/                   unit tests (node --test "tests/**/*.test.mjs")

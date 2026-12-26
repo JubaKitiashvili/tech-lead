@@ -1112,3 +1112,22 @@ test('check fails when CHANGELOG.md has no entry for the plugin.json version', t
   assert.equal(r.status, 1)
   assert.match(r.stdout + r.stderr, /CHANGELOG\.md has an entry for the plugin\.json version/)
 })
+
+test('fails and names each place that forgets a skill of plugin.json', t => {
+  const dir = copyRepo(t)
+  mutate(dir, '.github/workflows/ci.yml', ' skills/doctor', '')
+  mutate(dir, 'README.md', '| `/tech-lead:doctor', '| `/tech-lead:physician')
+  mutate(dir, 'CHANGELOG.md', ', `/tech-lead:doctor`;', ';')
+  mutate(dir, 'evals/skip-debug/graders/no-skill.md', 'tech-lead:doctor', 'tech-lead:physician')
+  mutate(dir, 'evals/route-quick/graders/no-other-skill.md', 'tech-lead:doctor', 'tech-lead:physician')
+  // The case of the skill itself: a grader that forbids it there fails every good run.
+  mutate(dir, 'evals/route-doctor/graders/no-other-skill.md', '(?:tech-lead:)?(?:', '(?:tech-lead:)?(?:doctor|')
+  const r = runCheck(dir)
+  assert.equal(r.status, 1)
+  const block = (r.stdout.split('FAIL skills: every skill is named')[1] || '').split('\nok ')[0]
+  for (const place of ['.github/workflows/ci.yml, skill loop', 'README.md, commands table', 'CHANGELOG.md, protected names',
+    'evals/skip-debug/graders/no-skill.md', 'evals/route-quick/graders/no-other-skill.md', 'evals/route-doctor/graders/no-other-skill.md']) {
+    assert.ok(block.includes(`${place}: /tech-lead:doctor`), `${place} not named in ${block}`)
+  }
+  assert.doesNotMatch(block, /: \/tech-lead:(?!doctor)/)
+})

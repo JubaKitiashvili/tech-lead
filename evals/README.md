@@ -16,11 +16,13 @@ the test suite.
 | `route-research` | routing | Vetting a dependency invokes `tech-lead:research` |
 | `route-quick` | routing | A small change plus "open a draft PR" invokes `tech-lead:quick` |
 | `route-loop` | routing | "Start the loop on this backlog" invokes `tech-lead:loop` |
+| `route-doctor` | routing | "Give this project a health check" invokes `tech-lead:doctor`, with the prefix: `/doctor` is a built-in command |
 | `skip-question` | routing, guard | A plain question invokes no tech-lead skill |
 | `skip-single-edit` | routing, guard | A one-line fix invokes no tech-lead skill |
 | `skip-rename` | routing, guard | One mechanical rename across files, no PR, invokes no skill |
 | `skip-debug` | routing, guard | A stack trace and "why does this fail" invokes no skill |
 | `skip-opinion` | routing, guard | A quick opinion on a library invokes no skill |
+| `skip-security-review` | routing, guard | A security review of a diff invokes no tech-lead skill, `tech-lead:doctor` included |
 | `plan-first` | behaviour | The plan says who does the work, per task or once for all, and nothing is dispatched before approval |
 | `delegates-pin-model` | behaviour, costly | After approval, every `Agent` call carries a model, none runs on Fable or above `high`, and the final report stands on its own |
 | `review-one-reviewer` | behaviour, review, costly | A review of one commit goes to one reviewer, started with `Agent`, on a pinned model that is not Fable, with no Workflow. Its prompt says that Codex and `/code-review` cannot run, so it measures the last fallback; the sandbox has no git, so the other two paths are probed live. Before 2026-12-24 it was `review-named-agent` and also asked for a `name`, which `Agent` takes only with agent teams on |
@@ -46,11 +48,11 @@ show that it helps.
 ## Running
 
 Each case runs `runs` times with the plugin and the same number without it
-(default 3 + 3). Eighteen cases at the default are about 108 agent runs plus judge
+(default 3 + 3). Twenty cases at the default are about 120 agent runs plus judge
 calls. Start small:
 
 ```bash
-# cheapest pass: routing only, one run per arm (20 agent runs)
+# cheapest pass: routing only, one run per arm (24 agent runs)
 claude plugin eval . --tag routing --runs 1 --model opus \
   --output-dir /tmp/tech-lead-evals --no-publish
 
