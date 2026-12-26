@@ -23,8 +23,8 @@ export const fitsPath = (rule, path) => !Object.hasOwn(PATHS, rule) || PATHS[rul
 const live = hits => hits.filter(hit => hit.certainty !== 'skip')
 const withNeedle = hits => hits.map(hit => ({ needle: hit.value, ...hit }))
 
-// What only a regular expression has where the user stands: `(?:`, `[^`, `.*`, `\\w+`, `[a-z]+`.
-const PATTERN = /\(\?:|\[\^|\.[*+]|\\[SwWdD][*+]|\[[^\]]*\][*+?{]/
+// What only a regular expression has where the user stands: `(?:`, `[^`, `.*`, `\\w+`, `\\S{1,20}`, `[a-z]+`.
+const PATTERN = /\(\?:|\[\^|\.[*+{]|\\[SwWdD][*+{]|\[[^\]]*\][*+?{]/
 
 export const budgetOf = () => ({ left: 8 * 1024 * 1024 })
 
