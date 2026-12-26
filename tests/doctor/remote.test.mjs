@@ -49,9 +49,9 @@ test('remotes: insteadOf is applied, a missing fetch rule, a local one, odd name
   r.git('config', 'remote.-dash.url', 'https://example.com/a')
   r.git('config', 'remote.none.fetch', 'x')
   const remotes = Object.fromEntries((await openRepo(r.dir)).remotes.map(({ name, ...rest }) => [name, rest]))
-  assert.deepEqual(remotes.origin, { url: 'https://github.com/o/r', pushUrls: ['https://github.com/o/r'], offsite: true, refs: 'refs/remotes/origin/', holds: 'refs/remotes/origin/' })
-  assert.deepEqual(remotes.backup, { url: '../backup.git', pushUrls: ['../backup.git'], offsite: false, refs: null, holds: null })
-  assert.deepEqual(remotes['-dash'], { url: 'https://example.com/a', pushUrls: ['https://example.com/a'], offsite: true, refs: null, holds: null })
+  assert.deepEqual(remotes.origin, { url: 'https://github.com/o/r', pushUrls: ['https://github.com/o/r'], offsite: true, refs: 'refs/remotes/origin/', holds: 'refs/remotes/origin/', ownRefs: 'refs/remotes/origin/' })
+  assert.deepEqual(remotes.backup, { url: '../backup.git', pushUrls: ['../backup.git'], offsite: false, refs: null, holds: null, ownRefs: null })
+  assert.deepEqual(remotes['-dash'], { url: 'https://example.com/a', pushUrls: ['https://example.com/a'], offsite: true, refs: null, holds: null, ownRefs: null })
   assert.deepEqual([remotes.none.offsite, remotes.none.refs], [false, null])
 })
 
