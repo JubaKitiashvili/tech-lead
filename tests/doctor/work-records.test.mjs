@@ -4,6 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { spawnSync } from 'node:child_process'
 import { beside, fakeHome, script, tempDir } from './fixture.mjs'
 import { cloned, clonedPlain, commitIn, gitAt, lacks, losesNothing, names, next, none, one, pushMain, rest, save, worktree } from './work-fixture.mjs'
 
@@ -142,6 +143,16 @@ test('worktrees: the step for the submodules of a dead record saves their commit
       await none(t, r, 'worktrees')
     })
   }
+})
+
+test('worktrees: a commit that only the log of a submodule names is named by the step', async t => {
+  const { r, dir, made: [{ oid }] } = withSubmodules(t, ['vendor/kit'])
+  r.git('-C', path.join(dir, 'vendor/kit'), 'checkout', '-q', '--detach', 'HEAD~1'); r.git('-C', path.join(dir, 'vendor/kit'), 'branch', '-q', '-f', 'main', 'HEAD')
+  fs.rmSync(dir, { recursive: true })
+  const { text } = next(await one(t, r, 'worktrees')), [command] = text.match(/git --git-dir=\S+ --work-tree=\. log -g/) ?? assert.fail(text)
+  // Without the working folder, which is gone, git would stop.
+  const out = spawnSync('/bin/sh', ['-c', `cd '${r.dir}/.git' && ${command} --format=%H`], { encoding: 'utf8' })
+  assert.ok(out.stdout.split('\n').includes(oid), out.stderr)
 })
 
 test('worktrees: more submodules than can be named, and one without a git folder', async t => {
