@@ -39,12 +39,20 @@ const DESIGN = /^(?:design|themes?|styles?|colou?rs?|typography|spacing|palette)
 const STYLES = /\.(?:css|scss|sass|less|styl)$|(?:^|\/)[^/]+\.tokens\.json$/i
 const wordsOf = text => text.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2').toLowerCase().split(/[^a-z]+/).filter(Boolean)
 
+// Does each part of the path that says token also say design, or the one above or below it? One further away says nothing
+// about the file: src/design/api/tokens.ts. Below tokens of a design are more of them: src/theme/tokens/token-types.ts.
+function areDesign(file) {
+  const parts = file.split('/').filter(part => !/^(?:src|lib)$/.test(part)).map(wordsOf)
+  const isDesign = words => words?.some(word => DESIGN.test(word)), isToken = words => words?.some(word => /^tokens?$/.test(word))
+  const known = i => [i - 1, i, i + 1].some(n => isDesign(parts[n])) || (isToken(parts[i - 1]) && known(i - 1))
+  return parts.every((words, i) => !isToken(words) || known(i))
+}
+
 export function isSensitive(file) {
   if (isTestPath(file)) return false
   const words = wordsOf(file), found = words.filter(word => SENSITIVE.test(word))
-  // Design tokens are colours and sizes. A folder further up says nothing about the file: src/design/api/tokens.ts.
-  const near = wordsOf(file.split('/').slice(-2).join('/'))
-  if (found.every(word => /^tokens?$/.test(word)) && (STYLES.test(file) || near.some(word => DESIGN.test(word)))) return false
+  // Design tokens are colours and sizes.
+  if (found.every(word => /^tokens?$/.test(word)) && (STYLES.test(file) || areDesign(file))) return false
   return found.length > 0
 }
 

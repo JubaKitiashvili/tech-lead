@@ -39,6 +39,19 @@ test('names that say it, in every spelling, and names that do not', () => {
   for (const file of ['src/authors.ts', 'src/author/list.ts', 'src/tokenizer.py', 'src/secretary.ts', 'src/obsession.ts', 'src/theme/tokens.ts', 'src/server/theme-tokens.ts', 'styles/tokens.css', 'src/colors.tokens.json', 'src/tokens.css', 'src/brand.tokens.json', 'src/index.ts', 'src/controller.ts', 'src/police.ts', 'auth/README.md', 'src/__tests__/login.ts', 'examples/auth.ts', '']) assert.ok(!isSensitive(file), file)
 })
 
+test('tokens of a design and tokens of a login', () => {
+  const DESIGN = [
+    'packages/design-tokens/src/index.ts', 'packages/design-tokens/index.js', 'packages/design-tokens/src/tokens.ts', 'packages/design-tokens/src/tokens/index.ts', 'packages/design-tokens/lib/radius.ts', 'design-tokens/build.js',
+    ...['index', 'radius', 'shadows', 'motion', 'colors', 'tokens', 'token-types'].map(name => `src/theme/tokens/${name}.ts`), 'src/styles/tokens/index.ts', 'packages/design-system/src/tokens.ts', 'packages/design-system/src/tokens/index.ts', 'packages/design-system/lib/tokens.js',
+    'src/theme/tokens.ts', 'src/theme/designTokens.ts', 'src/theme/src/tokens.ts', 'app/styles/tokens.ts', 'src/colorTokens.ts', 'src/ui/theme-tokens.ts', 'tokens/colors.json', 'src/tokens/colors.ts', 'src/tokens/spacing.ts', 'src/tokens/typography/index.ts', 'src/palette/token.ts',
+  ]
+  const LOGIN = [
+    'src/design/api/tokens.ts', 'packages/theme/src/server/token-store.ts', 'src/auth/tokens.ts', 'src/theme/auth/tokens.ts', 'packages/design-tokens/src/auth/index.ts', 'src/theme/tokens/server/token-store.ts', 'src/tokens/refresh.ts', 'src/api/tokens/index.ts', 'src/lib/tokens.ts', 'lib/token.ts',
+    'apps/design/src/api/token/route.ts', 'design/server/src/tokens.ts',
+  ]
+  assert.deepEqual([DESIGN.filter(isSensitive), LOGIN.filter(file => !isSensitive(file))], [[], []])
+})
+
 test('sensitive-branch: a deleted file, one in a merge, one already on the default branch, one not committed', async t => {
   const s = onBranch(t, { 'a.txt': 'b' }, { files: { 'src/auth/guard.ts': 'a', 'src/login.ts': 'a', 'a.txt': 'a' } }), { r } = s
   const shown = async () => (await s.run('sensitive-branch')).findings.map(f => f.text)
