@@ -423,11 +423,11 @@ test('partial findings are in the report, marked, without a rev, and not in the 
   assert.deepEqual([one(same.items).rev, one(same.items).partial, same.stale], [rev, undefined, []])
   const less = await scan(some(target => [secret('a', target, [value(1)])]))
   assert.deepEqual([one(less.items).rev, less.stale], [rev, [{ id: f.id, rev }]])
-  // One value more, or the same in a worse place: both are shown.
-  for (const values of [[value(3)], [value(1, { shipped: true })]]) {
-    const more = await scan(some(target => [secret('a', target, values)]))
-    assert.deepEqual(more.items.map(x => Boolean(x.partial)).sort(), [false, true])
-  }
+  // Another value is an item of its own; the same in a worse place makes the saved one louder.
+  const other = await scan(some(target => [secret('a', target, [value(3)])]))
+  assert.deepEqual(other.items.map(x => Boolean(x.partial)).sort(), [false, true])
+  const worse = one((await scan(some(target => [secret('a', target, [value(1, { shipped: true })])]))).items)
+  assert.deepEqual([worse.rev, worse.partial, worse.cls, worse.count], [rev, undefined, 'urgent', 2])
 })
 
 test('a dismissed finding stays quiet when it is seen again in part', async t => {

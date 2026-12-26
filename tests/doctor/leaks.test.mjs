@@ -10,13 +10,13 @@ import { json, kinds, made, noLeak, password, privateKey, token } from './config
 import { beside, deletedBranch, fakeHome, makeRepo, pushed } from './fixture.mjs'
 import { NEEDS, REAL } from './leaks-fixture.mjs'
 import { doctor, scanIn } from './scan-fixture.mjs'
-import { look as lookFor, next, URL } from './work-fixture.mjs'
+import { eachPlace, look as lookFor, next, URL } from './work-fixture.mjs'
 
 const look = (t, r, options) => lookFor(t, r, 'leaks', { limitMs: 90000, ...options })
 const holds = value => `k = "${value}"\n`
 const OLD = f => f.target.name === 'history'
 // [path, old or not, line, how many values] of each finding, sorted
-const short = ({ findings }) => findings.map(f => `${f.path} ${OLD(f) ? 'old' : 'now'} ${f.line} ${f.count}`).sort()
+const short = ({ findings }) => eachPlace(findings).map(f => `${f.path} ${OLD(f) ? 'old' : 'now'} ${f.line} ${f.count}`).sort()
 async function open(t, r, options) {
   const found = await look(t, r, options)
   assert.deepEqual(found.notChecked, [], 'nothing is left open')
@@ -80,9 +80,10 @@ test('a deleted main.tf that shares its content with a.txt is counted, not lost'
   assert.deepEqual((await open(t, s)).findings.filter(f => !OLD(f)).map(f => f.path), ['main.tf'])
 })
 
-test('five files with the same content, one of them named x.png: five findings', NEEDS, async t => {
+test('five files with the same content, one of them named x.png: five places of one item', NEEDS, async t => {
   const files = ['a.js', 'b.js', 'c/d.js', 'package-lock.json', 'x.png'], r = makeRepo(t, { files: Object.fromEntries(files.map(file => [file, holds(token())])) })
-  assert.deepEqual(short(await open(t, r)), files.map(file => `${file} now 1 1`))
+  const found = await open(t, r)
+  assert.deepEqual([found.findings.length, short(found)], [1, files.map(file => `${file} now 1 1`)])
 })
 
 test('a key staged in another worktree is not reported here', NEEDS, async t => {
@@ -161,7 +162,7 @@ test('a key-shaped text in a shell script is dropped; eight real key kinds, also
   const chosen = ['anthropic-key', 'openai-key', 'github-token', 'slack-token', 'stripe-live', 'supabase-token', 'resend-key', 'telegram-bot-token']
   const script = ['API_KEY="${MY_KEY:-$(get-key my-service)}"', 'TOKEN=$1', 'SECRET_KEY="your-secret-key-goes-here"', `COMMIT_KEY=${made(40, 'c', '0123456789abcdef')}`, 'export AUTH_TOKEN="$(op read op://a/b/c)"', 'curl -u "$USER:$PASS" https://x.example.dev'].join('\n')
   const r = makeRepo(t, { files: { 'run.sh': script, 'plain.txt': chosen.map(kind => holds(REAL[kind])).join(''), 'escaped.json': `${JSON.stringify({ text: JSON.stringify(chosen.map(kind => REAL[kind])) })}\n` } })
-  const { findings } = await open(t, r)
+  const findings = eachPlace((await open(t, r)).findings)
   assert.deepEqual([...new Set(findings.map(f => f.path))].sort(), ['escaped.json', 'plain.txt'])
   for (const file of ['escaped.json', 'plain.txt']) assert.deepEqual(findings.filter(f => f.path === file).flatMap(kinds).sort(), [...chosen].sort(), file)
 })
@@ -198,13 +199,13 @@ const MORE = [['sk', '-proj-', made(20, 'p1'), 'T3Blbk', 'FJ', made(20, 'p2')], 
 test('each kind before each sign that can stand behind a value, in a current and in a deleted file', NEEDS, async t => {
   const values = [...Object.values(REAL), ...MORE], around = ['><', '()', ',,', '=&', '[]', ' .', '**', ':@', '""', '  ']
   const files = Object.fromEntries(around.map(([a, b], i) => [`f${i}`, values.map(value => `a${a}${value}${b}b\n`).join('')]))
-  const lost = ({ findings }) => around.flatMap((signs, i) => values.flatMap((value, n) => (findings.some(f => f.path === `f${i}` && f.values.some(v => v.seen.line === n + 1)) ? [] : [`${signs} ${value.slice(0, 5)}`])))
+  const lost = ({ findings }) => around.flatMap((signs, i) => values.flatMap((value, n) => (eachPlace(findings).some(f => f.path === `f${i}` && f.values.some(v => v.seen.line === n + 1)) ? [] : [`${signs} ${value.slice(0, 5)}`])))
   const r = makeRepo(t, { files }), now = await open(t, r)
   assert.deepEqual(lost(now), [])
   for (const file of Object.keys(files)) r.git('rm', '-q', file)
   r.commit('gone')
   const old = await open(t, r)
-  assert.ok(old.findings.every(OLD))
+  assert.ok(eachPlace(old.findings).every(OLD))
   assert.deepEqual(lost(old), [])
 })
 
@@ -405,6 +406,17 @@ test('a folder with a long, mixed name is shown in the path and in the sentence;
   assert.ok(at(`${long}/x.json`).text.startsWith(`'${long}/x.json' holds 1 secret`))
   assert.ok(at('<secret 40 chars lower+upper+digits+symbols>/a.js').text.startsWith("'…/a.js' holds 1 secret"))
   assert.ok(findings.every(f => !`${f.path} ${f.text}`.includes(other)))
+})
+
+test('one key in two files and in old versions is one item, and the text tells of old versions only when there are some', NEEDS, async t => {
+  const r = makeRepo(t, { files: { 'a.js': holds(token()), 'b.js': `b\n${holds(token())}`, 'c.js': holds(token(2)), 'package.json': '{}\n' } }), { env } = fakeHome(t), END = '; no copy found outside this Mac, as far as this clone knows'
+  const texts = async () => (await open(t, r, { env })).findings.map(f => f.text.replace(/ holds 1 secret \([^)]*\)/, '')).sort()
+  // The version that git has is the one of now.
+  assert.deepEqual(await texts(), [`'a.js'; it is also in 'b.js'${END}`, `'c.js'${END}`])
+  r.write('c.js', `changed\n${holds(token(2))}`); r.commit('c')
+  assert.deepEqual(await texts(), [`'a.js'; it is also in 'b.js'${END}`, `'c.js'; old versions hold it too${END}`])
+  r.git('rm', '-q', 'b.js'); r.commit('b')
+  assert.deepEqual(await texts(), [`'a.js'; old versions hold it too${END}`, `'c.js'; old versions hold it too${END}`])
 })
 
 test('installed packages and machine-made folders that git tracks: one line for all of them, the .env of the owner in one counts', NEEDS, async t => {

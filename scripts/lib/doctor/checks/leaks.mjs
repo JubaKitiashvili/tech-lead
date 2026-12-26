@@ -157,8 +157,10 @@ async function inTime(ctx, work) {
 
 // ---------------------------------------------------------------- the second look
 
-// Gives each value `on`, `unsure` and all versions of its file that hold it.
+// Gives each value `on`, `unsure`, in old versions `older`: not only the version of now holds it, and all versions of its file that hold it.
 async function placeAll(ctx, files, history) {
+  // So far each value of the files has only the versions that are the same as what stands there now.
+  const now = new Map([...files.found].flatMap(([path, values]) => [...values.values()].map(one => [`${one.hash} ${path}`, new Set(one.oids)])))
   const byPath = new Map()
   for (const { found } of [files, history]) for (const [path, values] of found) byPath.set(path, [...(byPath.get(path) ?? []), ...values.values()])
   const wanted = history.versionsOf(new Set(byPath.keys()))
@@ -176,6 +178,7 @@ async function placeAll(ctx, files, history) {
       }
     }
   })
+  for (const [path, values] of history.found) for (const one of values.values()) one.older = [...one.oids].some(oid => !now.get(`${one.hash} ${path}`)?.has(oid))
   const places = new Map()
   isWhole = await inTime(ctx, async deadline => {
     if (!ctx.repo.remotes.length) return
@@ -240,10 +243,10 @@ function findingsOf(target, path, about, values) {
   })
 }
 
-function valueOf({ hash, hit, on, unsure, line, oid, oids }, isOld) {
+function valueOf({ hash, hit, on, unsure, line, oid, oids, older }, isOld) {
   const { kind, name, length } = facts({ kind: hit.kind, name: hit.name, value: hit.value }), shown = shownName(name)
   const where = isOld ? `version ${oid.slice(0, 10)}` : 'this checkout'
-  return { hash, certainty: hit.certainty, on, unsure, seen: { kind, ...(shown && { name: shown }), length, line, where, versions: oids.size } }
+  return { hash, certainty: hit.certainty, on, unsure, older, seen: { kind, ...(shown && { name: shown }), length, line, where, versions: oids.size } }
 }
 
 // ---------------------------------------------------------------- one line each

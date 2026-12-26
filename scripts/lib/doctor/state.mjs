@@ -29,8 +29,8 @@
 //   allow(what), allowed(what) -> boolean: the owner's yes, per repository. what: a fixed word
 //   assess(findings) -> Finding[] with cls, rev, status and final text, repeats taken out; also the
 //                            dismissed ones. For findings that are not saved
-//   list({checks?, tried?, done?}) -> Finding[]: the saved findings of this worktree, the repository
-//                            and the machine, assessed and ranked, without the dismissed ones. tried:
+//   list({checks?, tried?, done?, dismissed?}) -> Finding[]: the saved findings of this worktree, the repository
+//                            and the machine, assessed and ranked, without the dismissed ones, or with them. tried:
 //                            check ids of this scan, done: the targets they finished; the other
 //                            findings of these checks are `stale`. lastSeen: when the finding was last
 //                            looked at (an ISO instant), absent when this store has saved it
@@ -466,8 +466,8 @@ export function openState(repo, { env = process.env, now = Date.now(), wt, order
     })))
   }
 
-  function list({ checks, ...scan } = {}) {
-    return rank(weigh(saved(scan)).map(x => x.after).filter(f => f.status !== 'dismissed' && (!checks || checks.includes(f.check))))
+  function list({ checks, dismissed = false, ...scan } = {}) {
+    return rank(weigh(saved(scan)).map(x => x.after).filter(f => (dismissed || f.status !== 'dismissed') && (!checks || checks.includes(f.check))))
   }
 
   function judge(entries) {

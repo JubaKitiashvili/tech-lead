@@ -38,7 +38,8 @@ import { insideOf, contextFor } from './context.mjs'
 import { registry } from './checks/index.mjs'
 import { count, fileNamed, some } from './checks/work-common.mjs'
 import { stopTools } from './exec.mjs'
-import { covers, FIXES, judgedValues, rank } from './finding.mjs'
+import { covers, FIXES, judgedValues } from './finding.mjs'
+import { joinSameSecret } from './same-secret.mjs'
 import { cleanSentence } from './secrets.mjs'
 
 const MAX_TEXT = 500
@@ -71,8 +72,8 @@ export async function runChecks(ctx, given, { groups, alongside } = {}) {
   }
 
   const shown = new Set(groups ?? checks.map(check => check.group)), tried = runs.filter(run => run.applies).map(run => run.check.id)
-  const saved = store.list({ tried, done }).filter(f => shown.has(f.group))
-  const all = rank([...saved, ...onlyNew(store.assess(unsaved), saved)])
+  const saved = store.list({ tried, done, dismissed: true }).filter(f => shown.has(f.group))
+  const all = joinSameSecret([...saved, ...onlyNew(store.assess(unsaved), saved)], { order: runs.map(run => run.check.id) })
   const results = runs.filter(run => run.result)
   const notChecked = runs.flatMap(({ check, result, problem }) => [...(problem ? [problem] : []), ...(result?.notChecked ?? [])].map(entry => ({ check: check.id, ...entry })))
   if (scan.illegible > 0) {

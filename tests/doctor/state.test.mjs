@@ -59,6 +59,15 @@ const one = list => { assert.equal(list.length, 1); return list[0] }
 
 // ---------------------------------------------------------------- findings
 
+test('list leaves out what is dismissed, unless it is asked for', t => {
+  const { open } = setUp(t), s = open(10), [a, b] = [secret({ path: 'a' }), secret({ path: 'b', values: [value(2)] })]
+  s.saveTarget('leaks', FILES, [a, b])
+  const at = path => s.list({ dismissed: true }).find(f => f.path === path)
+  s.judge([verdict(at('a'), 'dismissed')])
+  for (const how of [undefined, {}, { checks: ['leaks'] }, { tried: ['leaks'], done: [FILES] }, { dismissed: false }]) assert.deepEqual(s.list(how).map(f => f.path), ['b'], JSON.stringify(how))
+  assert.deepEqual(['a', 'b'].map(path => at(path).status), ['dismissed', 'open'])
+})
+
 test('class table', () => {
   const CLASS_ROWS = [
     // value, finding, class

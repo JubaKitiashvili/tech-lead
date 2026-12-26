@@ -16,7 +16,7 @@
 // commitIn(r, dir, ...[files]): a commit for each in that worktree, null deletes a file; rest(r, dir): its HEAD and log are
 //   as old again as those of a worktree of 31 days
 // look(t, r, ids, {env?, dir?, limitMs?}) -> what the named checks say, unhurried (scan-fixture.mjs) without a limitMs:
-//   {findings, notChecked, collapsed}; one(...): the
+//   {findings, notChecked, collapsed}; eachPlace(findings): one for each place of a key; one(...): the
 //   one finding, with nothing left open; none(...): neither
 // losesNothing(r, f, {onRemote?}?): runs the command that f offers. Every commit, folder and file version that
 //   anything in the git folder led to before (a branch, a tag, a stash, a HEAD or a log) must still be led to.
@@ -35,6 +35,8 @@ import { cleanText } from '../../scripts/lib/doctor/secrets.mjs'
 
 process.env.TMPDIR = '/tmp' // a short path, which cleaning leaves alone more often
 export const NOW = Date.parse('2026-12-24T10:00:00Z'), DAY = 86400000
+// The findings behind the items: one key in several places is one item.
+export const eachPlace = findings => findings.flatMap(f => f.members ?? [f])
 export const URL = 'https://github.com/example-org/demo.git'
 export const ago = days => new Date(NOW - days * DAY).toISOString()
 export const lines = (n, changed = {}) => `${Array.from({ length: n }, (_, i) => changed[i] ?? `line ${i}`).join('\n')}\n`

@@ -23,7 +23,7 @@
 //             those of fixFacts, are plain words. With values each value has a `kind`: its own in
 //             values[i].seen when the kinds differ, else the one here. 'private-key' decides the class
 //   values    of a secret (family 'secret'), one per value: {hash, certainty: 'certain'|'look',
-//             on: [remote], unsure, shipped, seen?}. on: only 'owner/repo', or a hash for another host.
+//             on: [remote], unsure, shipped, older?, seen?}. older: in the history not only the version of now has it. on: only 'owner/repo', or a hash for another host.
 //             seen: facts about this value alone; `list` puts those of the values that are left
 //             into seen.values
 //   cls       'urgent'|'important'|'convenient', of everything without values; clsPublic replaces
@@ -59,7 +59,7 @@ const NOT_RATED = 'not rated'
 const HASH = /^[0-9a-f]{8,64}$/
 const SLUG = /^[\w.-]{1,100}\/[\w.-]{1,100}$/
 const PLAIN_WORDS = /^(?=.{1,40}$)[A-Za-z][a-z]*(?:(?:_|(?=[A-Z]))[A-Za-z][a-z]*)*$/
-const NO_COPY = 'no copy found outside this Mac, as far as this clone knows'
+export const NO_COPY = 'no copy found outside this Mac, as far as this clone knows'
 const MAX_TEXT = 500
 
 const higher = (scale, a, b) => (scale.indexOf(a) >= scale.indexOf(b) ? a : b)
@@ -122,11 +122,11 @@ function targetOf(target, scope) {
   return own === 'machine' ? { wt, name, scope: own } : { wt, name }
 }
 
-function valueOf({ hash, certainty, on = [], unsure = false, shipped = false, seen, ...rest }) {
+function valueOf({ hash, certainty, on = [], unsure = false, shipped = false, older = false, seen, ...rest }) {
   nothingElse(rest)
   need(HASH.test(hash) && CERTAINTIES.includes(certainty), 'a value has a hash and a certainty')
   need(Array.isArray(on) && on.every(x => SLUG.test(x) || HASH.test(x)), 'on is a list of owner/repo and hashes')
-  return withoutUndefined({ hash, certainty, on: unique(on.map(x => x.toLowerCase())), unsure: Boolean(unsure), shipped: Boolean(shipped), seen: cleaned(seen) })
+  return withoutUndefined({ hash, certainty, on: unique(on.map(x => x.toLowerCase())), unsure: Boolean(unsure), shipped: Boolean(shipped), older: older || undefined, seen: cleaned(seen) })
 }
 
 function partOf({ hash, severity, ...rest }) {
@@ -141,7 +141,7 @@ function oneEach(list) {
   for (const x of list) {
     const y = byHash.get(x.hash)
     byHash.set(x.hash, !y ? x : x.severity ? { ...y, severity: higher(SEVERITIES, y.severity, x.severity) }
-      : { ...x, ...y, certainty: higher(CERTAINTIES, x.certainty, y.certainty), on: unique([...x.on, ...y.on]), unsure: x.unsure || y.unsure, shipped: x.shipped || y.shipped })
+      : { ...x, ...y, certainty: higher(CERTAINTIES, x.certainty, y.certainty), on: unique([...x.on, ...y.on]), unsure: x.unsure || y.unsure, shipped: x.shipped || y.shipped, ...((x.older || y.older) && { older: true }) })
   }
   return [...byHash.values()].sort(byKey('hash'))
 }
@@ -218,7 +218,7 @@ export function joinRepeats(findings, order = []) {
   return out.sort((a, b) => byKey('id')(a, b) || byKey('all')({ all: JSON.stringify(a) }, { all: JSON.stringify(b) }))
 }
 
-const isHistory = ({ target, scope }) => target.wt === null && target.name === 'history' && scope === 'repo'
+export const isHistory = ({ target, scope }) => target.wt === null && target.name === 'history' && scope === 'repo'
 const without = (f, key, gone) => {
   const left = f[key].filter(x => !gone.has(x.hash))
   return left.length === f[key].length ? f : { ...f, [key]: left, evidence: left.map(x => x.hash).sort(), count: left.length }
@@ -282,8 +282,11 @@ function withoutCurrentValues(findings) {
       if (!was || isWorse(cls, was)) current.set(v.hash, cls)
     }
   }
+  // Said of the value in the files now, whichever check found it there.
+  const older = new Set(findings.filter(f => f.values && isHistory(f)).flatMap(f => f.values.filter(v => v.older).map(v => v.hash)))
   const isShown = (v, f) => current.has(v.hash) && !isWorse(classOfValue(v, f), current.get(v.hash))
-  return findings.map(f => (f.values && isHistory(f) ? without(f, 'values', new Set(f.values.filter(v => isShown(v, f)).map(v => v.hash))) : f))
+  return findings.map(f => (f.values && isHistory(f) ? without(f, 'values', new Set(f.values.filter(v => isShown(v, f)).map(v => v.hash)))
+    : f.values && f.target.wt !== null ? { ...f, values: f.values.map(v => (older.has(v.hash) ? { ...v, older: true } : v)) } : f))
     .filter(f => f.values?.length !== 0)
 }
 
