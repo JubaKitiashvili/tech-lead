@@ -25,7 +25,8 @@ for (const [what, file, text, tracked] of [
   const r = makeRepo(t, { files: { 'package.json': '{}', '.gitignore': '.env.local\n', ...(tracked && files) } })
   if (!tracked) for (const [name, content] of Object.entries(files)) { r.write(name, content); if (Number(name.match(/\d+/)[0]) < 500) r.write(name.replace('.env.local', 'package.json'), '{}') }
   const { ms, items, needs_you: open } = scan(r, at.env)
-  assert.deepEqual([items, open], [[], []])
+  // An MCP server starts on its own, which is told once for all files together.
+  assert.deepEqual([items.map(item => [item.check, item.rule, item.count]), open], [what === 'MCP files' ? [['self-running', 'runs', N]] : [], []])
   assert.ok(ms < QUICK_MS, `${ms} ms`)
   assert.ok(saved(at.state) < 10, `${saved(at.state)} files`)
 })
@@ -34,6 +35,7 @@ test('2000 pushed env files with a key each: git is asked a few times, all are s
   const at = home(t), log = path.join(tempDir(t), 'calls'), { PATH } = gitInFront(t, `echo x >> '${log}'`)
   const names = Array.from({ length: 2000 }, (_, i) => `a/p${i}/.env`), r = makeRepo(t, { files: Object.fromEntries(names.map((name, i) => [name, `KEY=${token(i)}\n`])) })
   pushed(r, URL)
+  r.git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main') // as a clone has it: without it `sensitive-branch` has nothing to compare with
   const first = scan(r, { ...at.env, PATH })
   assert.deepEqual([first.needs_you, first.more.important + first.items.length, first.items[0].partial], [[], 2000, undefined])
   assert.ok(first.ms < QUICK_MS, `${first.ms} ms`)
