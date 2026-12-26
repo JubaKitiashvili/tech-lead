@@ -399,6 +399,19 @@ test('a branch that was merged and deleted on the remote: nobody can say where i
   assert.deepEqual([f.path, f.values[0].unsure], ['k', true])
 })
 
+test('a damaged branch: the keys of all others and of its earlier commits are found, and what is lost is told', NEEDS, async t => {
+  const r = makeRepo(t, { files: { a: 'a\n' } })
+  for (const [n, branch] of ['healthy', 'damaged'].entries()) {
+    r.git('checkout', '-q', '-b', branch, 'main'); r.write(branch, holds(token(n))); r.commit('key'); r.git('rm', '-q', branch)
+    const tip = r.commit('gone')
+    if (branch === 'damaged') fs.rmSync(path.join(r.dir, '.git/objects', tip.slice(0, 2), tip.slice(2)))
+  }
+  r.git('symbolic-ref', 'HEAD', 'refs/heads/main'); r.git('reset', '-q', '--hard')
+  const found = await look(t, r)
+  assert.deepEqual(short(found), ['damaged old 1 1', 'healthy old 1 1'])
+  assert.deepEqual(found.notChecked.map(({ reason, text }) => [reason, text]), [['not-held', 'this clone does not hold 1 old version, so it was not searched for secrets; nothing was fetched']])
+})
+
 test('a folder with a long, mixed name is shown in the path and in the sentence; one that holds a token is masked in both', NEEDS, async t => {
   const long = 'AcmeThing.WebProject.Release.v2.1.Settings-Prod2x', other = token('folder')
   const { findings } = await open(t, makeRepo(t, { files: { [`${long}/x.json`]: holds(token()), [`${other}/a.js`]: holds(token(2)), [`${other}.js`]: holds(token(3)) } }))
