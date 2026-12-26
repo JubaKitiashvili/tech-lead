@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { isInside } from '../../scripts/lib/doctor/exec.mjs'
 import { findRoots, openRepo, readBlobs, readGit } from '../../scripts/lib/doctor/git-read.mjs'
-import { REAL_GIT, STATUS, beside, fakeHome, gitInFront, makeRepo, plainGit, script, tempDir } from './fixture.mjs'
+import { REAL_GIT, STATUS, beside, fakeHome, gitHas, gitInFront, makeRepo, plainGit, script, tempDir } from './fixture.mjs'
 
 // ---------------------------------------------------------------- opening
 
@@ -227,9 +227,10 @@ test('a folder that its git folder does not confirm is UNSAFE_CONFIG', async t =
   assert.deepEqual(separate.worktrees.map(w => [w.path, w.main]), [[beside(r, 'separate'), true]])
 })
 
-const refusedBy = async (dir, what, code = 'UNSAFE_CONFIG') => {
-  await assert.rejects(readGit(dir, ['for-each-ref']), { code: 'UNSAFE_CONFIG' }, `readGit: ${what}`)
-  await assert.rejects(readBlobs(dir, [], () => {}), { code: 'UNSAFE_CONFIG' }, `readBlobs: ${what}`)
+// code is that of openRepo, direct that of the other two.
+const refusedBy = async (dir, what, code = 'UNSAFE_CONFIG', direct = 'UNSAFE_CONFIG') => {
+  await assert.rejects(readGit(dir, ['for-each-ref']), { code: direct }, `readGit: ${what}`)
+  await assert.rejects(readBlobs(dir, [], () => {}), { code: direct }, `readBlobs: ${what}`)
   await assert.rejects(openRepo(dir), { code }, `openRepo: ${what}`)
 }
 const relink = (target, file) => { fs.rmSync(file, { recursive: true, force: true }); fs.symlinkSync(target, file) }
@@ -266,6 +267,37 @@ test('a path in a git folder leads where git goes, through links and back up', a
   fs.writeFileSync(path.join(record, 'gitdir'), 'link/../linked/.git\n')
   assert.ok(findRoots(r.dir).includes(linked))
   assert.equal((await openRepo(linked)).top, linked)
+})
+
+// Before 2.48 git gives the text of the record as it is, and calls the worktree prunable because it looks for that
+// path from the folder it runs in.
+test('a worktree that git names by a relative path is looked for from its record, not from where the doctor runs', async t => {
+  const r = makeRepo(t), a = beside(r, 'a'), answer = beside(r, 'answer')
+  for (const name of ['a', 'b']) {
+    r.git('worktree', 'add', '-q', beside(r, name))
+    fs.writeFileSync(path.join(r.dir, '.git/worktrees', name, 'gitdir'), `../../../../${name}/.git\n`)
+  }
+  const head = r.git('rev-parse', 'HEAD'), prunable = 'prunable gitdir file points to non-existent location'
+  const says = (...names) => fs.writeFileSync(answer, [[r.dir, 'main'], ...names.map(name => [name, 'a', prunable])]
+    .map(([name, branch, ...more]) => [`worktree ${name}`, `HEAD ${head}`, `branch refs/heads/${branch}`, ...more, '', ''].join('\0')).join(''))
+  const env = gitInFront(t, `for a; do [ "$a" = worktree ] && { cat '${answer}'; exit; }; done`)
+  const listed = async dir => (await openRepo(dir, { env })).worktrees.map(w => [w.path, w.prunable])
+  says('../../../../a', '../../../../b')
+  for (const dir of [r.dir, a]) assert.deepEqual(await listed(dir), [[r.dir, false], [a, false], [beside(r, 'b'), false]])
+  fs.rmSync(beside(r, 'b'), { recursive: true })
+  assert.deepEqual(await listed(r.dir), [[r.dir, false], [a, false], [beside(r, 'b'), true]])
+
+  // One text in two records that leads to two places, and one that no record has.
+  for (const [name, to] of [['a', a], ['b', r.dir]]) {
+    const record = path.join(r.dir, '.git/worktrees', name)
+    fs.mkdirSync(path.join(to, 'deep'))
+    fs.symlinkSync(path.join(to, 'deep'), path.join(record, 'link'))
+    fs.writeFileSync(path.join(record, 'gitdir'), 'link/../.git\n')
+  }
+  for (const name of ['link/..', 'tests']) {
+    says(name)
+    await assert.rejects(openRepo(r.dir, { env }), { code: 'UNSAFE_CONFIG' }, name)
+  }
 })
 
 test('a bare repository with the content of another one is UNSAFE_CONFIG', async t => {
@@ -312,20 +344,38 @@ test('a link from the git folder into another repository is UNSAFE_CONFIG', asyn
       fs.symlinkSync(path.join(theirs, 'refs/heads/loose'), path.join(git, 'stuff/more/x'))
       fs.symlinkSync('../stuff', path.join(git, 'refs/a'))
     }],
-    // What a linked worktree has for itself. git lists the branch and commit of each.
-    ...['HEAD', 'index', 'logs', 'refs'].map(name => [`the worktree's ${name}`, git => relink(name === 'HEAD' ? `refs/${'../'.repeat(40)}${theirs}/HEAD` : path.join(theirs, name), path.join(git, 'worktrees/linked', name))]),
+    // What a linked worktree has for itself. git lists the branch and commit of each. The link of HEAD goes through the
+    // folder refs, which git makes there since 2.44; without it the link leads nowhere, see below.
+    ...['HEAD', 'index', 'logs', 'refs'].map(name => [`the worktree's ${name}`, git => {
+      fs.mkdirSync(path.join(git, 'worktrees/linked/refs'), { recursive: true })
+      relink(name === 'HEAD' ? `refs/${'../'.repeat(40)}${theirs}/HEAD` : path.join(theirs, name), path.join(git, 'worktrees/linked', name))
+    }]),
     ['the worktree\'s commondir', git => fs.writeFileSync(path.join(git, 'worktrees/linked/commondir'), `${theirs}\n`)],
     ['worktrees', git => { fs.renameSync(path.join(git, 'worktrees'), path.join(git, '../../moved')); relink('../../moved', path.join(git, 'worktrees')) }, 'NOT_A_REPO'],
-    // No link, and the same effect.
-    ['extensions.refStorage', git => fs.appendFileSync(path.join(git, 'config'), `[core]\n\trepositoryFormatVersion = 1\n[extensions]\n\trefStorage = files://${theirs}\n`)],
+    // No link, and the same effect. Before 2.54 git does not know this form and reads nothing in such a repository.
+    ['extensions.refStorage', git => fs.appendFileSync(path.join(git, 'config'), `[core]\n\trepositoryFormatVersion = 1\n[extensions]\n\trefStorage = files://${theirs}\n`), 'UNSAFE_CONFIG', gitHas(2, 54) ? 'UNSAFE_CONFIG' : 128],
   ]
-  for (const [what, make, fromLinked = 'UNSAFE_CONFIG'] of REFUSED) {
+  for (const [what, make, fromLinked = 'UNSAFE_CONFIG', direct] of REFUSED) {
     const r = makeRepo(t)
     r.git('worktree', 'add', '-q', beside(r, 'linked'))
     make(path.join(r.dir, '.git'))
-    await refusedBy(r.dir, what)
+    if (direct === 128) assert.equal(plainGit(r.dir, ['for-each-ref']).status, 128, `git itself: ${what}`)
+    await refusedBy(r.dir, what, 'UNSAFE_CONFIG', direct)
     await assert.rejects(openRepo(beside(r, 'linked')), { code: fromLinked }, `from the linked worktree: ${what}`)
   }
+
+  // Without the folder that the link goes through, nobody comes to the other repository, git neither.
+  other.git('symbolic-ref', 'HEAD', 'refs/heads/private')
+  const without = makeRepo(t), record = path.join(without.dir, '.git/worktrees/linked')
+  without.git('worktree', 'add', '-q', beside(without, 'linked'))
+  relink(`refs/${'../'.repeat(40)}${theirs}/HEAD`, path.join(record, 'HEAD'))
+  const list = () => plainGit(without.dir, ['worktree', 'list', '--porcelain']).stdout
+  fs.rmSync(path.join(record, 'refs'), { recursive: true, force: true })
+  assert.doesNotMatch(list(), /heads.private/)
+  assert.deepEqual((await openRepo(without.dir)).worktrees.map(w => [w.path, w.branch]), [[without.dir, 'main'], [beside(without, 'linked'), null]])
+  fs.mkdirSync(path.join(record, 'refs'))
+  assert.match(list(), /heads.private/, 'with it git does')
+  await refusedBy(without.dir, 'the folder refs came later')
 
   // Links that git itself makes or made, and settings kept in one place for many repositories.
   const r = makeRepo(t), git = path.join(r.dir, '.git')
@@ -385,9 +435,12 @@ test('the ordinary shapes of a repository are accepted', async t => {
   const SHAPES = [
     [r.dir, 'main'], [at('nested'), 'main'], [beside(r, 'beside'), 'beside'], [at('inside'), 'inside'], [beside(r, 'detached'), null], [beside(r, 'relative'), 'relative'],
     [beside(r, 'of-bare'), 'of-bare'], [beside(r, 'of-submodule'), 'of-submodule'], [at('middle'), 'main'], [at('middle/inner'), null],
-    [beside(r, 'beside/middle'), null], [beside(r, 'beside/middle/inner'), null], [beside(r, 'shared'), 'main'], [beside(r, 'reference'), 'main'], [beside(r, 'partial'), 'main'],
+    [beside(r, 'beside/middle'), null], [beside(r, 'beside/middle/inner'), null], [beside(r, 'shared'), 'main'], [beside(r, 'reference'), 'main'],
     [beside(r, 'empty'), 'main'], [beside(r, 'link'), 'main', r.dir],
   ]
+  // An older git could fetch while it reads a partial clone, so that one is refused: see 'a partial clone fetches nothing'.
+  if (gitHas(2, 45)) SHAPES.push([beside(r, 'partial'), 'main'])
+  else await assert.rejects(openRepo(beside(r, 'partial')), { code: 'OLD_GIT' })
   // Another letter case names the same folder on most Macs, and nothing on Linux.
   if (fs.existsSync(beside(r, 'REPO'))) SHAPES.push([beside(r, 'REPO'), 'main', r.dir])
   for (const [dir, branch, top = dir] of SHAPES) {

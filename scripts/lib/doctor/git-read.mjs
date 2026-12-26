@@ -568,6 +568,20 @@ const isPartial = settings => settings.some(([key, value]) =>
   key === 'extensions.partialclone' || /^remote\..*\.partialclonefilter$/s.test(key)
   || (/^remote\..*\.promisor$/s.test(key) && !/^(?:false|no|off|0|)$/i.test(value ?? 'true')))
 
+// {folder, path, isRelative}: the folder that `worktree list` names, null when it is gone, and its path. Before 2.48 git
+// gives the text of the record as it is. A relative one leads from the record, but git looks for it from where it runs, and
+// so calls such a worktree prunable although it is there. Which record it was, git does not say.
+function placeNamed(common, named) {
+  if (path.isAbsolute(named)) return { folder: realPath(named), path: named, isRelative: false }
+  const { folder: records, names } = recordsOf(common)
+  const places = new Map(names.map(name => path.join(records, name))
+    .filter(record => readMeta(path.join(record, 'gitdir'))?.replace(/\/\.git$/, '') === named)
+    .map(record => [recordedFolder(record) ?? path.resolve(record, named), recordedFolder(record)]))
+  if (places.size !== 1) throw fail('UNSAFE_CONFIG', 'git names a worktree by a path that no record explains')
+  const [[place, folder]] = places
+  return { folder, path: place, isRelative: true }
+}
+
 function parseWorktrees(text, { common, top, gitDir, settings }) {
   const out = []
   text.split('\0\0').filter(Boolean).forEach((entry, i) => {
@@ -577,19 +591,20 @@ function parseWorktrees(text, { common, top, gitDir, settings }) {
     }))
     if (facts.has('bare')) return
     const main = i === 0
-    let folder = realPath(facts.get('worktree'))
+    const named = placeNamed(common, facts.get('worktree'))
+    let { folder } = named
     const owned = folder && gitDirAt(folder)
     let there = Boolean(owned) && (main ? owned === common : path.dirname(owned) === path.join(common, 'worktrees'))
     if (main && !there) {
       // For a submodule or a separate git folder git names that folder. The working folder is the
       // one we stand in, or the one that core.worktree names.
-      const named = settings.findLast(([key]) => key === 'core.worktree')?.[1]
-      if (gitDir !== common && !named) throw fail('UNSAFE_CONFIG', 'nothing says where the main working folder is', 'separate-git-dir')
-      folder = gitDir === common ? top : realFrom(common, named)
+      const set = settings.findLast(([key]) => key === 'core.worktree')?.[1]
+      if (gitDir !== common && !set) throw fail('UNSAFE_CONFIG', 'nothing says where the main working folder is', 'separate-git-dir')
+      folder = gitDir === common ? top : realFrom(common, set)
       there = folder !== null && gitDirAt(folder) === common
-      if (!there) folder ??= path.resolve(common, named)
+      if (!there) folder ??= path.resolve(common, set)
     }
-    const shown = folder ?? facts.get('worktree')
+    const shown = folder ?? named.path
     const head = facts.get('HEAD')
     // git shows a branch that it cannot read like one without a commit, but without its name.
     if (!facts.has('branch') && !facts.has('detached')) throw fail('UNSAFE_CONFIG', 'a branch cannot be read', 'broken-ref')
@@ -600,7 +615,7 @@ function parseWorktrees(text, { common, top, gitDir, settings }) {
       branch: shortBranch(facts.get('branch') ?? null),
       detached: facts.has('detached'),
       locked: facts.has('locked'),
-      prunable: facts.has('prunable') || !there,
+      prunable: (facts.has('prunable') && !named.isRelative) || !there,
       main,
     })
   })
