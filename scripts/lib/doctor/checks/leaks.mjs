@@ -91,7 +91,7 @@ async function searched(ctx, from, { deadline, isCurrent = false, envJudge }) {
     }
   }
   const run = (args, { vars, ...options }) => ctx.tool('gitleaks', args, { ...options, env: { ...childEnv(ctx.env, ctx.repo.roots), ...vars } })
-  const { hits, healthy, finished } = await searchTexts(all(), { run, processes: cores < 7 ? Math.max(1, cores - 2) : 5, deadline, endMs: ANSWER_MS, generic: isCurrent })
+  const { hits, healthy, finished } = await searchTexts(all(), { run, processes: cores < 7 ? Math.max(1, cores - 2) : 5, deadline, roots: ctx.repo.roots, endMs: ANSWER_MS, generic: isCurrent })
   return { ...from, isCurrent, oids, cut, healthy, isWhole: finished && from.state.isWhole !== false, hits: [...own.values(), ...hits] }
 }
 

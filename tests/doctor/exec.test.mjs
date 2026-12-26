@@ -201,6 +201,16 @@ test('withTempFolder: private, and gone afterwards, also on a throw', async () =
   assert.equal(fs.existsSync(seen), false)
 })
 
+test('withTempFolder: never in a folder of the project', async t => {
+  const root = tempDir(t), before = process.env.TMPDIR
+  process.env.TMPDIR = path.join(root, 'tmp'); fs.mkdirSync(process.env.TMPDIR)
+  try {
+    assert.ok((await withTempFolder(async dir => dir)).startsWith(`${root}/`), 'without roots the usual one')
+    assert.ok(!(await withTempFolder(async dir => dir, { roots: [root] })).startsWith(`${root}/`))
+    await assert.rejects(withTempFolder(async () => assert.fail('called'), { roots: ['/'] }), { code: 'NO_TEMP' })
+  } finally { if (before === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = before }
+})
+
 // ---------------------------------------------------------------- reading files
 
 // A folder `project` with one of each thing, beside a folder with a file that is not its own.

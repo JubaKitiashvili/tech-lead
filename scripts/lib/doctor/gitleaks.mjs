@@ -3,7 +3,7 @@
 // project, because it would obey a .gitleaksignore, a .gitleaks.toml, a comment and the settings of git there. It also
 // gives up without a word on some input, so it is believed only when it has proved that it read everything.
 //
-// searchTexts(source, {run, processes, deadline, endMs, generic}) -> Promise<{hits, healthy, finished}>
+// searchTexts(source, {run, processes, deadline, roots, endMs, generic}) -> Promise<{hits, healthy, finished}>
 //   source     a sync or async iterable of {path, text}; more fields are the caller's. Its errors are passed on
 //   run(args, {input, cwd, vars, timeoutMs}) -> what `tool` (exec.mjs) gives; vars: more variables for the child
 //   processes  how many may run at once
@@ -87,7 +87,7 @@ export const gitleaksConfig = ({ word, generic = false }) => [
 
 // ---------------------------------------------------------------- processes
 
-export async function searchTexts(source, { run, processes, deadline, endMs = 2000, generic = false }) {
+export async function searchTexts(source, { run, processes, deadline, roots, endMs = 2000, generic = false }) {
   const word = `alive${randomBytes(12).toString('hex')}`, vars = { GITLEAKS_CONFIG_TOML: gitleaksConfig({ word, generic }) }
   return withTempFolder(async cwd => {
     const workers = [], waiting = [], queue = []
@@ -164,7 +164,7 @@ export async function searchTexts(source, { run, processes, deadline, endMs = 20
     }
     const answers = await Promise.all(workers.map(async worker => answerOf(worker, await worker.result)))
     return { hits: onceEach(answers.flatMap(answer => answer.hits)), healthy: !queue.length && answers.every(answer => answer.healthy), finished }
-  })
+  }, { roots })
 }
 
 // Exit code 9 is only given when something was found, and the two words always are.
