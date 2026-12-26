@@ -123,6 +123,13 @@ test('what a package of another registry bundles is not sent either', async t =>
   }
 })
 
+test('what the project itself bundles is checked by its own address, also below a git dependency', async t => {
+  const g = { version: '1.0.0', resolved: 'git+ssh://git@github.com/example-org/g.git#abc', inBundle: true, dependencies: { a: '1.0.0' } }
+  const r = project(t, { g }, { root: { dependencies: { g: '1.0.0' }, bundleDependencies: ['g'] }, more: { 'node_modules/g/node_modules/a': entry('a', '1.0.0', { inBundle: true }) } })
+  const { sent, findings } = await look(t, r, { answers: { npm: { a: BAD } } })
+  assert.deepEqual([namesSent(sent), findings.map(f => f.seen.packages.map(p => p.package))], [['a'], [['a']]])
+})
+
 test('sent requests hold no project name, path or header of ours, and follow no redirect', async t => {
   for (const kind of ['npm', 'uv']) {
     const r = shop(t, kind), { sent } = await look(t, r, { answers: { osv: { ids: { 'h11 0.16.0': ['PYSEC-1'] }, records: { 'PYSEC-1': {} } } } }), all = JSON.stringify(sent)

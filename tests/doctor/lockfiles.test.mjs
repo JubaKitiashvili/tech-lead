@@ -125,16 +125,17 @@ test('npm: a bundled package comes from where the package that holds it comes fr
   assert.deepEqual(read('npm', { lock: npmLock({ alone: bundled }), manifests: {} }).packages.map(p => p.isUnsaid), [true])
 })
 
-test('npm: a bundled package is sent only when every package that holds it is', () => {
+test('npm: a bundled package without an address is sent only when every package that holds it is', () => {
   const ui = 'node_modules/@acme/ui', one = `${ui}/node_modules/one`, two = `${one}/node_modules/two`, inBundle = { version: '1.0.0', inBundle: true }, told = name => entry(name, '1.0.0', { inBundle: true })
   const from = (more, files, holder = '1.0.0') => { const { packages, leftOut, byRegistry } = read('npm', { lock: npmLock({ '@acme/ui': holder }, { more }), manifests: {}, registries: settings(files) }); return [packages.map(p => `${p.name}${p.isUnsaid ? '?' : ''}`), leftOut, byRegistry.map(p => p.name).sort()] }
   const acme = { '.npmrc': '@acme:registry=https://npm.example.com/' }, out = [[], 3, ['@acme/ui', 'one', 'two']]
   assert.deepEqual(from({ [one]: inBundle, [two]: inBundle }, {}), [['@acme/ui', 'one', 'two'], 0, []])
   assert.deepEqual(from({ [one]: inBundle, [two]: inBundle }, acme), out)
   assert.deepEqual(from({ [two]: inBundle }, acme), [[], 2, ['@acme/ui', 'two']], 'one in the middle is missing')
-  // The address of a bundled package itself does not help it, and what it says against it still counts.
-  assert.deepEqual(from({ [one]: told('one'), [two]: told('two') }, acme), out)
-  assert.deepEqual(from({ [one]: told('one') }, {}, { version: '1.0.0' }), [['@acme/ui?', 'one?'], 0, []])
+  // npm writes the address of what the project itself bundles: then that counts, and the scope of its own name.
+  assert.deepEqual(from({ [one]: told('one'), [two]: inBundle }, acme), [['one', 'two'], 1, ['@acme/ui']])
+  assert.deepEqual(from({ [one]: told('one') }, {}, { version: '1.0.0' }), [['@acme/ui?', 'one'], 0, []])
+  assert.deepEqual(from({ [`${ui}/node_modules/@acme/b`]: told('@acme/b') }, acme), [[], 2, ['@acme/b', '@acme/ui']])
   assert.deepEqual(from({ [one]: { ...inBundle, resolved: 'git+ssh://git@github.com/example-org/one.git#abc' } }, {}, { version: '1.0.0' }), [['@acme/ui?'], 1, []])
   // In the middle of the chain.
   const middle = `${ui}/node_modules/@demo/b`

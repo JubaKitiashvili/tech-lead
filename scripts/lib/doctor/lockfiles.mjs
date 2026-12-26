@@ -222,17 +222,17 @@ function readNpm(text, graph) {
     if (entry.link === true) continue
     const name = graph.text(entry.name) || place.slice(place.lastIndexOf('node_modules/') + 13), version = graph.text(entry.version), resolved = graph.text(entry.resolved)
     at.set(place, graph.nodes.length)
-    if (entry.inBundle === true) bundled.push(place)
+    if (entry.inBundle === true && resolved === '') bundled.push(place)
     graph.nodes.push({ name, version, from: resolved === '' ? 'unsaid' : placeOfTarball(resolved, name, version), isDev: entry.dev === true, hard: [], soft: [] })
   }
 
-  // A bundled package came in the archive of the package that holds it. That one has the shorter place, so it is known by then.
+  // A bundled package without an address came in the archive of the package that holds it. That one has the shorter place, so it is known by then.
   for (const place of bundled.sort((a, b) => a.length - b.length)) {
     let above = place
     do above = above.slice(0, Math.max(0, above.lastIndexOf('/node_modules/'))); while (above && !at.has(above))
     if (!above) continue
     const node = graph.nodes[at.get(place)], holder = node.holder = graph.nodes[at.get(above)]
-    if (node.from === 'unsaid' || node.from === 'registry') node.from = holder.from
+    node.from = holder.from
   }
 
   // As node looks: from the folder of the package upwards.
