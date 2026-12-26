@@ -842,10 +842,10 @@ checked" line each time, or once per project when you can do nothing about it.
   script). Silent are the others: `git checkout $GITHUB_HEAD_REF`; a commit that
   comes from another step (its output, `$GITHUB_ENV`), a matrix, `read`, or the
   answer of a command such as `gh pr view` or `jq`; variables of PowerShell and
-  cmd; `git remote add`, `git pull` and `git submodule add` with the address of
-  the stranger's repository, or an address put together from a login; a download
-  with `curl` or `gh api`; a patch from `gh pr diff`; an artifact of another run;
-  and a script in the repository that does any of this.
+  cmd; `git remote add` and `git submodule add` with the address of the
+  stranger's repository, or an address put together from a login; a download with
+  `curl` or `gh api`; a patch from `gh pr diff`; an artifact of another run; and a
+  script in the repository that does any of this.
 - Supabase tables are read from the migration files, never from the database,
   and the item says so. Silent: tables in other schemas than `public`, and
   tables that a function creates.

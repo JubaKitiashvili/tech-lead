@@ -79,7 +79,7 @@ export function readWorkflow(text) {
       out.uses.push({ spec, isCall: false, line: uses.line })
       if (isOutside && /checkout|clone/i.test(spec)) {
         const ref = input.get('ref'), from = input.get('repository')
-        const found = headOf(ref?.text ?? '', scopes) ?? (from?.text && isHeadRepository(from.text) ? 'other' : null)
+        const found = headOf(ref?.text ?? '', scopes) ?? (from?.text && isHeadRepository(from.text, scopes) ? 'other' : null)
         if (found === UNKNOWN) gaps.push({ line: ref.line, what: 'a ref that another step makes' })
         else if (found) heads.push({ line: (ref?.text ? ref : from).line, ref: found })
       }
@@ -170,8 +170,9 @@ function headOf(text, scopes, steps = 0) {
   return isUnknown ? UNKNOWN : null
 }
 
-const isHeadRepository = text => [...expressionsIn(text)].some(({ expression }) => namesIn(expression).some(name =>
-  /\.head(?:\.repo|_repository)\.(?:full_name|name|clone_url|git_url|ssh_url|html_url)$/.test(name)))
+const isHeadRepository = (text, scopes, steps = 0) => [...expressionsIn(text)].some(({ expression }) => namesIn(expression).some(name =>
+  /\.head(?:\.repo|_repository)\.(?:full_name|name|clone_url|git_url|ssh_url|html_url)$/.test(name)
+    || (steps < MAX_STEPS && isHeadRepository(followed(name, scopes) ?? '', scopes, steps + 1))))
 
 // What people outside can write. A number, an id, a login or a commit id cannot hold a command.
 const FIELDS = [
@@ -237,7 +238,7 @@ function* fetchedHeads({ text, line, isFolded, isExact }, scopes) {
     const values = [words, ...names.map(name => followed(`env.${name.toLowerCase()}`, scopes) ?? '')]
     return {
       ref: values.map(value => headOf(value, scopes)).find(found => found && found !== UNKNOWN) ?? known.find(({ ref }) => ref)?.ref,
-      isRepository: values.some(isHeadRepository) || known.some(({ isRepository }) => isRepository),
+      isRepository: values.some(value => isHeadRepository(value, scopes)) || known.some(({ isRepository }) => isRepository),
     }
   }
   for (let i = 0; i < lines.length; i++) {
@@ -248,7 +249,7 @@ function* fetchedHeads({ text, line, isFolded, isExact }, scopes) {
     for (const command of commandsIn(whole)) {
       if (command.trimStart().startsWith('#')) break
       if (has(command, /\bgh\s/, /\spr\s/, /\scheckout\b/)) { yield { line: at, ref: 'other' }; continue }
-      const isClone = has(command, /\bgit\s/, /\s(?:clone|fetch)(?![\w-])/) || has(command, /\bgh\s/, /\srepo\s/, /\sclone\s/)
+      const isClone = has(command, /\bgit\s/, /\s(?:clone|fetch|pull)(?![\w-])/) || has(command, /\bgh\s/, /\srepo\s/, /\sclone\s/)
       if (!isClone && !has(command, /\bgit\s/, TAKES)) {
         const set = [...command.matchAll(/(?<![^\s({])([A-Za-z_]\w*)=/g)]
         set.forEach(({ 0: { length }, 1: name, index }, n) => {

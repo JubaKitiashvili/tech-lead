@@ -61,7 +61,7 @@ test('the head repository cloned or fetched in a command, and a head that goes t
   const pr = 'github.event.pull_request', of = (lines, trigger = 'pull_request_target') => heads(flow(trigger, ['run: |', ...lines.map(line => `  ${line}`)]))
   for (const field of ['full_name', 'clone_url', 'git_url', 'ssh_url', 'html_url']) {
     const at = field === 'full_name' ? 'https://github.com/' : ''
-    for (const command of [`git clone ${at}\${{ ${pr}.head.repo.${field} }} pr && cd pr && npm ci`, `git -c a=b clone --depth 1 "${at}\${{ ${pr}.head.repo.${field} }}"`, `git fetch ${at}\${{${pr}.head.repo.${field}}} main`, `gh repo clone \${{ ${pr}.head.repo.${field} }} pr -- --depth 1`]) assert.deepEqual(of([command]), ['other'], command)
+    for (const command of [`git clone ${at}\${{ ${pr}.head.repo.${field} }} pr && cd pr && npm ci`, `git -c a=b clone --depth 1 "${at}\${{ ${pr}.head.repo.${field} }}"`, `git fetch ${at}\${{${pr}.head.repo.${field}}} main`, `git pull --no-edit ${at}\${{ ${pr}.head.repo.${field} }} main`, `gh repo clone \${{ ${pr}.head.repo.${field} }} pr -- --depth 1`]) assert.deepEqual(of([command]), ['other'], command)
     assert.deepEqual(of([`git clone ${at}\${{ github.event.workflow_run.head_repository.${field} }}`], 'workflow_run'), ['other'], field)
     assert.deepEqual(of([`git clone ${at}\${{ ${pr}.base.repo.${field} }}`, `echo \${{ ${pr}.head.repo.${field} }}`, `gh repo view \${{ ${pr}.head.repo.${field} }}`]), [], field)
   }
@@ -76,6 +76,10 @@ test('the head repository cloned or fetched in a command, and a head that goes t
   ]) assert.deepEqual(of(lines), want, lines.join('\n'))
   assert.deepEqual(heads(flow('pull_request_target', ['run: |', '  REF="$HEAD"', '  git checkout $REF', 'env:', `  HEAD: ${sha}`])), ['head sha'])
   assert.deepEqual(heads(flow('pull_request_target', ['run: git clone "$URL" pr', 'env:', `  URL: \${{ ${pr}.head.repo.clone_url }}`])), ['other'])
+  // The same value put into the command by GitHub itself, also through a second name.
+  for (const command of ['git clone ${{ env.URL }} pr', 'git pull ${{ env.AGAIN }} main']) assert.deepEqual(heads(flow('pull_request_target', [`run: ${command}`, 'env:', `  URL: \${{ ${pr}.head.repo.clone_url }}`, '  AGAIN: ${{ env.URL }}'])), ['other'], command)
+  assert.deepEqual(heads(flow('pull_request_target', ['uses: actions/checkout@v4', 'with:', '  repository: ${{ env.FROM }}', 'env:', `  FROM: \${{ ${pr}.head.repo.full_name }}`])), ['other'])
+  assert.deepEqual(heads(flow('pull_request_target', ['run: git clone ${{ env.URL }} pr', 'env:', `  URL: \${{ ${pr}.base.repo.clone_url }}`, '  ROUND: ${{ env.ROUND }}'], ['run: git pull ${{ env.ROUND }}', 'env:', '  ROUND: ${{ env.ROUND }}'])), [])
   // In a step of its own the variable is another one.
   assert.deepEqual(heads(flow('pull_request_target', [`run: SHA=${sha}`], ['run: git checkout $SHA'])), [])
   await none(t, repo(t, { 'a.yml': flow('pull_request', ['run: |', `  SHA=${sha}`, '  git checkout $SHA', `  git clone \${{ ${pr}.head.repo.clone_url }}`]) }), ID)
