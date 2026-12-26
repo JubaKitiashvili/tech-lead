@@ -126,16 +126,17 @@ function credentialFinding(ctx, { name, url, pushUrls }, settings) {
     check: 'remote-credential', group: 'security', rule: `remote ${name}`, target: REMOTES, count: all.length, cls: 'important', fix: 'revoke',
     evidence: all.map(address => ctx.hash(`remote ${address}`)),
     text: `${which[0].toUpperCase()}${which.slice(1)} of the remote ${named(name)} ${isOne ? 'holds' : 'hold'} a password or token, readable for every program that can read the git settings`,
-    fixFacts: { steps, ...cleanAddress(ctx, name, settings, written) },
+    fixFacts: { steps, ...(all.length === 1 && written.length === 1 && cleanAddress(ctx, name, settings, written[0])) },
   })]
 }
 
-// Only for an address that stands there once: with two of them set-url needs to be told which.
-function cleanAddress(ctx, name, settings, [first]) {
+// For the only address that holds a key, else the command would leave a key behind. And only when it stands there once: with
+// two of them set-url needs to be told which.
+function cleanAddress(ctx, name, settings, held) {
   const word = wordFor(name)
-  if (!first || !word || settings.filter(s => s.key === first.key).length !== 1) return {}
-  const { kind, owner, repo } = parseRemote(first.url, ctx.resolveSshHost)
-  return kind === 'github' ? { command: `git remote set-url ${first.key === 'pushurl' ? '--push ' : ''}${word} https://github.com/${owner}/${repo}.git` } : {}
+  if (!word || settings.filter(s => s.key === held.key).length !== 1) return {}
+  const { kind, owner, repo } = parseRemote(held.url, ctx.resolveSshHost)
+  return kind === 'github' ? { command: `git remote set-url ${held.key === 'pushurl' ? '--push ' : ''}${word} https://github.com/${owner}/${repo}.git` } : {}
 }
 
 // ---------------------------------------------------------------- asking
@@ -256,7 +257,7 @@ export const github = {
         targets: isBlind ? null : [...repositories.map(repository => repository.target), ...looked.targets],
         notChecked: [...new Map([...notChecked, ...looked.notChecked].map(entry => [entry.text, entry])).values()],
       }
-    })
+    }, { roots: ctx.repo.roots })
   },
 }
 

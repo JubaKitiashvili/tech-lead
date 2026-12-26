@@ -439,6 +439,14 @@ test('the item says which address holds the login, also when there is no command
   const both = await run()
   assert.deepEqual(both.slice(0, 2), ['The fetch address and the push address', false])
   assert.match(both[2], /set the fetch address and the push address without it/)
+  // On GitHub there is a command for one address, and none that would leave another key behind.
+  const hub = `https://github.com/${SLUG}`, heldHub = `https://me:${secret}@github.com/${SLUG}`
+  set('pushurl', hub); set('url', heldHub)
+  assert.equal((await run())[3], `git remote set-url origin ${hub}.git`)
+  for (const push of [heldHub, `https://me:${secret}@github.com/me/other`]) { set('pushurl', push); assert.equal((await run())[3], undefined, 'fetch and push') }
+  s.r.git('config', `url.https://me:${secret}@github.com/me/.insteadOf`, 'hub:'); set('url', 'hub:app')
+  assert.equal((await run())[3], undefined, 'a written one and one from a rule')
+  s.r.git('config', '--remove-section', `url.https://me:${secret}@github.com/me/`)
   // git remote set-url refuses when there are several.
   set('url', clean); set('pushurl', clean, held)
   const several = await run()
