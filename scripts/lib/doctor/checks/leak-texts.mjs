@@ -1,0 +1,190 @@
+// scripts/lib/doctor/checks/leak-texts.mjs
+// Which texts the check `leaks` reads. git is asked for ids only, and which files there are, so nothing in the
+// settings or attributes of the project can hide a text. Left out: what has a zero byte near its beginning, texts
+// over MAX_TEXT, links, submodules and other repositories inside this one, and .claude/worktrees.
+//
+// currentTexts(ctx, deadline) -> {texts, state}: the files of this checkout as they are, their staged versions
+//   when these differ, untracked files, and ignored ones below .claude, but no ignored env file: secrets belong
+//   there. texts: an async iterable of {path, text, oid?}; oid when git keeps exactly this text
+// savedTexts(ctx, deadline) -> {texts, state, versionsOf(paths)}: every version that a branch, a tag, a stash or a
+//   reflog leads to, the newest first. git gives one path for a version, also when several files share it.
+//   versionsOf(Set of paths) -> [{oid, path}] of the listed ones
+//   state, filled while texts is read: {big, utf16, missing: how many were not read because they are too big, are
+//   in UTF-16, or this clone does not hold them, gaps: [path] that cannot be opened, listed, searched, isWhole:
+//   false when it did not come to its end, and then why: 'timeout' or 'git', which cannot read something}
+// blobs(ctx, wanted, deadline) -> async iterable of {oid, ..., bytes, why?}: for each {oid, ...} of wanted, in this order
+// textOf(bytes) -> {text} | {utf16: true} | {}
+import { PassThrough } from 'node:stream'
+import { isVersion } from '../context.mjs'
+import { readBlobs } from '../git-read.mjs'
+import { isUtf16, readInside, statInside } from '../read.mjs'
+import { ENV_FILE } from './config-common.mjs'
+import { byNul, textOf as nameOf } from './work-common.mjs'
+
+export const MAX_TEXT = 512 * 1024
+const BINARY_LOOK = 8000
+const AHEAD = 16 // versions that are read before somebody wants them
+const WORKTREES = /(?:^|\/)\.claude\/worktrees\//
+const STOP = Symbol('stop')
+
+export function textOf(bytes) {
+  if (isUtf16(bytes)) return { utf16: true }
+  return bytes.subarray(0, BINARY_LOOK).includes(0) ? {} : { text: bytes.toString('utf8') }
+}
+
+// What several producers of one consumer need: to wait for each other, without keeping what was handed over.
+function signal() {
+  let wake = () => {}
+  return { wait: () => new Promise(resolve => { wake = resolve }), ring: () => wake() }
+}
+
+export async function* blobs({ repo, env }, wanted, deadline) {
+  const asked = [], ready = [], filled = signal(), taken = signal()
+  let isOver = false, isLeft = false
+  async function* oids() { for await (const one of wanted) { asked.push(one); yield one.oid } }
+  const reading = readBlobs(repo.top, oids(), async (oid, bytes, why) => {
+    // A copy: what is given may be a part of something larger that lives as long.
+    ready.push({ ...asked.shift(), bytes, ...(why && { why }) })
+    filled.ring()
+    while (ready.length >= AHEAD && !isLeft) await taken.wait()
+    if (isLeft) throw STOP
+  }, { env, deadline }).finally(() => { isOver = true; filled.ring() })
+  reading.catch(() => {})
+  try {
+    for (;;) {
+      while (!ready.length && !isOver) await filled.wait()
+      if (!ready.length) break
+      const next = ready.shift()
+      taken.ring()
+      yield next
+    }
+    await reading
+  } finally {
+    isLeft = true
+    taken.ring()
+  }
+}
+
+// ---------------------------------------------------------------- this checkout
+
+export function currentTexts(ctx, deadline) {
+  const state = { big: 0, utf16: 0, gaps: [], missing: 0 }
+  return { state, texts: readCurrent(ctx, deadline, state) }
+}
+
+async function* readCurrent(ctx, deadline, state) {
+  const { top } = ctx.repo, { tracked, untracked } = await ctx.files(), staged = []
+  // A link is not followed, and what is no file has no text.
+  const read = file => {
+    const { ok, text, why, utf16 } = readInside(top, file, { max: MAX_TEXT })
+    if (utf16) state.utf16++
+    if (why === 'too-big') state.big++
+    if (why === 'special') {
+      const at = statInside(top, file)
+      if (at?.kind === 'file' || at?.mtimeMs === null) state.gaps.push(file)
+    }
+    return { ok, text, why }
+  }
+  for (const { path, oid, mode } of tracked) {
+    if (mode === '160000') continue
+    const { ok, text, why } = read(path), isSame = ok && isVersion(Buffer.from(text), oid)
+    if (ok) yield { path, text, ...(isSame && { oid }) }
+    if (!isSame && !(mode === '120000' && why === 'link')) staged.push({ path, oid, size: ['binary', 'too-big'].includes(why) ? statInside(top, path)?.size : undefined })
+  }
+  for (const path of [...untracked, ...await ignoredOfClaude(ctx)]) {
+    if (WORKTREES.test(path)) continue
+    const { ok, text } = read(path)
+    if (ok) yield { path, text }
+  }
+  yield* stagedTexts(ctx, staged, deadline, state)
+}
+
+async function ignoredOfClaude({ repo }) {
+  const found = []
+  await repo.git(['ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--', '.claude'], { onStdout: byNul(name => found.push(nameOf(name))) })
+  return found.filter(file => !ENV_FILE.test(file))
+}
+
+async function* stagedTexts(ctx, staged, deadline, state) {
+  if (!staged.length) return
+  const sizes = (await ctx.repo.git(['cat-file', '--batch-check=%(objectsize)'], { input: staged.map(({ oid }) => `${oid}\n`).join('') })).split('\n').map(Number)
+  const wanted = staged.filter(({ size }, i) => {
+    if (Number.isNaN(sizes[i])) state.missing++
+    // Of a file that was not read, the same size is taken for the same content.
+    else if (sizes[i] > MAX_TEXT && size === undefined) state.big++
+    return sizes[i] <= MAX_TEXT && size !== sizes[i]
+  })
+  for await (const { path, oid, bytes } of blobs(ctx, wanted, deadline)) {
+    const { text, utf16 } = textOf(bytes)
+    if (utf16) state.utf16++
+    if (text !== undefined) yield { path, oid, text }
+  }
+}
+
+// ---------------------------------------------------------------- every version
+
+export function savedTexts(ctx, deadline) {
+  const state = { big: 0, utf16: 0, missing: 0, listed: 0, searched: 0, isWhole: false }, lines = [], more = signal()
+  let isListed = false, isLeft = false
+  // The list is kept, as text, because it is needed once more and says how many there are.
+  const list = async () => {
+    const between = new PassThrough(), timeoutMs = deadline - Date.now()
+    const onList = byLine(line => {
+      if (line.startsWith('?')) state.missing++
+      else return `${line}\n`
+    }, async part => { if (!between.write(part)) await new Promise(resolve => { between.once('drain', resolve).once('close', resolve) }) })
+    const onChecked = byLine(line => {
+      const [, oid, size, path] = line.match(/^([0-9a-f]+) blob (\d+) ?(.*)$/s) ?? []
+      if (line.endsWith(' missing')) state.missing++
+      if (!oid) return ''
+      if (Number(size) > MAX_TEXT) { state.big++; return '' }
+      state.listed++
+      return `${oid} ${path}\n`
+    }, part => { lines.push(part); more.ring() })
+    const stop = give => piece => { if (isLeft) throw STOP; return give(piece) }
+    // Both in one tick, as chains of git calls have to be.
+    const listing = ctx.repo.git(['rev-list', '--objects', '--all', '--reflog', '--missing=print'], { onStdout: stop(onList), timeoutMs })
+    const checking = ctx.repo.git(['cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize) %(rest)', '--buffer'], { input: between, onStdout: stop(onChecked), timeoutMs })
+    try { await Promise.all([listing.finally(() => between.end()), checking]) } finally { between.destroy() }
+  }
+  async function* versions() {
+    for (let i = 0; ; i++) {
+      while (i >= lines.length && !isListed) await more.wait()
+      if (i >= lines.length) return
+      yield* versionsIn(lines[i])
+    }
+  }
+  async function* read() {
+    const listing = list().finally(() => { isListed = true; more.ring() })
+    listing.catch(() => {})
+    try {
+      for await (const { oid, path, bytes, why } of blobs(ctx, versions(), deadline)) {
+        state.searched++
+        if (why === 'missing') state.missing++
+        if (!bytes) continue
+        const { text, utf16 } = textOf(bytes)
+        if (utf16) state.utf16++
+        if (text !== undefined) yield { oid, path, text }
+      }
+      await listing
+      state.isWhole = true
+    } catch (e) {
+      if (e instanceof TypeError) throw e
+      state.why = e?.code === 'TIMEOUT' ? 'timeout' : 'git'
+    } finally { isLeft = true }
+  }
+  return { state, texts: read(), versionsOf: paths => lines.flatMap(part => [...versionsIn(part)].filter(({ path }) => paths.has(path))) }
+}
+
+const versionsIn = part => part.split('\n').slice(0, -1).map(line => { const at = line.indexOf(' '); return { oid: line.slice(0, at), path: nameOf(line.slice(at + 1)) } })
+
+// onStdout that changes each line and hands on what a piece of output makes, as one text.
+function byLine(change, give) {
+  let rest = ''
+  return piece => {
+    const lines = (rest + piece.toString('latin1')).split('\n')
+    rest = lines.pop()
+    const part = lines.map(change).join('')
+    return part && give(part)
+  }
+}
