@@ -289,6 +289,15 @@ test('readBlobs: 200 MB of versions pass with little memory; the deadline stops 
   assert.equal(calls, then, 'no call after the end')
 })
 
+test('a graft file hides no history', async t => {
+  const r = makeRepo(t, { files: { a: '1\n' } })
+  r.write('a', '2\n')
+  const head = r.commit('two')
+  fs.mkdirSync(path.join(r.dir, '.git/info'), { recursive: true })
+  fs.writeFileSync(path.join(r.dir, '.git/info/grafts'), `${head}\n`)
+  assert.equal((await readGit(r.dir, ['rev-list', '--objects', '--all'])).trim().split('\n').length, 6)
+})
+
 test('readBlobs: small, empty and missing versions in order; only object ids; an onBlob that throws', async t => {
   const r = makeRepo(t, { files: { a: 'a\n', empty: '', zero: 'x\0\n\ny' } })
   const id = name => r.git('rev-parse', `HEAD:${name}`)
