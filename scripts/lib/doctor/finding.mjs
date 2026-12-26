@@ -41,7 +41,8 @@
 // joinRepeats(findings, order) -> Finding[]: without what another one already says. order: the
 //   check ids; the result does not depend on the order of the findings. ships: true when only
 //   another check has seen that a value ships with the app; finalText says it. When the finding of that check
-//   goes, the one that stays gets its next step too, in fixFacts.steps
+//   goes, the one that stays gets its next step too, in fixFacts.steps. worstOnGitHub: the severity that made a lockfile finding
+//   important; finalText says it
 // finalText(f) -> string: the text with its numbers, after joinRepeats and classify
 // rank(findings) -> Finding[]: class, certain before look, security before work, id
 import path from 'node:path'
@@ -288,14 +289,26 @@ function withoutCurrentValues(findings) {
     .filter(f => f.values?.length !== 0)
 }
 
+const classOfPart = ({ severity }) => (['low', 'medium', 'moderate'].includes(severity) ? 'convenient' : 'important')
+const louder = (a, b) => (isWorse(b, a) ? b : a)
+
+// What a lockfile finding says too is taken out of GitHub's. Malware only when that finding is urgent as well, or nobody would say it.
+// Of the others the louder class stays with the lockfile finding, and what is left of GitHub's has the class of what is left.
 function withoutLockfileParts(findings) {
-  const byFolder = new Map()
-  for (const f of findings) {
-    if (f.family !== 'package' || f.parts) continue
-    if (!byFolder.has(f.folderId)) byFolder.set(f.folderId, new Set())
-    for (const hash of f.evidence) byFolder.get(f.folderId).add(hash)
-  }
-  return findings.map(f => (f.parts && byFolder.has(f.folderId) ? without(f, 'parts', byFolder.get(f.folderId)) : f)).filter(f => f.parts?.length !== 0)
+  const byFolder = Map.groupBy(findings.filter(f => f.family === 'package' && !f.parts), f => f.folderId), raised = new Map()
+  const left = findings.map(f => {
+    if (!f.parts || !byFolder.has(f.folderId)) return f
+    const gone = new Set(), isMalware = f.cls === 'urgent'
+    for (const part of f.parts) {
+      const same = byFolder.get(f.folderId).filter(other => other.evidence.includes(part.hash) && (!isMalware || other.cls === 'urgent'))
+      if (same.length) gone.add(part.hash)
+      for (const other of same) if (isWorse(classOfPart(part), other.cls)) raised.set(other, higher(SEVERITIES, part.severity, raised.get(other)))
+    }
+    const rest = without(f, 'parts', gone)
+    return rest === f || isMalware || !rest.parts.length ? rest : { ...rest, cls: rest.parts.map(classOfPart).reduce(louder) }
+  })
+  // Its own text names another severity.
+  return left.map(f => (raised.has(f) ? { ...f, cls: 'important', worstOnGitHub: raised.get(f) } : f)).filter(f => f.parts?.length !== 0)
 }
 
 // ---------------------------------------------------------------- showing
@@ -303,6 +316,7 @@ function withoutLockfileParts(findings) {
 export function finalText(f) {
   const worst = (f.parts ?? []).reduce((a, { severity }) => higher(SEVERITIES, a, severity), NOT_RATED)
   let text = f.text.replace(/\{(count|worst)\}/g, (_, what) => (what === 'count' ? f.count : worst))
+  if (f.worstOnGitHub) text = `${text}; worst on GitHub: ${f.worstOnGitHub}`
   const ships = f.ships ? f.values.filter(v => v.shipped).length : 0
   if (ships) text = `${text.replace(/\.$/, '')}; ${f.count === 1 ? 'it ships' : ships === f.count ? 'they ship' : `${ships} of them ${ships === 1 ? 'ships' : 'ship'}`} with the app`
   return f.values && f.cls === 'convenient' ? `${text.replace(/\.$/, '')}; ${NO_COPY}` : text

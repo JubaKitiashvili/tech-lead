@@ -60,6 +60,45 @@ test('npm and Dependabot give the same class to the same severity, and what only
   assert.deepEqual(await cls('moderate', [1, 'medium']), [['packages', 'convenient']])
   assert.deepEqual(await cls('high', [1, 'medium'], [2, 'low']), [['github', 'convenient'], ['packages', 'important']])
   assert.deepEqual(await cls('low', [1, 'low'], [2, 'critical']), [['github', 'important'], ['packages', 'convenient']])
+  // The louder of the two, whichever it is; and what is left of GitHub's item has the class of what is left.
+  assert.deepEqual(await cls('low', [1, 'high']), [['packages', 'important']])
+  assert.deepEqual(await cls('high', [1, 'low']), [['packages', 'important']])
+  assert.deepEqual(await cls('high', [1, 'high'], [2, 'low']), [['github', 'convenient'], ['packages', 'important']])
+})
+
+const HOLDS_DEEP = { root: { dependencies: { top: '1.0.0' } }, packages: { top: entry('top', '1.0.0', { dependencies: { deep: '1', other: '1' } }), deep: '1.0.0', other: '1.0.0' } }
+const NAMES_DEEP = { root: { dependencies: { deep: '1.0.0' } }, packages: { deep: '1.0.0' } }
+const withDeep = (t, { root, packages }, ...alerts) => setUp(t, { answers: { ...ALL_CLEAN(), [at('dependabot')]: ok(alerts) }, files: { 'package.json': JSON.stringify(root), 'package-lock.json': npmLock(packages, { root }) } })
+const inNpm = severity => service({ npm: { deep: [advisory(ghsa(1), '<2.0.0', severity)], other: [advisory(ghsa(2), '<2.0.0', 'low')] } })
+
+test('malware that only GitHub marks stays an urgent item with its own next step: inside the joined item, named directly, and when the joined item was dismissed', async t => {
+  const evil = alert(1, 'deep', 'package-lock.json', { classification: 'malware' }), isWhole = item => { assert.match(item.text, /'deep' in 'package-lock\.json' as malware/); assert.match(item.next.text, /^remove the package at once/) }
+  for (const [what, form] of [['joined', HOLDS_DEEP], ['direct', NAMES_DEEP]]) {
+    const s = withDeep(t, form, evil)
+    globalThis.fetch = inNpm('moderate')
+    const [first, second, ...more] = (await scan(s, only('packages', 'github'))).items
+    assert.deepEqual([[first.check, first.cls], [second.check, second.cls], more], [['github', 'urgent'], ['packages', 'convenient'], []], what)
+    isWhole(first)
+    const { code } = await cli(['judge', '--dir', s.r.dir, '--json', JSON.stringify([{ id: second.id, rev: second.rev, as: 'dismissed', reason: 'accepted-risk' }])], s.env, { checks: only('packages', 'github') })
+    assert.equal(code, 0)
+    const { items } = await scan(s, only('packages', 'github'))
+    assert.deepEqual(items.map(item => [item.check, item.cls]), [['github', 'urgent']], `${what}, dismissed`)
+    isWhole(items[0])
+  }
+})
+
+test('an item that GitHub makes important says the severity that GitHub gives it, and comes back when it was dismissed before', async t => {
+  const s = withDeep(t, HOLDS_DEEP, alert(1, 'deep', 'package-lock.json', { severity: 'medium' })), both = only('packages', 'github')
+  globalThis.fetch = inNpm('moderate')
+  const { items: [mild] } = await scan(s, both)
+  assert.equal(mild.cls, 'convenient')
+  assert.ok(!mild.text.includes('GitHub'), mild.text)
+  assert.equal((await cli(['judge', '--dir', s.r.dir, '--json', JSON.stringify([{ id: mild.id, rev: mild.rev, as: 'dismissed', reason: 'accepted-risk' }])], s.env, { checks: both })).code, 0)
+  assert.deepEqual((await scan(s, both)).items, [])
+  s.answer({ ...ALL_CLEAN(), [at('dependabot')]: ok([alert(1, 'deep', 'package-lock.json', { severity: 'high' }), alert(2, 'other', 'package-lock.json', { severity: 'low' })]) })
+  const { items: [item, ...more] } = await scan(s, both)
+  assert.deepEqual([item.cls, more], ['important', []])
+  assert.match(item.text, /^2 packages .*, worst: moderate; .*; worst on GitHub: high$/)
 })
 
 test('a key that was pushed to a public push address is urgent, also when the repository that is fetched from is private', async t => {
