@@ -51,7 +51,7 @@ test('worktrees: every kind of record at once, with long names, still fits', asy
   for (const what of ['plain', 'split', 'away', 'taken', 'loose']) fs.rmSync(path.join(path.dirname(r.dir), long(what)), { recursive: true })
   r.git('init', '-q', path.join(path.dirname(r.dir), long('taken')))
   const f = await one(t, r, 'worktrees')
-  assert.equal(next(f).command, undefined); assert.match(next(f).text, /connect the disk .*make a branch .*for each folder with a HEAD below worktrees\/\*\/modules, because git worktree prune removes all of them/)
+  assert.equal(next(f).command, undefined); assert.match(next(f).text, /connect the disk .*make a branch .*for each HEAD below worktrees\/\*\/modules, because git worktree prune removes all of them/)
 })
 
 test('worktrees: a folder that was moved is found again with the step that comes first', async t => {
@@ -147,12 +147,15 @@ test('worktrees: the step for the submodules of a dead record saves their commit
 
 test('worktrees: a commit that only the log of a submodule names is named by the step', async t => {
   const { r, dir, made: [{ oid }] } = withSubmodules(t, ['vendor/kit'])
-  r.git('-C', path.join(dir, 'vendor/kit'), 'checkout', '-q', '--detach', 'HEAD~1'); r.git('-C', path.join(dir, 'vendor/kit'), 'branch', '-q', '-f', 'main', 'HEAD')
+  const kit = path.join(dir, 'vendor/kit')
+  r.git('-C', kit, 'checkout', '-q', '--detach', 'HEAD~1'); r.git('-C', kit, 'branch', '-q', '-f', 'main', 'HEAD')
+  // One that was never checked out there.
+  const other = r.git('-C', kit, 'commit-tree', 'HEAD^{tree}', '-m', 'other'); r.git('-C', kit, 'branch', 'other', other); r.git('-C', kit, 'branch', '-q', '-f', 'other', 'HEAD')
   fs.rmSync(dir, { recursive: true })
-  const { text } = next(await one(t, r, 'worktrees')), [command] = text.match(/git --git-dir=\S+ --work-tree=\. log -g/) ?? assert.fail(text)
+  const { text } = next(await one(t, r, 'worktrees')), [command] = text.match(/git --git-dir=\S+ --work-tree=\. log -g --all/) ?? assert.fail(text)
   // Without the working folder, which is gone, git would stop.
   const out = spawnSync('/bin/sh', ['-c', `cd '${r.dir}/.git' && ${command} --format=%H`], { encoding: 'utf8' })
-  assert.ok(out.stdout.split('\n').includes(oid), out.stderr)
+  for (const lost of [oid, other]) assert.ok(out.stdout.split('\n').includes(lost), `${command}: ${out.stderr}`)
 })
 
 test('worktrees: more submodules than can be named, and one without a git folder', async t => {
