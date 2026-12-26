@@ -9,11 +9,12 @@
 //   (no right to, over 64 KB, a path that is not valid UTF-8, a .git file of another form), when
 //   there are more than 1,000 worktree records, or when one that its folder does not confirm names
 //   a folder that holds the owner's git or a folder of PATH.
-// readGit(cwd, args, {input, onStdout, onWarnings, buffer, exact, env, vars, timeoutMs = 10000}) ->
+// readGit(cwd, args, {input, onStdout, onWarnings, buffer, exact, env, roots, vars, timeoutMs = 10000}) ->
 //   Promise<string | Buffer>: stdout, as text without its one trailing newline. In text, bytes
 //   that are not valid UTF-8 become U+FFFD; with exact they are UNSAFE_CONFIG. Use exact or buffer
 //   when a name matters. env is the owner's environment (default process.env), of which git sees
-//   what childEnv keeps. onWarnings(text) is told what git printed on stderr although it ended well:
+//   what childEnv keeps. roots are more folders that nothing may be run from, beside those that
+//   findRoots gives for cwd. onWarnings(text) is told what git printed on stderr although it ended well:
 //   it may quote the project. vars are variables for this call, only those in VAR_NAMES. Only the
 //   commands and options in COMMANDS (both in git-commands.mjs) are run, and only ones that read;
 //   anything else is a TypeError. `commit-tree` needs a GIT_OBJECT_DIRECTORY of its own in vars.
@@ -78,12 +79,23 @@ const VARS = Object.freeze({
 })
 const CONFIG = Object.freeze([
   ['core.hooksPath', '/dev/null'], ['core.fsmonitor', 'false'], ['core.untrackedCache', 'false'],
-  ['core.pager', 'cat'], ['core.quotePath', 'true'], ['color.ui', 'never'],
+  ['core.pager', 'cat'], ['core.quotePath', 'true'],
   ['log.showSignature', 'false'], ['log.showRoot', 'true'], ['submodule.recurse', 'false'],
   ['protocol.allow', 'never'], ['diff.external', ''], ['credential.helper', ''],
   ['core.askPass', ''], ['fetch.bundleURI', ''],
   // These two start a git in a submodule, which drops our settings and obeys the submodule's own.
   ['status.submoduleSummary', 'false'], ['diff.submodule', 'short'],
+  // For log -m. With remerge git makes each merge again, runs the merge drivers and writes; with off it shows none.
+  ['log.diffMerges', 'separate'],
+  // What a command prints when nobody has set anything. color.<command> wins over color.ui.
+  ['color.ui', 'never'], ['color.grep', 'never'], ['color.diff', 'never'],
+  ['status.showStash', 'false'], ['status.showUntrackedFiles', 'normal'], ['status.renames', 'true'],
+  ['grep.column', 'false'], ['grep.lineNumber', 'false'], ['grep.fullName', 'false'], ['grep.patternType', 'default'], ['grep.extendedRegexp', 'false'],
+  ['log.abbrevCommit', 'false'], ['log.date', 'default'], ['log.decorate', 'false'], ['log.follow', 'false'], ['i18n.logOutputEncoding', 'UTF-8'],
+  ['diff.relative', 'false'], ['diff.orderFile', '/dev/null'], ['diff.renames', 'true'], ['diff.ignoreSubmodules', 'none'],
+  ['core.abbrev', 'auto'], ['core.warnAmbiguousRefs', 'true'],
+  ['attr.tree', ''], // empty: the .gitattributes of the working folder
+  ['core.bigFileThreshold', '512m'], // a file above it is binary for cherry, which then finds no equal change
 ])
 
 const fail = (code, message, detail) => Object.assign(new Error(message), detail ? { code, detail } : { code })
@@ -450,8 +462,10 @@ async function run(session, cwd, args, { timeoutMs = CALL_MS, env, vars, input, 
   return spawnGit(session, safe, { folder, workTree, end, config, vars, input, onStdout, onWarnings, buffer, exact })
 }
 
-export async function readGit(cwd, args, { env, ...opts } = {}) {
-  return run(newSession(cwd, env), cwd, args, opts)
+export async function readGit(cwd, args, { env, roots = [], ...opts } = {}) {
+  const session = newSession(cwd, env)
+  session.roots.push(...roots)
+  return run(session, cwd, args, opts)
 }
 
 // ---------------------------------------------------------------- file versions

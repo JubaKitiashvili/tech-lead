@@ -130,6 +130,68 @@ test('the project cannot ask for a look into its submodules', async t => {
   assert.doesNotMatch(await underSettings(t, r.dir, 'diff --no-ext-diff --ignore-submodules=dirty -- sub'), /^Submodule sub/m)
 })
 
+// The driver of a repository in which two branches changed the same file and a merge took one side.
+function withMergeDriver(t) {
+  const r = makeRepo(t, { files: { a: '1\n', '.gitattributes': '* merge=mine\n' } }), ran = beside(r, 'ran')
+  r.git('checkout', '-q', '-b', 'side'); r.write('a', '2\n'); r.commit('side')
+  r.git('checkout', '-q', 'main'); r.write('a', '3\n'); r.commit('main')
+  r.git('merge', '-q', '-s', 'ours', 'side')
+  r.git('config', 'merge.mine.driver', script(beside(r, 'driver'), `echo x >> '${ran}'; exit 1`))
+  return { ...r, ran }
+}
+
+test('log makes no merge again: neither through -m and log.diffMerges, nor in the form the doctor uses', async t => {
+  const r = withMergeDriver(t), DASH_M = ['log', '-1', '--raw', '--format=', '-m'], FORM = ['log', '-1', '--raw', '--format=', '--diff-merges=separate']
+  const want = plainGit(r.dir, FORM).stdout.trim()
+  assert.equal(want.split('\n').length, 1)
+  for (const how of ['remerge', 'off', 'combined']) {
+    r.git('config', 'log.diffMerges', how)
+    assert.equal((await underSettings(t, r.dir, DASH_M.join(' '))).trim(), want, how)
+    assert.equal(await readGit(r.dir, FORM), want, how)
+  }
+  assert.equal(fs.existsSync(r.ran), false)
+  r.git('config', 'log.diffMerges', 'remerge')
+  plainGit(r.dir, DASH_M)
+  assert.equal(fs.existsSync(r.ran), true, 'the trap works')
+})
+
+// [setting, value, a call that it changes, the folder of the call]
+const CHANGES = [
+  ['color.grep', 'always', ['grep', '--cached', '-zonawE', 'word']], ['color.diff', 'always', ['log', '-1', '--raw']],
+  ['grep.column', 'true', ['grep', '--cached', '-zonawE', 'word']], ['grep.lineNumber', 'true', ['grep', '--cached', 'word']], ['grep.fullName', 'true', ['grep', '--cached', 'word'], 'sub'],
+  ['grep.patternType', 'fixed', ['grep', '--cached', 'wor.']], ['grep.extendedRegexp', 'true', ['grep', '--cached', 'word+']],
+  ['status.showStash', 'true', STATUS], ['status.showUntrackedFiles', 'no', ['status', '--porcelain']], ['status.renames', 'false', ['status', '--porcelain']],
+  ['log.abbrevCommit', 'true', ['log', '-1']], ['log.date', 'raw', ['log', '-1', '--format=%ad']], ['log.decorate', 'full', ['log', '-1']], ['log.follow', 'true', ['log', '--format=%H', '--', 'sub/new']],
+  ['i18n.logOutputEncoding', 'latin1', ['log', '--format=%s']], ['i18n.commitEncoding', 'latin1', ['log', '--format=%s']],
+  ['diff.relative', 'true', ['log', '--raw', '--format='], 'sub'], ['diff.orderFile', '/no/such/file', STATUS], ['diff.renames', 'false', ['log', '--raw', '--format=']], ['diff.ignoreSubmodules', 'all', ['log', '--raw', '--format=']],
+  ['core.abbrev', '5', ['rev-parse', '--short', 'HEAD']], ['core.warnAmbiguousRefs', 'false', ['for-each-ref', '--format=%(refname:short)']],
+  ['core.bigFileThreshold', '1', ['cherry', 'theirs', 'ours']],
+  ...(gitHas(2, 43) ? [['attr.tree', 'HEAD', ['check-attr', '-z', 'filter', 'a.big']]] : []),
+]
+test('no setting changes what the doctor reads', async t => {
+  const r = makeRepo(t, { files: { a: 'word\nword+\nwor.\n', old: '1\n2\n3\n', 'sub/b': 'word\n', '.gitattributes': '*.big filter=big\n' } })
+  r.git('mv', 'old', 'sub/new'); r.commit('é')
+  r.git('update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},module`); r.git('commit', '-q', '-m', 'module')
+  r.git('branch', 'other'); r.git('tag', 'other')
+  // The same change in two versions of a file that differ far away from it.
+  const long = changed => `${Array.from({ length: 30 }, (_, i) => (changed.includes(i) ? 'new' : `line ${i}`)).join('\n')}\n`
+  r.write('long', long([])); r.commit('long')
+  r.git('checkout', '-q', '-b', 'ours'); r.write('long', long([25])); r.commit('change')
+  r.git('checkout', '-q', '-b', 'theirs', 'main'); r.write('long', long([2])); r.commit('before'); r.write('long', long([2, 25])); r.commit('the same change')
+  r.git('checkout', '-q', 'main')
+  r.write('a', 'word\nstashed\n'); r.git('stash', 'push', '-q')
+  r.git('mv', 'sub/b', 'sub/c'); r.write('.gitattributes', '*.big filter=here\n'); r.write('untracked', 'x\n')
+  for (const [key, value, args, folder = ''] of CHANGES) {
+    const dir = path.join(r.dir, folder), before = await readGit(dir, args), plain = plainGit(dir, args)
+    assert.equal(plain.status, 0, plain.stderr)
+    r.git('config', key, value)
+    assert.equal(await readGit(dir, args), before, `${key} = ${value}`)
+    // cherry of git 2.43 does not obey this one, that of 2.54 does; those between were not tried.
+    if (key !== 'core.bigFileThreshold' || gitHas(2, 54)) assert.notEqual(plainGit(dir, args).stdout, plain.stdout, `${key} = ${value} changes the answer of plain git`)
+    r.git('config', '--unset', key)
+  }
+})
+
 test('only the commands and options that the doctor needs reach git', async t => {
   const repo = await openRepo(makeRepo(t, { files: { a: 'a\n' }, remote: 'https://example.com/r' }).dir)
   const REFUSED = [
@@ -139,8 +201,9 @@ test('only the commands and options that the doctor needs reach git', async t =>
     ['status'], ['status', '--short'], ...['-v', '-vz', '--verbose', '--verb', '--ignore-submodules=none', '--ignore-submodules=untracked', '--ignore-sub=none', '--no-ignore-submodules', '--no-ignore-sub'].map(o => [...STATUS, o]),
     // log: whatever prints a patch, checks a signature or takes a format of the project
     ...['-p', '-u', '--patch', '-U3', '--unified=3', '--patch-with-raw', '--patch-with-stat', '-L1,1:a', '-W', '--binary', '--cc', '-c', '--remerge-diff', '--word-diff', '--color-words',
-      '--submodule=diff', '--diff-merges=on', '--ext-diff', '--textconv', '--show-signature', '--alternate-refs', '--format=%G?', '--format=%H %+GS', '--pretty=format:%GK',
+      '--submodule=diff', '-m', '--diff-merges=on', '--diff-merges=remerge', '--diff-merges=separate', '--ext-diff', '--textconv', '--show-signature', '--alternate-refs', '--format=%G?', '--format=%H %+GS', '--pretty=format:%GK',
       '--format=%H\n%G?', '--format=mine', '--pretty=mine', '--format=%(describe)', '--output=x'].map(o => ['log', o]),
+    ['log', '--raw', '-m'], ['log', '--raw', '--diff-merges=on'], ['log', '--raw', '--diff-merges=remerge'],
     ['rev-list', '--format=%G?', 'HEAD'], ['rev-list', '--alternate-refs'], ['for-each-ref', '--format=%(signature)'], ['for-each-ref', '--sort=signature'], ['for-each-ref', '--format=%(describe)'],
     ...['--textconv', '--filters', '--textc', '--filt'].map(o => ['cat-file', o, 'HEAD:a']), ['cat-file', '--batch', '--filters'], ['cat-file', '--batch', '--batch-all-objects'],
     ...['--textconv', '--textc', '-O', '-Oless', '-zO', '--open-files-in-pager', '--open-f=x', '--recurse-submodules', '--no-index', '-f'].map(o => ['grep', '--cached', o, 'a']), ['grep', 'a'],
@@ -153,7 +216,7 @@ test('only the commands and options that the doctor needs reach git', async t =>
 
   const ALLOWED = [
     [...STATUS, '--ignore-submodules=dirty'], ['log', '--raw', '-z', '-c', '--no-renames', '--no-abbrev', '--ignore-submodules=none', '--format=', 'HEAD', '--not', '--remotes=origin'],
-    ['log', '-1', '--format=%H%x00%ct'], ['rev-list', '--parents', '--timestamp', '--branches', '--stdin', '--not', '--remotes=origin'], ['rev-list', '--objects', '--all', '--reflog', '--missing=print'], ['rev-list', '--walk-reflogs', '--ignore-missing', '--stdin'],
+    ['log', '-1', '--raw', '--diff-merges=separate'], ['log', '-1', '--format=%H%x00%ct'], ['rev-list', '--parents', '--timestamp', '--branches', '--stdin', '--not', '--remotes=origin'], ['rev-list', '--objects', '--all', '--reflog', '--missing=print'], ['rev-list', '--walk-reflogs', '--ignore-missing', '--stdin'],
     ['rev-list', '--count', 'HEAD..HEAD'], ['cat-file', '--batch-check'], ['ls-files', '-s', '-z'], ['ls-files', '-v'], ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'], ['ls-tree', '-z', '-r', 'HEAD'],
     ['check-attr', '-z', '--stdin', 'filter'], ['grep', '--cached', '--no-textconv', '-zoawE', 'a'], ['grep', '--cached', '-e', 'a'], ['grep', '--cached', '--no-textconv', '-zonawE', 'a', '--', ':(icase)*'], ['for-each-ref', '--format=%(refname)'], ['merge-base', '--is-ancestor', 'HEAD', 'HEAD'],
     ['cherry', 'HEAD', 'HEAD'], ['remote', 'get-url', '--push', '--all', 'origin'], ['config', '--get', 'core.bare'], ['worktree', 'list'], ['symbolic-ref', 'HEAD'],
