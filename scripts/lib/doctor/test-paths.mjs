@@ -20,8 +20,9 @@ const SHOWN = /(?:^|\/)(?:examples?|samples?|docs?|documentation)\//i
 const DOCUMENT = /\.(?:md|mdx|markdown|rst|adoc)$/i
 // app.test.ts, app_spec.rb, test_app.py, conftest.py
 const TEST_FILE = /(?:^|\/)(?:[^/]*[._-](?:tests?|spec)\.[a-z]{1,5}|test_[^/]*\.py|conftest\.py)$/i
-// .env.example, example.env, .env.local.sample, settings.template.json
-const SAMPLE_FILE = /(?:^|\/)(?:[^/]*[._-])?(?:example|sample|template|tmpl|dist|defaults?)(?:\.(?:env|json|local|pem|key))?$/i
+// .env.example, example.env, .env.local.sample, settings.template.json, .env.defaults. Not default.json or default.key, which
+// are in use as they are, nor template.json, as Azure calls what it was deployed from.
+const SAMPLE_FILE = /(?:^|\/)(?!template\.json$)(?:(?:[^/]*[._-])?(?:example|sample|template|tmpl|dist)(?:\.(?:env|json|local|pem|key))?|[^/]*[._-]defaults?)$/i
 const TEST_ENV = /(?:^|\/)\.(?:env|dev\.vars)\.(?:test|testing|ci)(?:\.local)?$/i
 
 const INSTALLED = new Set(['node_modules', 'site-packages', 'bower_components']), MADE = new Set([...INSTALLED, 'venv', '.venv', '.vs'])
