@@ -12,7 +12,8 @@
 // After MAX_UNKNOWN such lines it stops: that is no file of this kind. inTime() is called again and again, and may throw.
 // withBreaks(yaml) -> the same text in which every line ends as YAML 1.2 says, at a lone carriage return too, by \n alone. The
 //   signs that end a line only in YAML 1.1 (U+0085, U+2028, U+2029) are all ODD_BREAK there, which JavaScript takes for no white
-//   space, so no trim() loses it. Outside a comment or quotes nobody knows what a reader makes of it: both YAML readers say so
+//   space, so no trim() loses it. The readers of pnpm end no line there, so in a comment or quotes it is
+//   nothing, and elsewhere an unknown line. checks/repo-yaml.mjs, whose files other readers take, names it wherever it is
 const LINE = Symbol('line')
 export const ODD_BREAK = '\x85'
 export const withBreaks = yaml => yaml.replace(/\r\n?/g, '\n').replace(/[\u2028\u2029]/g, ODD_BREAK)
