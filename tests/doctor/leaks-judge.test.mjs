@@ -1,7 +1,7 @@
 // What a hit of gitleaks is worth: which value, how sure, or nothing.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { judgeHit, ownHits } from '../../scripts/lib/doctor/checks/leak-judge.mjs'
+import { budgetOf, judgeHit, ownHits } from '../../scripts/lib/doctor/checks/leak-judge.mjs'
 import { json, made, MARK, privateKey, token } from './config-fixture.mjs'
 import { REAL } from './leaks-fixture.mjs'
 
@@ -37,6 +37,19 @@ test('a login of curl: the password alone, and nothing when the command talks to
   assert.deepEqual(judge({ ...hit, value: `"me:${value}"` }, command('example.dev', '"')), [['basic-auth', 'look', value]])
   assert.deepEqual(judge(hit, command('localhost:3000')), [])
   assert.deepEqual(judge(hit), [['basic-auth', 'look', value]]) // the text could not be read again
+})
+
+test('a login or a format that stands many times in one line of 512 KB costs no more than its length', () => {
+  const many = make => Array.from({ length: 9000 }, (_, i) => make(i)), size = 512 * 1024, word = i => made(24, `many${i}`)
+  for (const [rule, values, text] of [
+    ['curl-auth-user', many(i => `me:${word(i)}`), v => `curl -u ${v} http://localhost; `], ['curl-auth-user', ['me:' + word(0)], v => `curl -u ${v} http://localhost; `.repeat(8000)],
+    ['tl-provider-token', many(i => `re_${word(i)}`.slice(0, 26)), v => `core_${v} `], ['tl-provider-token', [REAL['resend-key']], v => `core_${v} `.repeat(12000)],
+  ]) {
+    const lines = [values.map(text).join('').slice(0, size)], budget = budgetOf(), from = process.cpuUsage().user
+    for (const value of values) judgeHit({ rule, value, match: value, line: 1 }, { lines, now: NOW, budget })
+    const ms = (process.cpuUsage().user - from) / 1000
+    assert.ok(ms < 5000, `${rule} ${values.length}: ${ms} ms`)
+  }
 })
 
 test('a Kubernetes Secret is judged by what is in its base64, a Terraform password without its quotes', () => {

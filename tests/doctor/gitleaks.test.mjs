@@ -2,14 +2,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { childEnv, tool } from '../../scripts/lib/doctor/exec.mjs'
-import { searchTexts } from '../../scripts/lib/doctor/gitleaks.mjs'
+import { OWN_FORMAT, searchTexts } from '../../scripts/lib/doctor/gitleaks.mjs'
 import { TOKEN_FORMATS } from '../../scripts/lib/doctor/secrets.mjs'
 import { anthropic, made, token } from './config-fixture.mjs'
 import { ALIVE, fakeGitleaks, NEEDS, REAL } from './leaks-fixture.mjs'
 
 const run = env => (args, options) => tool('gitleaks', args, { roots: [], ...options, env: { ...childEnv(env, []), ...options.vars }, vars: undefined })
 async function search(texts, { env = process.env, processes = 2, ms = 60000, ...options } = {}) {
-  return searchTexts(texts.map(text => (typeof text === 'string' ? { path: 'a', text } : text)), { run: run(env), processes, deadline: Date.now() + ms, ...options })
+  const found = await searchTexts(texts.map(text => (typeof text === 'string' ? { path: 'a', text } : text)), { run: run(env), processes, deadline: Date.now() + ms, ...options })
+  // Ours and one of gitleaks can both take a key: that is two hits, and here one is enough to look at.
+  return { ...found, hits: found.hits.filter(({ rule, source, line, value }) => rule !== OWN_FORMAT || !found.hits.some(hit => hit.rule !== OWN_FORMAT && hit.source === source && hit.line === line && hit.value === value)) }
 }
 const values = ({ hits }) => hits.map(hit => hit.value).sort()
 const NO_WORD = new Set(['telegram-bot-token', 'google-key', 'aws-key-id']) // looked for in the current files by leaks.mjs
@@ -102,8 +104,10 @@ test('without a text nothing is started, and that is a clean end', async () => {
   assert.deepEqual(none, { hits: [], healthy: true, finished: true })
 })
 
-test('a value once for each text, however many rules or windows found it', NEEDS, async () => {
+test('a value once for each place, however many windows found it, and again in another place', NEEDS, async () => {
   const long = `${'x '.repeat(11000)}k = "${anthropic()}" ${'y '.repeat(20000)}`
   const { hits, healthy } = await search([long])
   assert.deepEqual([healthy, values({ hits })], [true, [anthropic()]])
+  const twice = await search([`k = "${anthropic()}"\nb\nk = "${anthropic()}"\n`])
+  assert.deepEqual(twice.hits.map(hit => hit.line), [1, 3])
 })

@@ -9,9 +9,9 @@
 //   processes  how many may run at once
 //   deadline   milliseconds as Date.now() gives: after it nothing more is read, and gitleaks has endMs to answer
 //   generic    also the rule generic-api-key, which takes any long value beside a word such as key or token
-//   hits       [{source, rule, line, value, match, allowComment}], each value once for a text and a rule. source: what
-//              the source gave, without the text, one object for each text. match: what the rule took, value included; allowComment: gitleaks:allow
-//              is on one of its lines. Private keys are not among them: see private-keys.mjs
+//   hits       [{source, rule, line, value, match, allowComment}], in order of line. A value is there once for each
+//              place and rule that found it. source: what the source gave, without the text, one object for each
+//              text. match: what the rule took, value included; allowComment: gitleaks:allow is on one of its lines. Private keys are not among them: see private-keys.mjs
 //   healthy    false when a process did not prove that it read everything. What it did say is in hits all the same
 //   finished   false when the source was not read to its end
 // gitleaksConfig({word, generic}) -> TOML: the rules of gitleaks, some changed, some added. word: the proof of life
@@ -162,16 +162,13 @@ function answerOf({ map }, result) {
   return { hits, healthy: result.code === 9 && words.length === 2 && words[0] === FIRST_WORD && words[1] === map.height() + 1 }
 }
 
+// Two windows of a long line, or two pieces, can give the same hit. The same value in another place is another hit: what
+// stands around it can make one harmless and the other not, and that is for the caller to say.
 function onceEach(hits) {
   const seen = new Map()
-  for (const hit of hits.sort((a, b) => a.line - b.line)) {
-    if (!seen.has(hit.source)) seen.set(hit.source, new Map())
-    const own = seen.get(hit.source), key = `${hit.rule} ${hit.value}`
-    if (!own.has(key)) own.set(key, hit)
-  }
-  // Of a value in a format that gitleaks knows as well, its own rule says it.
-  return [...seen.values()].flatMap(own => {
-    const all = [...own.values()], known = new Set(all.filter(hit => hit.rule !== OWN_FORMAT).map(hit => hit.value))
-    return all.filter(hit => hit.rule !== OWN_FORMAT || !known.has(hit.value))
+  return hits.sort((a, b) => a.line - b.line).filter(({ source, rule, line, value, match }) => {
+    if (!seen.has(source)) seen.set(source, new Set())
+    const own = seen.get(source), key = JSON.stringify([rule, line, value, match])
+    return !own.has(key) && own.add(key)
   })
 }

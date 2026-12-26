@@ -1,8 +1,11 @@
 // scripts/lib/doctor/checks/leak-judge.mjs
 // What a hit in a text is worth, and what we look for ourselves. Pure.
 //
-// judgeHit({rule, value, match, line}, {lines, now}) -> [{kind, certainty, value, name?, needle}], mostly one or none.
+// judgeHit({rule, value, match, line}, {lines, now, budget}) -> [{kind, certainty, value, name?, needle}], mostly one or
+//   none. It speaks of this one place, so every hit has to be judged before repeats are taken out.
 //   lines: those of the text, for the rules in NEEDS_TEXT; without them these are judged by the value alone.
+//   budget: {left}, one object for all hits of a text: how many characters may be read again. After that too the value
+//   alone counts, so nothing gets harmless because a text is long
 //   needle: how the value stands in the text
 // NEEDS_TEXT    rules whose hits can only be judged with what stands around them
 // fitsPath(rule, path) -> boolean: gitleaks has the rule for files of another name
@@ -21,14 +24,16 @@ export const fitsPath = (rule, path) => !Object.hasOwn(PATHS, rule) || PATHS[rul
 const live = hits => hits.filter(hit => hit.certainty !== 'skip')
 const withNeedle = hits => hits.map(hit => ({ needle: hit.value, ...hit }))
 
-export function judgeHit(hit, { lines, now }) {
+export const budgetOf = () => ({ left: 8 * 1024 * 1024 })
+
+export function judgeHit(hit, { lines, now, budget = budgetOf() }) {
   const { rule, value, match } = hit
   if (rule === 'generic-api-key') return withNeedle(genericHits(value, match, now))
   // The rule takes the address without its scheme, which says nothing about the password.
   if (rule === 'tl-password-in-url') return withNeedle(live(scanString(`https${match}`, { now })))
-  if (rule === CURL) return withNeedle(curlHits(hit, lines, now))
+  if (rule === CURL) return withNeedle(curlHits(hit, { lines, now, budget }))
   if (rule === 'kubernetes-secret-yaml') return kubernetesHits(value, now)
-  if (rule === OWN_FORMAT && lines && !isFree(value, lines[hit.line - 1] ?? '')) return []
+  if (rule === OWN_FORMAT && lines && !isFree(value, lines[hit.line - 1] ?? '', budget)) return []
   return withNeedle(live([judgeValue(value, { rule, now })]))
 }
 
@@ -48,17 +53,29 @@ function genericHits(value, match, now) {
 
 const MAX_COMMAND = 4000 // characters before and behind the login
 
-// Where a command leads to says whether its login is one for this machine.
-function curlHits({ value, line }, lines, now) {
+// Where a command leads to says whether its login is one for this machine. The login can stand several times in these
+// lines, and is harmless only when it is in every place.
+function curlHits({ value, line }, { lines, now, budget }) {
   const plain = value.replace(/^(["'])(.*)\1$/s, '$2'), colon = plain.indexOf(':')
   const alone = () => live([judgeValue(plain.slice(colon + 1) || plain.slice(0, colon), { rule: 'basic-auth', now })])
   if (!lines?.[line - 1]) return alone()
   let from = line - 1, to = line
   while (from > 0 && line - from < 40 && isContinued(lines[from - 1])) from--
   while (to < lines.length && to - line < 40 && isContinued(lines[to - 1])) to++
-  const text = lines.slice(from, to).join('\n'), at = Math.max(0, text.indexOf(plain))
-  const hits = scanString(text.slice(Math.max(0, at - MAX_COMMAND), at + MAX_COMMAND), { now }).filter(hit => hit.kind === 'basic-auth' && plain.includes(hit.value))
-  return hits.length ? live(hits) : alone()
+  const text = lines.slice(from, to).join('\n')
+  budget.left -= text.length
+  // An escaped text does not have the login as gitleaks saw it.
+  if (budget.left < 0 || !text.includes(plain)) return alone()
+  for (let at = text.indexOf(plain); at !== -1; at = text.indexOf(plain, at + plain.length)) {
+    const start = Math.max(0, at - MAX_COMMAND), end = at + plain.length
+    budget.left -= 2 * MAX_COMMAND
+    if (budget.left < 0) return alone()
+    const here = scanString(text.slice(start, end + MAX_COMMAND), { now }).filter(hit => hit.kind === 'basic-auth' && hit.start + start < end && hit.end + start > at)
+    // Not known as a login there: then nothing says that it is harmless.
+    const found = here.length ? live(here) : alone()
+    if (found.length) return found
+  }
+  return []
 }
 const isContinued = line => /\\\r?$/.test(line)
 
@@ -71,9 +88,10 @@ function kubernetesHits(value, now) {
 
 const FORMATS = TOKEN_FORMATS.map(({ kind, prefix, rest, front }) => ({ kind, whole: new RegExp(`^${prefix}${rest}$`), front: new RegExp(`${front}$`) }))
 const LONGEST_FRONT = 24 // a colour code
-function isFree(value, line) {
+function isFree(value, line, budget) {
   const format = FORMATS.find(({ whole }) => whole.test(value))
-  if (!format || !line.includes(value)) return true // changed since, or joined from pieces
+  budget.left -= line.length
+  if (!format || budget.left < 0 || !line.includes(value)) return true // changed since, or joined from pieces
   for (let i = line.indexOf(value); i !== -1; i = line.indexOf(value, i + value.length)) if (format.front.test(line.slice(Math.max(0, i - LONGEST_FRONT), i))) return true
   return false
 }
