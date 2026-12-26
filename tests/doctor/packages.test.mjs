@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { askNpm, askOsv } from '../../scripts/lib/doctor/advisories.mjs'
+import { PACKAGES } from '../../scripts/lib/doctor/checks/packages.mjs'
 import { secretHash } from '../../scripts/lib/doctor/secrets.mjs'
 import { FAKE_FETCH } from './fake-fetch.mjs'
 import { fakeHome, makeRepo } from './fixture.mjs'
@@ -239,12 +240,12 @@ test('older: a changed manifest is said beside the findings, and a package moved
 })
 
 test('long names stay within what a finding takes', async t => {
-  const long = i => `${'wide-name-'.repeat(19)}${i}`, version = `1.0.0-${'rc.'.repeat(60)}1`, direct = `${'top-name-'.repeat(20)}x`, root = { dependencies: { [direct]: '1.0.0' } }
-  const deep = [0, 1, 2, 3].map(long), web = 'apps/quite-a-long-folder-name-for-a-project/and-one-more-below-it/that-has-a-name'
-  const packages = { [direct]: entry(direct, '1.0.0', { dependencies: Object.fromEntries(deep.map(name => [name, '1'])) }), ...Object.fromEntries(deep.map(name => [name, version])) }
+  const long = i => `${'wide-name-'.repeat(19)}${i}`, rest = `${'rc.'.repeat(60)}1`, version = `0.1.0-${rest}`, direct = `${'top-name-'.repeat(20)}x`, root = { dependencies: { [direct]: version } }
+  const deep = [0, 1, 2, 3].map(long), web = 'apps/one-more-word-one-more-word-one-more-word-one-more-worx'
+  const packages = { [direct]: entry(direct, version, { dependencies: Object.fromEntries(deep.map(name => [name, '1'])) }), ...Object.fromEntries(deep.map(name => [name, version])) }
   const r = makeRepo(t, { files: { 'package-lock.json': lockOf({}, packages, { [web]: root }), 'package.json': '{}', [`${web}/package.json`]: JSON.stringify(root) } })
   for (const cwe of ['CWE-506', 'CWE-79']) {
-    const { findings, notChecked } = await look(t, r, { answers: { npm: Object.fromEntries([direct, ...deep].map(name => [name, [advisory(ID[0], '>=0', 'high', [cwe])]])) } })
+    const { findings, notChecked } = await look(t, r, { answers: { npm: Object.fromEntries([direct, ...deep].map(name => [name, [advisory(ID[0], `<0.2.0-${rest}`, 'high', [cwe])]])) } })
     assert.deepEqual([findings.length, notChecked.filter(n => n.reason === 'error')], [1, []], cwe)
   }
 })
@@ -295,7 +296,7 @@ test('OSV is not clean: fewer results than questions, a second page that fails, 
   const both = service({ fail: (s, n) => (n === 1 ? page([{}, { vulns: [{ id: ID[0] }], next_page_token: 'two' }]) : n === 2 ? page([{ vulns: [{ id: ID[1] }] }]) : { body: { id: s.url.split('/').at(-1) } }) })
   assert.deepEqual((await askOsv(packages, { fetch: both })).hits.map(hit => `${hit.package} ${hit.id}`).sort(), [`b ${ID[0]}`, `b ${ID[1]}`])
   assert.deepEqual(JSON.parse(both.sent[1].body).queries, [{ package: { name: 'b', ecosystem: 'PyPI' }, version: '1.0', page_token: 'two' }])
-  assert.deepEqual(await ask(() => page([{ next_page_token: 'more' }, {}].slice(0, 2))), [false, 'answer', []], 'pages without an end')
+  assert.deepEqual(await ask(s => page(JSON.parse(s.body).queries.map(() => ({ next_page_token: 'more' })))), [false, 'answer', []], 'pages without an end')
   // More than a thousand go in several calls, and at most twelve records are read at once.
   let now = 0, most = 0
   const many = Array.from({ length: 1500 }, (_, i) => ({ name: `p${i}`, version: '1' })), inner = service({ osv: { ids: Object.fromEntries(many.slice(0, 40).map((p, i) => [`${p.name} 1`, [`PYSEC-${i}`]])), records: Object.fromEntries(many.slice(0, 40).map((_, i) => [`PYSEC-${i}`, {}])) } })
@@ -325,6 +326,14 @@ test('the time runs out: said, and what was found stays', async t => {
   const { findings, open } = await look(t, r, { env, limitMs: 5000, answers: { fail: () => 'never' } })
   assert.equal(findings.length, 1)
   assert.ok(open.some(n => ['no-answer', 'timeout'].includes(n.reason)))
+})
+
+test('the time runs out between the answer and the findings: the file is not called whole', async t => {
+  const { ctx } = await scanIn(project(t, { a: '1.0.0' }).dir, fakeHome(t).env), fetch = service({ npm: { a: BAD } })
+  let isAnswered = false
+  globalThis.fetch = async (...args) => { const answer = await fetch(...args); isAnswered = true; return answer }
+  const { done, targets, notChecked } = await PACKAGES[0].run({ ...ctx, left: () => (isAnswered ? 0 : ctx.left()) })
+  assert.deepEqual([done, targets.length, reasons(notChecked)], [[], 1, ['timeout']])
 })
 
 test('one lockfile fails, the other succeeds: only the second closes its old findings', async t => {

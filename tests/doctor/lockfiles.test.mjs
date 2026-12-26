@@ -121,6 +121,9 @@ test('a package called constructor; conflict markers; a line of another form; br
   const at = LOCK.pnpm.split('\n').indexOf('  apps/web:') + 1
   const strange = read('pnpm', { lock: LOCK.pnpm.replace('\n  apps/web:\n', '\n  apps/web: &anchor\n') })
   assert.deepEqual([strange.ok, strange.reason, strange.unknownLines.includes(at)], [false, 'lines', true])
+  // A name that is there twice, as a merge can leave it.
+  assert.equal(read('pnpm', { lock: LOCK.pnpm.replace('  lodash@4.17.15: {}\n', '  lodash@4.17.15: {}\n\n  lodash@4.17.15: {}\n') }).reason, 'lines')
+  assert.equal(read('uv', { lock: LOCK.uv.replace('name = "certifi"\n', 'name = "certifi"\nname = "other"\n') }).reason, 'lines')
   // A section of a later format can lead to packages.
   assert.equal(read('pnpm', { lock: `${LOCK.pnpm}\nmorePackages:\n  a@1.0.0: {}\n` }).ok, false)
   assert.equal(read('uv', { lock: `${LOCK.uv}\n[[extra-package]]\nname = "x"\n` }).ok, false)
@@ -228,7 +231,7 @@ test('registries: every doubt says that not all settings are known', () => {
     [{ [mine]: { why: 'link' } }], [{ '.npmrc': { why: 'too-big' } }], [{ [yaml]: { why: 'special' } }], [{ [mine]: 'prefix=/home/more', '/home/more/etc/npmrc': { why: 'link' } }], [{ '.npmrc': `registry=${'x'.repeat(6000)}` }],
     [{ [yaml]: '<<<<<<< HEAD\n' }], [{ [config]: 'registries: &all\n  default: https://registry.npmjs.org/\n' }], [{ [config]: 'registries: https://registry.npmjs.org/\n' }],
     // A place that is more or less than a path.
-    ...['globalconfig=~/more/npmrc ; mine', 'globalconfig = ~/more/npmrc # mine', 'prefix="~/more" ; mine', 'prefix=', 'prefix', 'globalconfig=""', 'prefix=${SOMEWHERE}', 'globalconfig=more/npmrc', 'prefix[]=/home/more', 'npmrc-auth-file=~other/npmrc'].map(text => [{ ...there, [mine]: text }]),
+    ...['globalconfig=~/more/npmrc ; mine', 'globalconfig = ~/more/npmrc # mine', 'prefix=~/more ; mine', 'prefix="~/more" ; mine', 'prefix=', 'prefix', 'globalconfig=""', 'prefix=${SOMEWHERE}', 'globalconfig=more/npmrc', 'prefix[]=/home/more', 'npmrc-auth-file=~other/npmrc'].map(text => [{ ...there, [mine]: text }]),
     ...['npmrcAuthFile:', 'npmrcAuthFile: >-\n  ~/more/npmrc', 'npmrcAuthFile: [~/more/npmrc]', 'globalconfig: more/npmrc'].map(text => [{ ...there, [config]: `${text}\n` }]),
     [{}, { npm_config_userconfig: 'more/npmrc' }], [{}, { npm_config_prefix: '' }],
     // A named file that is missing, also when it was looked for before.

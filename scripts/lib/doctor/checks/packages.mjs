@@ -83,7 +83,7 @@ function registriesFor(ctx, folder) {
 }
 
 function readOne(ctx, file) {
-  const kind = LOCKFILES[basename(file)], folder = dirname(file), lock = { file, kind, folder, target: hereTarget(ctx, ctx.hash(`file ${file}`)), asked: [], waiting: 0, problems: new Set() }
+  const kind = LOCKFILES[basename(file)], folder = dirname(file), lock = { file, kind, folder, target: hereTarget(ctx, ctx.hash(`file ${file}`)), asked: [], waiting: 0 }
   const { ok, text, why } = readInside(ctx.repo.top, file, { max: MAX_LOCK })
   if (!ok) return { ...lock, refused: why }
   const registries = kind === 'uv' ? undefined : registriesFor(ctx, folder)
