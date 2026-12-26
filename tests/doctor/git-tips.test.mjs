@@ -1,8 +1,10 @@
 // What git can still read of a damaged repository: git-tips.mjs.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { deflateSync } from 'node:zlib'
 import { idsInLogs, typesOf, walkApart } from '../../scripts/lib/doctor/git-tips.mjs'
 import { openRepo } from '../../scripts/lib/doctor/git-read.mjs'
 import { beside, makeRepo } from './fixture.mjs'
@@ -23,6 +25,22 @@ test('typesOf gives the same answers beside a damaged object as without one, thr
   assert.deepEqual(await typesOf(git, []), [])
 })
 
+test('typesOf ends at a tag that names itself, and at two that name each other', t => {
+  const r = makeRepo(t), base = r.git('rev-parse', 'HEAD'), [self, one, two, other] = ['3', '4', '5', '6'].map(digit => digit.repeat(40))
+  for (const [oid, to] of [[self, self], [one, two], [two, one]]) {
+    const body = `object ${to}\ntype tag\ntag x\ntagger t <t@example.com> 1000000000 +0000\n\nx\n`
+    fs.mkdirSync(path.dirname(objectFile(r, oid)), { recursive: true })
+    fs.writeFileSync(objectFile(r, oid), deflateSync(`tag ${body.length}\0${body}`))
+  }
+  // Only beside an object that ends git are tags followed here.
+  fs.mkdirSync(path.dirname(objectFile(r, other))); fs.writeFileSync(objectFile(r, other), 'other')
+  // In a process of its own: a loop without an end would keep the time limit of a test from firing.
+  const [tips, read] = ['git-tips', 'git-read'].map(name => JSON.stringify(new URL(`../../scripts/lib/doctor/${name}.mjs`, import.meta.url)))
+  const code = `import { typesOf } from ${tips}; import { openRepo } from ${read}; const [dir, ...oids] = process.argv.slice(1); console.log(JSON.stringify(await typesOf((await openRepo(dir)).git, oids)))`
+  const { stdout, signal, stderr } = spawnSync(process.execPath, ['--input-type=module', '-e', code, r.dir, self, base, one, two, other], { encoding: 'utf8', timeout: 20000, killSignal: 'SIGKILL' })
+  assert.deepEqual([stdout.trim(), signal], ['[null,"commit",null,null,null]', null], stderr)
+})
+
 test('walkApart walks every id that can be, nothing twice, and stops at any other error', async () => {
   const calls = [], walk = bad => async input => { const [ids, not] = [/^[^^]/, /^\^/].map(kind => input.split('\n').filter(line => kind.test(line))); calls.push([ids.join(''), not.join('')]); if (ids.some(id => bad.includes(id))) throw Object.assign(new Error('x'), { code: 128 }) }
   assert.equal(await walkApart(['a', 'b', 'c', 'd'], walk(['c'])), false)
@@ -39,6 +57,11 @@ test('idsInLogs: from and to of each entry, of linked worktrees too, and no id i
   const third = r.git('-C', beside(r, 'other'), 'rev-parse', 'HEAD'), repo = await openRepo(r.dir)
   const { ids, isWhole } = idsInLogs(repo)
   assert.deepEqual([[...ids].sort(), isWhole], [[first, second, third].sort(), true])
+  assert.deepEqual(idsInLogs(repo, { deadline: Date.now() - 1 }), { ids: new Set(), isWhole: false }, 'too late')
+  const sizes = ['logs/HEAD', 'logs/refs/heads/main', 'worktrees/other/logs/HEAD'].map(file => fs.statSync(path.join(r.dir, '.git', file)).size), all = sizes.reduce((a, b) => a + b)
+  assert.equal(idsInLogs(repo, { maxBytes: all }).isWhole, true, 'as many bytes as allowed')
+  const cut = idsInLogs(repo, { maxBytes: all - 1 })
+  assert.deepEqual([cut.isWhole, cut.ids.has(third)], [false, false], 'the last one is too much')
   const log = path.join(r.dir, '.git/logs/HEAD'), text = fs.readFileSync(log)
   fs.rmSync(log); fs.symlinkSync('/etc/hosts', log)
   assert.equal(idsInLogs(repo).isWhole, false, 'a link')

@@ -10,12 +10,14 @@
 //   what was walked already is not walked again. false when one could not be. What walk gets can come more than once
 // isRefusal(e) -> boolean: git ended by itself with an error, so it was no time limit and no mistake of ours
 // idsOfLog(text) -> [oid]: what the entries of a reflog lead from and to, with the zeros that stand for nothing
-// idsInLogs(repo) -> {ids: Set, isWhole}: the same of all reflogs, read as files, because git reads them only together
-//   with the commits. isWhole: false when one of them cannot be read, or they are kept in another form
+// idsInLogs(repo, {deadline, maxBytes}) -> {ids: Set, isWhole}: the same of all reflogs, read as files, because git reads them only together
+//   with the commits. isWhole: false when one of them cannot be read, they are kept in another form, are
+//   more than maxBytes together, or the time is over
 // isDamaged(repo, oid) -> boolean: there is a file for this object; for one that git cannot read
 import { listInside, readInside, statInside } from './read.mjs'
 
 const MAX_LOG = 16 * 1024 * 1024
+const MAX_LOGS = 64 * 1024 * 1024 // all together
 const NAMES_OBJECT = /^object ([0-9a-f]+)\ntype [a-z]+\n/
 
 export const isRefusal = e => typeof e?.code === 'number'
@@ -43,7 +45,11 @@ export async function typesOf(git, oids, { timeoutMs } = {}) {
     open = [...new Set(tags.map(tag => leadsTo.get(tag)).filter(oid => oid && !types.has(oid)))]
   }
   return oids.map(oid => {
-    while (types.get(oid) === 'tag') oid = leadsTo.get(oid)
+    // A damaged tag can name itself, or one that leads back to it.
+    for (const seen = new Set(); types.get(oid) === 'tag'; oid = leadsTo.get(oid)) {
+      if (seen.has(oid)) return null
+      seen.add(oid)
+    }
     return types.get(oid) ?? null
   })
 }
@@ -66,16 +72,20 @@ export async function walkApart(ids, walk) {
 
 export const idsOfLog = text => text?.replace(/^(\S+ \S+).*$/gm, '$1').match(/(?<![^\s])(?:[0-9a-f]{40}|[0-9a-f]{64})(?![^\s])/g) ?? []
 
-export function idsInLogs({ common }) {
+export function idsInLogs({ common }, { deadline = Infinity, maxBytes = MAX_LOGS } = {}) {
   const ids = new Set()
+  let left = maxBytes
   let isWhole = statInside(common, 'reftable') === null
   const look = (rel, isTop) => {
     const { names, illegible, why } = listInside(common, rel)
     if (!names) { isWhole &&= isTop && why === 'missing'; return }
     if (illegible.length) isWhole = false
     for (const name of names) {
-      const file = `${rel}/${name}`
-      if (statInside(common, file)?.kind === 'dir') { look(file); continue }
+      if (Date.now() >= deadline) { isWhole = false; return }
+      const file = `${rel}/${name}`, st = statInside(common, file)
+      if (st?.kind === 'dir') { look(file); continue }
+      if (st?.size > left) { isWhole = false; continue }
+      left -= st?.size ?? 0
       const { ok, text } = readInside(common, file, { max: MAX_LOG })
       if (!ok) isWhole = false
       for (const oid of idsOfLog(text)) if (!/^0+$/.test(oid)) ids.add(oid)

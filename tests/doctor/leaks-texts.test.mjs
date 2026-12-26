@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { currentTexts, savedTexts } from '../../scripts/lib/doctor/checks/leak-texts.mjs'
-import { beside, fakeHome, makeRepo } from './fixture.mjs'
+import { beside, fakeHome, makeRepo, plainGit } from './fixture.mjs'
 import { scanIn } from './scan-fixture.mjs'
 
 const soon = () => Date.now() + 60000
@@ -106,6 +106,33 @@ test('saved versions: damage below a tip is told, and every branch without it is
     for (const text of ['a: a', 'healthy1: healthy1', 'healthy2: healthy2', 'healthy3: healthy3']) assert.equal(texts.filter(x => x === text).length, 1, `${about}: ${text}`)
     assert.ok(state.missing > 0 || (!state.isWhole && state.why === 'git'), `${about}: ${JSON.stringify(state)}`)
     assert.equal(state.listed, new Set(found.found.versionsOf(new Set(['a', 'earlier', 'last', 'healthy1', 'healthy2', 'healthy3'])).map(v => v.oid)).size, about)
+  }
+})
+
+// A tip that is no file of this repository: it is read as if it were not there, so only git's refusal tells of it.
+test('saved versions: when git refuses and nothing tells why, the list is not whole', async t => {
+  const DAMAGE = {
+    'in a pack': (r, tip) => {
+      r.git('repack', '-adq')
+      const dir = path.join(r.dir, '.git/objects/pack'), [pack] = fs.readdirSync(dir).filter(name => name.endsWith('.pack')), file = path.join(dir, pack)
+      const at = Number(r.git('verify-pack', '-v', file).split('\n').find(line => line.startsWith(tip)).split(/\s+/)[4]), bytes = fs.readFileSync(file)
+      bytes[at] = 0; fs.chmodSync(file, 0o644); fs.writeFileSync(file, bytes) // no type
+    },
+    'in alternates': (r, tip) => {
+      const other = beside(r, 'store'), name = path.join(tip.slice(0, 2), tip.slice(2)), file = path.join(other, name)
+      fs.mkdirSync(path.dirname(file), { recursive: true }); fs.renameSync(path.join(r.dir, '.git/objects', name), file)
+      fs.chmodSync(file, 0o644); fs.writeFileSync(file, 'other'); fs.writeFileSync(path.join(r.dir, '.git/objects/info/alternates'), `${other}\n`)
+    },
+  }
+  for (const [what, damage] of Object.entries(DAMAGE)) {
+    const r = makeRepo(t, { files: { a: 'a' } })
+    r.git('checkout', '-q', '-b', 'bad'); r.write('last', 'last'); const tip = r.commit('last')
+    r.git('checkout', '-q', '-b', 'healthy', 'main'); r.write('healthy', 'healthy'); r.commit('healthy'); r.git('branch', '-q', '-f', 'bad', 'main')
+    damage(r, tip)
+    assert.equal(plainGit(r.dir, ['rev-list', '--all', '--reflog']).status, 128, `git itself: ${what}`)
+    const found = await read(t, r, savedTexts), texts = shown(found)
+    for (const text of ['a: a', 'healthy: healthy']) assert.ok(texts.includes(text), `${what}: ${text}`)
+    assert.deepEqual([found.state.isWhole, found.state.why], [false, 'git'], what)
   }
 })
 

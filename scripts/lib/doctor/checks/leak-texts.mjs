@@ -208,12 +208,13 @@ export function savedTexts(ctx, deadline) {
 }
 
 // {ids: [oid], damaged, isWhole}: all refs and all entries of reflogs, the refs first, that git can read. damaged: how many
-// of the entries it cannot, when no tip is lost. isWhole: false when not all reflogs could be read.
+// of the entries it cannot, when no tip is lost. isWhole: false when not all reflogs could be read, or
+// nothing of this says why git refused.
 async function startsOf({ repo }, lost, deadline) {
-  const { ids, isWhole } = idsInLogs(repo), logged = [...ids].filter(oid => !lost.ids.has(oid)), types = await typesOf(repo.git, logged, { timeoutMs: deadline - Date.now() })
+  const { ids, isWhole } = idsInLogs(repo, { deadline }), logged = [...ids].filter(oid => !lost.ids.has(oid)), types = await typesOf(repo.git, logged, { timeoutMs: deadline - Date.now() })
   // An entry whose commit git has thrown away is nothing unusual. A lost tip is in a reflog too, or leads to what is.
   const damaged = lost.ids.size ? 0 : logged.filter((oid, i) => !types[i] && isDamaged(repo, oid)).length
-  return { ids: [...new Set([...lost.whole, ...logged.filter((_, i) => types[i])])], damaged, isWhole }
+  return { ids: [...new Set([...lost.whole, ...logged.filter((_, i) => types[i])])], damaged, isWhole: isWhole && lost.ids.size + lost.broken + damaged > 0 }
 }
 
 // {ids: Set, whole: [oid], broken, without}: the tips that this clone does not hold, the others, how many refs git
