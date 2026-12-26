@@ -418,11 +418,11 @@ function isPattern(user, value, options) {
 const URL_LOGIN = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}:\/\/([^\s:/@"'`<>]{0,128}):(?=((?:(?!:\/\/)(?:[^\s"'`]|["'`](?=[\w%])))+))/gi
 const PATH_LOGIN = /:\/{1,2}([^\s:/"'`<>]*)(?=:((?:[^\s"'`]|["'`](?=[\w%])){1,500}))/g
 // `localhost/db?host=/cloudsql/...`: the host in the options counts for the database, and the one in front is a filler. Another
-// folder is a socket of this machine.
+// folder is a socket of this machine, and a variable often holds the one of Cloud SQL.
 const HOST_OPTION = /[?&](?:host|hostaddr|socket|unix_socket)=([^&#]+)/gi
 const leadsAway = address => [...address.matchAll(HOST_OPTION)].some(([, value]) => {
   const host = value.replace(/%2f/gi, '/').replace(/%3a/gi, ':')
-  return host.startsWith('/') ? /cloudsql/i.test(host) : !host.split(',').every(isLocalHost)
+  return host.startsWith('/') ? /cloudsql/i.test(host) : !host.split(',').every(one => one === '::1' || isLocalHost(one))
 })
 function* urlPasswords(text, options) {
   for (const m of text.matchAll(options.isPath ? PATH_LOGIN : URL_LOGIN)) {

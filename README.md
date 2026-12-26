@@ -797,8 +797,11 @@ checked" line each time, or once per project when you can do nothing about it.
 - An app password of Google (four groups of four letters) is recognised only
   next to a name that says password. About 3 in 100 are missed (silent), and a
   few groups of ordinary words are taken for one.
-- A password that reads as plain words is not named, and one of letters only often
-  is not: it cannot be told from a sample text (silent).
+- A password that reads as plain words is not named: it cannot be told from a
+  sample text (silent). A password of letters alone, without a digit or a sign
+  such as `#` or `$`, is taken for words: below 20 characters it is not
+  reported, not even in a tracked `.env`, and a longer one only when it looks
+  random.
 - A password behind a short option of a command in a permission rule, such as
   `mysql -p...`, `docker login -p ...` or `redis-cli -a ...`, is not named (silent).
 - A private key that is locked with a passphrase is not named (silent).
@@ -879,7 +882,9 @@ checked" line each time, or once per project when you can do nothing about it.
   with its old text, also when the rest is fixed. A "not checked" line says so.
 - A private registry that is set only in npm's built-in `npmrc`, inside npm's
   own folder, is not seen (silent). If you have one, do not say yes when the
-  doctor asks to send names of unknown origin.
+  doctor asks to send names of unknown origin. The names of packages whose
+  address in the lockfile is at npmjs are sent without a question, also when npm
+  takes them from that registry.
 - Alerts are read for one repository on GitHub: `origin`, or the only one there
   is. Other hosts are not asked, which is said once.
 - Some kinds of leaked secret GitHub lists only when asked by name. The doctor
