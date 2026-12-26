@@ -7,38 +7,55 @@
 //   branch or remote.pushDefault names itself
 // github: Check, full: who can see each GitHub repository (facts.visibility, by the owner/repo of the address,
 //   in lower case), and for the main one its open alerts and its default branch. The main one is `origin`;
-//   when that is not on GitHub, or there is none, it is the only repository on GitHub that the remotes lead to.
+//   when that is not on GitHub, or there is none, it is the only repository on GitHub that the remotes are fetched from.
+//   The one that a remote pushes to, when that is another one, is asked only who can see it.
 //   Targets: repository:<hash of the address's owner/repo>, and dependabot, secret-scanning, code-scanning and
 //   branch, each with :<hash of the name that GitHub gives>. One that was not read to the end is not done
 //   A Dependabot finding has `parts`, whose hashes are those of the packages check: ctx.hash('<advisory> <package>').
 //   What that check reports for the same folder is taken out later, by joinRepeats, so nothing is
 //   lost when it did not run
-// placesOf(ctx) -> [{remote, kind, slug, isUnsure}]: where each remote leads. slug: owner/repo in lower case, or
+// placesOf(ctx) -> [{remote, url, kind, slug, isUnsure}]: where each remote is fetched from. slug: owner/repo in lower case, or
 //   null. isUnsure: ssh did not say where its name leads, so it could be GitHub too
 import { childEnv, withTempFolder } from '../exec.mjs'
 import { finding } from '../finding.mjs'
-import { parseRemote } from '../remote.mjs'
+import { parseRemote, sshHosts } from '../remote.mjs'
 import { SECURITY } from './config-common.mjs'
 import { byNul, fileNamed, named, quoted, some, textOf } from './work-common.mjs'
 
 const CALL_MS = 10000
+const SSH_MS = 3000
 const AT_ONCE = 5
 const MAX_PAGES = 5
 const MAX_PLACES = 20 // alerts whose locations are asked for, one call each
 const SLUG = /^(?!\.{1,2}\/)[\w.-]{1,100}\/(?!\.{1,2}$)[\w.-]{1,100}$/
 
-export function placesOf({ repo, resolveSshHost }) {
-  return repo.remotes.map(remote => {
-    let isUnsure = false
-    const { kind, owner, repo: name } = parseRemote(remote.url, host => {
-      const answer = resolveSshHost(host)
-      isUnsure = Boolean(answer?.unsure)
-      return answer
-    })
-    const isHub = kind === 'github'
-    return { remote, kind, isUnsure: isUnsure && !isHub, slug: isHub ? `${owner}/${name}`.toLowerCase() : null }
+export const placesOf = ({ repo, resolveSshHost }) => repo.remotes.map(remote => placeAt(remote, remote.url, resolveSshHost))
+
+function placeAt(remote, url, resolveSshHost) {
+  let isUnsure = false
+  const { kind, owner, repo: name } = parseRemote(url, host => {
+    const answer = resolveSshHost(host)
+    isUnsure = Boolean(answer?.unsure)
+    return answer
   })
+  const isHub = kind === 'github'
+  return { remote, url, kind, isUnsure: isUnsure && !isHub, slug: isHub ? `${owner}/${name}`.toLowerCase() : null }
 }
+
+// The push addresses that lead to one more repository on GitHub, or may do so, with isPush: true.
+async function pushPlacesOf({ env, repo, left }, places) {
+  const all = repo.remotes.flatMap(remote => remote.pushUrls.filter(url => url !== remote.url).map(url => [remote, url]))
+  if (!all.length) return []
+  // The scan has asked ssh only about the addresses that are fetched from.
+  const resolve = await sshHosts(all.map(([, url]) => url), { env, roots: repo.roots, timeoutMs: Math.min(SSH_MS, left()) })
+  const known = new Set(places.map(place => place.slug)), found = new Map()
+  for (const [remote, url] of all) {
+    const place = placeAt(remote, url, resolve)
+    if (place.isUnsure || (place.slug && !known.has(place.slug))) found.set(`${remote.name}\n${place.slug ?? url}`, { ...place, isPush: true })
+  }
+  return [...found.values()]
+}
+const placeName = ({ remote, isPush }) => `${isPush ? 'the push address of ' : ''}${named(remote.name)}`
 
 const hasRemotes = ({ repo }) => repo.remotes.length > 0
 const wordFor = name => (/^[\w.][\w.-]*$/.test(name) ? name : /^[-+]/.test(name) ? null : quoted(name))
@@ -205,28 +222,28 @@ async function eachOf(list, fn) {
 export const github = {
   ...SECURITY, id: 'github', when: 'full', needsNetwork: true, timeoutMs: 45000, applies: hasRemotes,
   async run(ctx) {
-    const places = placesOf(ctx), notChecked = elsewhere(places)
-    const isAllKnown = !places.some(place => place.isUnsure || place.kind === 'unparsed')
-    if (!places.some(place => place.slug)) return { done: [], targets: isAllKnown ? [] : null, notChecked }
-    const main = mainOf(places)
-    if (!main) {
+    const places = placesOf(ctx), all = [...places, ...await pushPlacesOf(ctx, places)], notChecked = elsewhere(all)
+    const isAllKnown = !all.some(place => place.isUnsure || place.kind === 'unparsed')
+    if (!all.some(place => place.slug)) return { done: [], targets: isAllKnown ? [] : null, notChecked }
+    const main = mainOf(places), isAmbiguous = !main && places.some(place => place.slug)
+    if (isAmbiguous) {
       const names = some(places.filter(place => place.slug).map(place => named(place.remote.name)))
       notChecked.push({ reason: 'no-origin', kind: 'needs-you', text: `${names} lead to several repositories on GitHub and none of them is called origin, so none was asked for its alerts`, fix: 'give the one that you work with the name origin (git remote rename)' })
     }
     return withTempFolder(async cwd => {
-      const ask = asker(ctx, cwd), bySlug = Map.groupBy(places.filter(place => place.slug), place => place.slug)
+      const ask = asker(ctx, cwd), bySlug = Map.groupBy(all.filter(place => place.slug), place => place.slug)
       const repositories = await eachOf([...bySlug], async ([slug, list]) => {
         const answer = repositoryIn(await ask(`repos/${slug}`))
         if (!answer.problem) ctx.facts.visibility = { ...ctx.facts.visibility, [slug]: answer.visibility }
-        return { slug, target: { wt: null, name: `repository:${ctx.hash(slug)}` }, remotes: list.map(place => place.remote), ...answer }
+        return { slug, target: { wt: null, name: `repository:${ctx.hash(slug)}` }, places: list, ...answer }
       })
       const isMain = repository => repository.slug === main?.slug, failed = repositories.filter(repository => repository.problem)
-      for (const repository of failed) notChecked.push(problemEntry(repository, isMain(repository) ? '' : `remote ${some(repository.remotes.map(r => named(r.name)))}`))
+      for (const repository of failed) notChecked.push(problemEntry(repository, isMain(repository) ? '' : some(repository.places.map(place => `${place.isPush ? 'push address of' : 'remote'} ${named(place.remote.name)}`))))
       const done = repositories.filter(repository => !repository.problem).map(repository => ({ target: repository.target, findings: renamed(ctx, repository) }))
       const own = repositories.find(repository => isMain(repository) && !repository.problem)
       const looked = own ? await lookAt(ctx, ask, own) : { done: [], partial: [], targets: [], collapsed: [], notChecked: [] }
       // One that this account cannot see is a fact about that repository; the rest means that nobody looked.
-      const isBlind = !isAllKnown || !main || failed.some(repository => isMain(repository) || repository.problem !== 'not-seen')
+      const isBlind = !isAllKnown || isAmbiguous || failed.some(repository => isMain(repository) || repository.problem !== 'not-seen')
       return {
         done: [...done, ...looked.done], partial: looked.partial, collapsed: looked.collapsed,
         targets: isBlind ? null : [...repositories.map(repository => repository.target), ...looked.targets],
@@ -242,7 +259,7 @@ function mainOf(places) {
 }
 
 function elsewhere(places) {
-  const out = [], names = test => some(places.filter(test).map(place => named(place.remote.name)))
+  const out = [], names = test => some(places.filter(test).map(placeName))
   const add = (test, entry) => { if (places.some(test)) out.push({ ...entry, text: entry.text(names(test)) }) }
   add(place => place.isUnsure, { reason: 'ssh-name', kind: 'needs-you', text: list => `cannot tell whether ${list} leads to github.com: ssh did not say where its address goes` })
   add(place => place.kind === 'unparsed', { reason: 'address', kind: 'not-available', text: list => `the address of ${list} has a form that the scan does not know, so nobody was asked about it` })
@@ -260,16 +277,16 @@ function repositoryIn({ json, ...answer }) {
   }
 }
 
-function renamed(ctx, { slug, name, remotes, target }) {
+function renamed(ctx, { slug, name, places, target }) {
   if (name.toLowerCase() === slug) return []
-  return remotes.map(remote => {
-    const word = wordFor(remote.name), at = remote.url.toLowerCase().lastIndexOf(slug)
-    const url = `${remote.url.slice(0, at)}${name}${remote.url.slice(at + slug.length)}`
-    const isPlain = word && at >= 0 && !parseRemote(remote.url, ctx.resolveSshHost).credential
+  return places.map(({ remote, url: old, isPush }) => {
+    const word = wordFor(remote.name), at = old.toLowerCase().lastIndexOf(slug), url = `${old.slice(0, at)}${name}${old.slice(at + slug.length)}`
+    // With two push addresses set-url needs to be told which.
+    const isPlain = word && at >= 0 && !parseRemote(old, ctx.resolveSshHost).credential && !(isPush && remote.pushUrls.length > 1)
     return finding({
-      check: 'github', group: 'security', rule: `renamed ${remote.name}`, target, evidence: [ctx.hash(`renamed ${slug} ${name.toLowerCase()}`)], count: 1, cls: 'convenient', fix: 'github-setting',
-      text: `The repository of the remote ${named(remote.name)} has another name on GitHub now; the old address works only until somebody else takes the old name`,
-      fixFacts: { steps: `set the address of the remote ${named(remote.name)} to github.com/${name}`, ...(isPlain && { command: `git remote set-url ${word} ${url}` }) },
+      check: 'github', group: 'security', rule: `renamed ${remote.name}${isPush ? ' push' : ''}`, target, evidence: [ctx.hash(`renamed ${slug} ${name.toLowerCase()}`)], count: 1, cls: 'convenient', fix: 'github-setting',
+      text: `The repository ${isPush ? `that the remote ${named(remote.name)} pushes to` : `of the remote ${named(remote.name)}`} has another name on GitHub now; the old address works only until somebody else takes the old name`,
+      fixFacts: { steps: `set the ${isPush ? 'push ' : ''}address of the remote ${named(remote.name)} to github.com/${name}`, ...(isPlain && { command: `git remote set-url ${isPush ? '--push ' : ''}${word} ${url}` }) },
     })
   })
 }

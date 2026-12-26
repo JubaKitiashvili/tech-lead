@@ -10,6 +10,7 @@ import { nextFor } from '../../scripts/lib/doctor/next.mjs'
 import { json } from './config-fixture.mjs'
 import { beside, REAL_GIT, script, tempDir } from './fixture.mjs'
 import { NOW, setUp, SLUG } from './github-fixture.mjs'
+import { scanIn } from './scan-fixture.mjs'
 
 // A repository whose main was pushed, on a branch with these files.
 function onBranch(t, files, options) {
@@ -34,8 +35,21 @@ test('sensitive-branch: src/auth/login.ts yes; docs/auth.md, tests/auth.test.ts,
 })
 
 test('names that say it, in every spelling, and names that do not', () => {
-  for (const file of ['src/authMiddleware.ts', 'lib/useSession.ts', 'app/OAuthProvider.tsx', 'oauth2Client.js', 'nextauth.config.js', 'src/authentication.py', 'server/authorize.go', 'api/webhooks/stripe.ts', 'src/PaymentForm.tsx', 'src/billing/index.ts', 'rowPolicies.sql', 'user_roles.rb', 'src/api/tokens.ts', 'refresh-token.ts', 'lib/cryptography.ts', 'verifyJWT.ts', 'permissions.py', 'secrets.ts', 'LOGIN.PHP', 'src/reset-password.ts', 'src/theme/auth/tokens.ts']) assert.ok(isSensitive(file), file)
-  for (const file of ['src/authors.ts', 'src/author/list.ts', 'src/tokenizer.py', 'src/secretary.ts', 'src/obsession.ts', 'src/theme/tokens.ts', 'styles/tokens.css', 'src/colors.tokens.json', 'src/tokens.css', 'src/brand.tokens.json', 'src/index.ts', 'src/controller.ts', 'src/police.ts', 'auth/README.md', 'src/__tests__/login.ts', 'examples/auth.ts', '']) assert.ok(!isSensitive(file), file)
+  for (const file of ['src/authMiddleware.ts', 'lib/useSession.ts', 'app/OAuthProvider.tsx', 'oauth2Client.js', 'nextauth.config.js', 'src/authentication.py', 'server/authorize.go', 'api/webhooks/stripe.ts', 'src/PaymentForm.tsx', 'src/billing/index.ts', 'rowPolicies.sql', 'user_roles.rb', 'src/api/tokens.ts', 'refresh-token.ts', 'lib/cryptography.ts', 'verifyJWT.ts', 'permissions.py', 'secrets.ts', 'LOGIN.PHP', 'src/reset-password.ts', 'src/theme/auth/tokens.ts', 'src/design/api/tokens.ts', 'packages/theme/src/server/token-store.ts']) assert.ok(isSensitive(file), file)
+  for (const file of ['src/authors.ts', 'src/author/list.ts', 'src/tokenizer.py', 'src/secretary.ts', 'src/obsession.ts', 'src/theme/tokens.ts', 'src/server/theme-tokens.ts', 'styles/tokens.css', 'src/colors.tokens.json', 'src/tokens.css', 'src/brand.tokens.json', 'src/index.ts', 'src/controller.ts', 'src/police.ts', 'auth/README.md', 'src/__tests__/login.ts', 'examples/auth.ts', '']) assert.ok(!isSensitive(file), file)
+})
+
+test('tokens of a design and tokens of a login', () => {
+  const DESIGN = [
+    'packages/design-tokens/src/index.ts', 'packages/design-tokens/index.js', 'packages/design-tokens/src/tokens.ts', 'packages/design-tokens/src/tokens/index.ts', 'packages/design-tokens/lib/radius.ts', 'design-tokens/build.js',
+    ...['index', 'radius', 'shadows', 'motion', 'colors', 'tokens', 'token-types'].map(name => `src/theme/tokens/${name}.ts`), 'src/styles/tokens/index.ts', 'packages/design-system/src/tokens.ts', 'packages/design-system/src/tokens/index.ts', 'packages/design-system/lib/tokens.js',
+    'src/theme/tokens.ts', 'src/theme/designTokens.ts', 'src/theme/src/tokens.ts', 'app/styles/tokens.ts', 'src/colorTokens.ts', 'src/ui/theme-tokens.ts', 'tokens/colors.json', 'src/tokens/colors.ts', 'src/tokens/spacing.ts', 'src/tokens/typography/index.ts', 'src/palette/token.ts',
+  ]
+  const LOGIN = [
+    'src/design/api/tokens.ts', 'packages/theme/src/server/token-store.ts', 'src/auth/tokens.ts', 'src/theme/auth/tokens.ts', 'packages/design-tokens/src/auth/index.ts', 'src/theme/tokens/server/token-store.ts', 'src/tokens/refresh.ts', 'src/api/tokens/index.ts', 'src/lib/tokens.ts', 'lib/token.ts',
+    'apps/design/src/api/token/route.ts', 'design/server/src/tokens.ts',
+  ]
+  assert.deepEqual([DESIGN.filter(isSensitive), LOGIN.filter(file => !isSensitive(file))], [[], []])
 })
 
 test('sensitive-branch: a deleted file, one in a merge, one already on the default branch, one not committed', async t => {
@@ -56,16 +70,49 @@ test('sensitive-branch: a deleted file, one in a merge, one already on the defau
   assert.match((await shown())[0], /^2 files .*guard\.ts.*oauth\.ts/)
 })
 
-test('sensitive-branch: a judged item returns only when more such files change, and on another branch', async t => {
+test('sensitive-branch: a judged item returns when more such files change or one of them changes again, and on another branch', async t => {
   const s = onBranch(t, { 'src/login.ts': 'a' }), { r } = s, { findings: [{ id, rev }], store } = await s.run('sensitive-branch')
   store.judge([{ id, rev, as: 'dismissed', reason: 'verified' }])
   const count = async () => (await s.run('sensitive-branch')).findings.length
-  add(r, { 'src/login.ts': 'b', 'src/other.ts': 'b' })
+  add(r, { 'src/other.ts': 'b' })
   assert.equal(await count(), 0)
   r.git('checkout', '-q', '-b', 'next')
   assert.equal(await count(), 1)
   r.git('checkout', '-q', 'feat'); add(r, { 'src/session.ts': 'b' })
   assert.equal(await count(), 1)
+})
+
+test('sensitive-branch: the content of a file decides, committed or not', async t => {
+  const s = onBranch(t, { 'src/login.ts': 'a', 'src/oauth.ts': 'a' }), { r } = s, file = path.join(r.dir, 'src/login.ts')
+  const shown = async () => (await s.run('sensitive-branch')).findings.length
+  const verify = async () => {
+    const { findings: [{ id, rev }], store } = await s.run('sensitive-branch')
+    store.judge([{ id, rev, as: 'dismissed', reason: 'verified' }])
+    assert.equal(await shown(), 0)
+  }
+  await verify()
+  add(r, { 'src/login.ts': 'b' }); assert.equal(await shown(), 1, 'committed')
+  await verify()
+  r.write('src/login.ts', 'c'); assert.equal(await shown(), 1, 'not committed')
+  await verify()
+  fs.utimesSync(file, 1e9, 1e9); assert.equal(await shown(), 0, 'only its date is new')
+  r.git('add', '-A'); assert.equal(await shown(), 0, 'staged as it was reviewed')
+  r.commit('c'); assert.equal(await shown(), 0, 'committed as it was reviewed')
+  // What is no text is known by its size and date.
+  fs.writeFileSync(file, Buffer.from([1, 0, 2])); assert.equal(await shown(), 1, 'binary')
+  await verify()
+  fs.writeFileSync(file, Buffer.from([1, 0, 2, 3])); assert.equal(await shown(), 1, 'binary, changed again')
+  await verify()
+  fs.rmSync(file); assert.equal(await shown(), 1, 'deleted')
+  await verify()
+  r.write('src/other.ts', 'x'); r.write('src/session.ts', 'x'); assert.equal(await shown(), 0, 'a file that is not on the branch yet')
+})
+
+test('sensitive-branch: when git cannot list the changes, the item is shown and it is said', async t => {
+  const s = onBranch(t, { 'src/login.ts': 'a' }), check = CHECKS.find(c => c.id === 'sensitive-branch'), { ctx } = await scanIn(s.r.dir, s.env)
+  const git = async (args, options) => { if (args[0] === 'status') throw Object.assign(new Error(), { code: 128 }); return ctx.repo.git(args, options) }
+  const { done, partial, notChecked } = await check.run({ ...ctx, repo: { ...ctx.repo, git } })
+  assert.deepEqual([done, partial.map(p => p.findings.length), notChecked.map(n => [n.reason, n.kind])], [[], [1], [['not-listed', 'needs-you']]])
 })
 
 test('sensitive-branch: no origin/HEAD, a dangling one, no origin/main either, no origin', async t => {
@@ -194,6 +241,25 @@ test('deep-scan: the offer asks; not when nothing changed since, and one install
   assert.deepEqual((await deep(s)).offers, [])
   r.git('commit', '-q', '--allow-empty', '-m', 'x')
   assert.match((await deep(s)).offers[0].text, /1 commit ago\. A new one takes a while and runs many agents$/)
+})
+
+test('deep-scan: a scan of HEAD is not the last word when files have changed since, or when nobody knows', async t => {
+  const s = setUp(t), { r, home } = s, folder = path.join(home.home, '.claude/plugins'), first = r.git('rev-parse', 'HEAD')
+  fs.mkdirSync(folder, { recursive: true }); fs.writeFileSync(path.join(folder, 'installed_plugins.json'), JSON.stringify({ plugins: { 'claude-security@claude-plugins-official': [{ scope: 'user' }] } }))
+  const said = async () => { const { last, offers } = await deep(s); return [last.dirty, last.changed, offers.map(o => o.text.split('. ')[0])] }
+  report(r.dir, 2, first); r.write('.tech-lead/LOOP.md', 'its own records')
+  assert.deepEqual(await said(), [undefined, undefined, []])
+  const SINCE = 'The last deep security scan was on 2026-12-22, 0 commits ago'
+  r.write('new.js', 'x'); assert.deepEqual(await said(), [undefined, true, [`${SINCE}, and files have changed since`]])
+  fs.rmSync(path.join(r.dir, 'new.js')); r.write('a.txt', 'changed'); assert.deepEqual((await said())[1], true)
+  r.git('checkout', '-q', 'a.txt'); assert.deepEqual((await said())[2], [])
+  const { ctx } = await scanIn(r.dir, s.env, { now: NOW })
+  const git = async (args, options) => { if (args[0] === 'status') throw Object.assign(new Error(), { code: 128 }); return ctx.repo.git(args, options) }
+  const { offers } = await CHECKS.find(c => c.id === 'deep-scan').run({ ...ctx, repo: { ...ctx.repo, git } })
+  assert.match(offers[0].text, /0 commits ago; whether files have changed since is not known\./)
+  // The plugin could not ask git either.
+  report(r.dir, 1, first, { revision: { dirty: null } })
+  assert.deepEqual(await said(), [null, undefined, ['The last deep security scan was on 2026-12-23, 0 commits ago; whether files were not committed then is not known']])
 })
 
 test('a repository without a commit and without a remote has nothing open', async t => {

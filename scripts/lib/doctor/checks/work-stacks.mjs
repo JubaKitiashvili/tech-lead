@@ -4,8 +4,8 @@
 // That the upper branch's version is on a remote tells nothing: its own merge put it there, whether it was made
 // from the lower one's or taken from main. So each file is followed, commit by commit, from the lower branch
 // to the upper one. Its work ends where
-//   - the file is deleted, and no new file of the same commit has half of its lines, not counting the comment at
-//     the top
+//   - the file is deleted, and no new file of the same commit has half of its lines, not counting those that
+//     both have in the comment at the top
 //   - a commit gives it a version that was there without this work: the one from before the lower branch, an earlier
 //     one of its own, or one that a remote or another branch had by then
 //   - a merge takes the side that does not have the work.
@@ -99,7 +99,7 @@ export async function droppedFiles(list, { graph, commits, remote }, read) {
       // Nothing but this work was ever there to be taken, but it can be emptied.
       if (!others.length && !remotes.length) {
         const [mine, after] = textsOf([work.oid, oid])
-        return !mine || !after || 2 * bodyOf(after, mine).size >= bodyOf(mine).size
+        return !mine || !after || !isCutDown(mine, after)
       }
       if (others.includes(UNREADABLE.oid)) return false
       const [mine, after, ...rest] = textsOf([work.oid, oid, ...others, ...remotes, ...[...made.values()].map(x => x.version)])
@@ -181,11 +181,11 @@ const UNREADABLE = { oid: 'unreadable', mode: NONE }
 
 // ---------------------------------------------------------------- content
 
-// {lines: Map(line -> how often), size, words: Set, body}. White space does not count, nor does a line without a word.
-// body: {lines, size} without the comment at the top, which many files can have in common, such as a licence.
+// {lines: Map(line -> how often), size, words: Set, top: {lines, size}}. White space does not count, nor does a line
+// without a word. top: the comment at the top, which many files can have in common, such as a licence.
 function contentOf(bytes) {
-  const text = bytes.toString('latin1'), all = text.split('\n')
-  return { ...linesOf(all), words: new Set(text.match(WORD)), body: linesOf(all.slice(endOfTop(all))) }
+  const text = bytes.toString('latin1').replace(/^\xef\xbb\xbf/, ''), all = text.split('\n')
+  return { ...linesOf(all), words: new Set(text.match(WORD)), top: linesOf(all.slice(0, endOfTop(all)).filter(line => !IMPORT.test(line.trim()))) }
 }
 function linesOf(all) {
   const lines = new Map()
@@ -197,31 +197,46 @@ function linesOf(all) {
   }
   return { lines, size }
 }
-// The index of the first line that is no comment.
+// The index of the first line that is no comment and nothing that has to stand in front of one. A text in three quotes
+// is what Python has for a comment on the whole file. An import can stand in front of the first comment; it is no part of
+// the top.
+const FIRST = /^(?:<\?php|<\?xml\b[^>]*>|<!doctype\b[^>]*>|declare\(strict_types=1\);|(['"])use [a-z]+\1;?)$/i
+const IMPORT = /^(?:import|package)\s/
+const BEGINS = /^(?:\/\*|<!--|[ru]?(?:"{3}|'{3}))/i
 function endOfTop(all) {
-  let end = null // of the block that is open
+  let end = null, isBegun = false // the end of the block that is open; was there a comment?
   for (const [i, raw] of all.entries()) {
-    const line = raw.trim()
+    let line = raw.trim()
     if (end === null) {
-      if (line === '' || /^(?:\/\/|#|--|;|%)/.test(line)) continue
-      end = line.startsWith('/*') ? '*/' : line.startsWith('<!--') ? '-->' : null
-      if (end === null) return i
+      if (line === '' || FIRST.test(line) || (!isBegun && IMPORT.test(line))) continue
+      isBegun = true
+      if (/^(?:\/\/|#|--|;|%)/.test(line)) continue
+      const [begin] = line.match(BEGINS) ?? []
+      if (!begin) return i
+      end = begin === '/*' ? '*/' : begin === '<!--' ? '-->' : begin.slice(-3)
+      line = line.slice(begin.length)
     }
     if (line.endsWith(end)) end = null
     else if (line.includes(end)) return i
   }
   return all.length
 }
-// A file that is nothing but such a comment is compared as a whole, and so is what became of it.
-const bodyOf = (text, of = text) => (of.body.size ? text.body : text)
 const WORD = /[\w\x80-\xff]+/g
 const times = ({ lines }, line) => lines.get(line) ?? 0
+const inBoth = (one, other) => { let same = 0; for (const [line, n] of one.lines) same += Math.min(n, times(other, line)); return same }
+// How many lines say nothing about the two: those that one has at the top and the other has too, there or below a line
+// that ended its top, such as an import. What only one of them has is work. A file that is nothing but such a comment is
+// compared as a whole.
+const sharedTop = (one, other) => (one.top.size === one.size ? 0 : Math.max(inBoth(one.top, other), inBoth(other.top, one)))
 
 function likeness(one, other) {
-  const a = bodyOf(one), b = bodyOf(other, one)
-  let same = 0
-  for (const [line, n] of a.lines) same += Math.min(n, times(b, line))
-  return same / Math.max(a.size, b.size, 1)
+  const shared = sharedTop(one, other)
+  return (inBoth(one, other) - shared) / Math.max(one.size - shared, other.size - shared, 1)
+}
+// Is less than half of it left?
+function isCutDown(mine, after) {
+  const shared = sharedTop(mine, after)
+  return 2 * (after.size - shared) < mine.size - shared
 }
 
 // Is what only `mine` has, against all others, for the greater part in `after` too? A line that it replaced and that is
@@ -235,7 +250,7 @@ function holdsWork(mine, after, others, isTaken) {
   }
   if (!gone) return true // whatever else is there, all its own lines are
   // Emptied or cut down, the file is also without the lines that this work took away, and that is no sign of it.
-  if (2 * bodyOf(after, mine).size < bodyOf(mine).size) return false
+  if (isCutDown(mine, after)) return false
   if (!others.length) return false
   if (!isTaken) for (const line of others[0].lines.keys()) {
     const known = Math.min(...others.map(x => times(x, line)))

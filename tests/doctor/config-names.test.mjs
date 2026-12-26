@@ -137,6 +137,13 @@ test('what keeps an env file from being judged is said, unless tracked-secrets s
   assert.deepEqual((await publicNames.run({ ...ctx, repo: { ...ctx.repo, git } })).notChecked.map(n => n.reason), ['not-read'])
 })
 
+test('a tracked file that tracked-secrets does not read is named here when it cannot be read', async t => {
+  const big = `${NEXT + AI}=${anthropic()}\n${'# x\n'.repeat(300000)}`, r = makeRepo(t, { files: { 'package.json': '{}', '.env.json': big, '.env.yml': Buffer.from([65, 0, 1]), '.env.production': big } })
+  const { notChecked } = await lookFor(t, r, [ID, 'tracked-secrets'])
+  const told = file => notChecked.filter(n => n.text.includes(`'${file}'`)).map(n => n.check)
+  assert.deepEqual(['.env.json', '.env.yml', '.env.production'].map(told), [[ID], [ID], ['tracked-secrets']])
+})
+
 test('a value ships only with the app that its file belongs to', async t => {
   const name = NEXT + AI, r = makeRepo(t, { files: { '.gitignore': '.env*\n', 'package.json': '{}', 'apps/web/package.json': '{}', 'apps/admin/package.json': '{}', 'packages/ai/package.json': '{}', 'packages/ai/index.ts': `f(process.env.${name})\n` } })
   r.write('apps/web/.env.local', `${name}=${anthropic()}\n`)
@@ -165,11 +172,20 @@ test('env files count only beside a package.json, and no sample', async t => {
   assert.equal((await one(t, r, ID)).path, 'web/.env')
 })
 
-test('a tracked env file with one shipped key is one item, and says that it ships', async t => {
+test('a tracked env file with one shipped key is one item, says that it ships, and what to do about it', async t => {
   const name = NEXT + AI, r = makeRepo(t, { files: { ...PACKAGE, '.env': `${name}=${anthropic()}\n`, 'a.ts': `f(process.env.${name})\n` } })
   pushed(r, URL)
   const { findings } = await lookFor(t, r, [ID, 'tracked-secrets'])
   assert.deepEqual(findings.map(f => [f.cls, f.values[0].shipped]), [['urgent', true]])
+  const { kind, text } = next(findings[0])
+  assert.equal(kind, 'edit')
+  assert.equal(text, "after your yes, take .env out of git, keep it on this Mac and add it to .gitignore; revoke the key that ships, pushed or not, and give the new one a name without the public prefix and use it only on a server")
+  // Beside a key that does not ship, and when nothing ships.
+  r.write('.env', `${name}=${anthropic()}\nDB_PASSWORD=${password()}\n`); r.commit('two')
+  const step = async () => { const { findings: [f] } = await lookFor(t, r, [ID, 'tracked-secrets']); return next(f).text }
+  assert.match(await step(), /revoke the key that ships, pushed or not, .* on a server; revoke the others if the file was ever pushed$/)
+  r.write('a.ts', 'x\n'); r.commit('three')
+  assert.doesNotMatch(await step(), /prefix|ships/)
 })
 
 test('soft names are one collapsed line, and many hard names do not flood', async t => {
