@@ -801,3 +801,16 @@ test('names: each piece reads as one, and only --name is an option with a name',
   for (const text of [`mysql -phunterxx "${url}"`, `x -ahunterxx ${url}`, `x -whunterxx ${url}`, `x -phunter_secret ${PASS}`, `x -phunter_secret=${PASS}`, `x -phunterxx= ${url}`]) assert.deepEqual(live(scan(text)).map(h => [h.value, h.name]), [[PASS, '']], text.replaceAll(PASS, '…'))
   for (const [text, name] of [[`x --db-url ${url}`, 'db-url'], [`x --api-token ${PASS}`, 'api-token']]) assert.deepEqual(live(scan(text)).map(h => h.name), [name])
 })
+
+test('a command that takes an address apart holds no password, and a real address beside it is found', () => {
+  const pw = made(18), real = `postgres://me:${pw}@db.acme.dev/x`, found = text => scan(text).filter(hit => hit.certainty !== 'skip').map(hit => hit.value)
+  for (const line of [
+    String.raw`grep -hoE "postgres(ql)?://[^\"]+" .env`, String.raw`sed -E 's#^[a-z]+://[^:]+:([^@]+)@.*#\1#'`, String.raw`grep -oE 'postgres://[^:]+:[^@]+@[^/]+' .env`,
+    String.raw`sed -E 's|(postgres://[^:]+):[^@]+@|\1:***@|'`, String.raw`rg -o 'redis://.*:(.*)@.*'`, String.raw`perl -ne 'print $1 if m{postgres://\w+:(\S+?)@}'`, String.raw`grep -o 'postgres://app:[^@]*@db.acme.dev'`,
+  ]) {
+    assert.deepEqual(found(line), [], line)
+    assert.deepEqual([found(`echo ${real} | ${line}`), found(`${line} <<< ${real}`)], [[pw], [pw]], line)
+  }
+  // Signs of a pattern in one part alone are a strange password, or a search for a real one.
+  for (const [user, value] of [['me', `${pw}.*`], ['me', `[^${pw}`], ['.*', pw], ['[^:]+', pw]]) assert.deepEqual(found(`postgres://${user}:${value}@db.acme.dev/x`).length, 1, user)
+})

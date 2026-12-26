@@ -244,6 +244,12 @@ test('the key of a Firebase client is one line, a key in a test file is an item,
   assert.deepEqual(collapsed.map(line => line.text), ["1 Google key in files of a Firebase client, which are made to be public ('android/app/google-services.json')", "'tests/key.txt' holds 1 secret (private key, line 1)"])
 })
 
+test('shell lines that take an address apart hold no password, a real address on such a line does', NEEDS, async t => {
+  const line = String.raw`grep -hoE "postgres(ql)?://[^\"]+" .env | sed -E 's#^[a-z]+://[^:]+:([^@]+)@.*#\1#'`
+  const r = makeRepo(t, { files: { 'a.sh': `${line}\n${String.raw`sed 's/:\/\/[^:]*:[^@]*@/:\/\/***@/'`}\n`, 'b.sh': `#!/bin/sh\necho 'postgres://me:${password()}@db.acme.dev/x' | ${line}\n` } })
+  assert.deepEqual(short(await open(t, r)), ['b.sh now 2 1'])
+})
+
 test('generic-api-key counts for the files of this checkout only', NEEDS, async t => {
   const r = makeRepo(t, { files: { 'a.js': `const clientSecret = "${password()}"\n` } })
   assert.deepEqual(short(await open(t, r)), ['a.js now 1 1'])

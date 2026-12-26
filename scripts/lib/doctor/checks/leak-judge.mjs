@@ -23,9 +23,6 @@ export const fitsPath = (rule, path) => !Object.hasOwn(PATHS, rule) || PATHS[rul
 const live = hits => hits.filter(hit => hit.certainty !== 'skip')
 const withNeedle = hits => hits.map(hit => ({ needle: hit.value, ...hit }))
 
-// What only a regular expression has where the user stands: `(?:`, `[^`, `.*`, `\\w+`, `\\S{1,20}`, `[a-z]+`.
-const PATTERN = /\(\?:|\[\^|\.[*+{]|\\[SwWdD][*+{]|\[[^\]]*\][*+?{]/
-
 // The regular expressions of gitleaks take a long s and the sign for Kelvin for an s and a k. Without a name '': the value counts alone.
 const nameIn = (match, re) => match.normalize('NFKC').match(re)?.[1] ?? ''
 
@@ -35,11 +32,7 @@ export function judgeHit(hit, { lines, now, budget = budgetOf() }) {
   const { rule, value, match } = hit
   if (rule === 'generic-api-key') return withNeedle(genericHits(value, match, now))
   // The rule takes the address without its scheme, which says nothing about the password.
-  if (rule === 'tl-password-in-url') {
-    const hits = live(scanString(`https${match.replace(/^:\\*\/\\*\//, '://').replaceAll('\\/', '/')}`, { now }))
-    // With escaped slashes it can be a regular expression. Only a certain value counts then.
-    return withNeedle(PATTERN.test(match.match(/^:\\+\/\\+\/([^:]*:)/)?.[1] ?? '') ? hits.filter(hit => hit.certainty === 'certain') : hits)
-  }
+  if (rule === 'tl-password-in-url') return withNeedle(live(scanString(`https${match.replace(/^:\\*\/\\*\//, '://').replaceAll('\\/', '/')}`, { now })))
   // Whatever quotes stand there: only the name and the value count.
   if (rule === 'tl-aws-secret-key') return withNeedle(live(scanString(`${nameIn(match, /^([\w-]+)/)}="${value}"`, { now })))
   if (rule === 'tl-named-value') {
