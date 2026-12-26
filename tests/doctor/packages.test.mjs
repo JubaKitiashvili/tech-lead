@@ -190,12 +190,12 @@ const FIVE = Array.from({ length: 5 }, (_, i) => `deep-${i}`)
 test('40 direct dependencies that all lead to the same 5 vulnerable packages are 1 item; with 2 of the 5 named directly as well, 3', async t => {
   const severity = name => ({ 'deep-3': 'critical', 'deep-4': 'low' })[name] ?? 'high'
   const all = crowd(t, { directs: 40, deep: FIVE, severity }), { findings } = await look(t, all.r, { answers: all.answers })
-  assert.deepEqual(texts(findings), ["5 packages that others bring have 5 known vulnerabilities, worst: critical; the worst are 'deep-3' 1.0.0 (through 'top-0'), 'deep-0' 1.0.0 (through 'top-0') and 'deep-1' 1.0.0 (through 'top-0')"])
+  assert.deepEqual(texts(findings), ["5 packages that your dependencies bring in have 5 known vulnerabilities, worst: critical; the worst are 'deep-3' 1.0.0 (through 'top-0'), 'deep-0' 1.0.0 (through 'top-0') and 'deep-1' 1.0.0 (through 'top-0'); the rest are in the list of this item"])
   assert.deepEqual([findings[0].cls, findings[0].count, findings[0].evidence.length, findings[0].path], ['important', 5, 5, 'package-lock.json'])
   const some = crowd(t, { directs: 40, deep: FIVE, named: ['deep-0', 'deep-3'], severity })
   assert.deepEqual(texts((await look(t, some.r, { answers: some.answers })).findings), [
     "'deep-0' 1.0.0 has 1 known vulnerability, worst: high", "'deep-3' 1.0.0 has 1 known vulnerability, worst: critical",
-    "3 packages that others bring have 3 known vulnerabilities, worst: high; they are 'deep-1' 1.0.0 (through 'top-0'), 'deep-2' 1.0.0 (through 'top-0') and 'deep-4' 1.0.0 (through 'top-0')",
+    "3 packages that your dependencies bring in have 3 known vulnerabilities, worst: high; they are 'deep-1' 1.0.0 (through 'top-0'), 'deep-2' 1.0.0 (through 'top-0') and 'deep-4' 1.0.0 (through 'top-0')",
   ])
 })
 
@@ -207,7 +207,7 @@ test('each importer has its own items: what it names itself, and one for all tha
   assert.deepEqual(texts(findings), [
     "'a' 1.0.0 has 1 known vulnerability, worst: high", "'a' 1.0.0 in 'apps/web' has 1 known vulnerability, worst: high", "'b' 1.0.0 has 1 known vulnerability, worst: high",
     "'deep' 1.0.0, brought by 'a' in 'apps/web', has 1 known vulnerability, worst: high",
-    "2 packages that others bring have 2 known vulnerabilities, worst: high; they are 'deep' 1.0.0 (through 'a') and 'other' 1.0.0 (through 'b')",
+    "2 packages that your dependencies bring in have 2 known vulnerabilities, worst: high; they are 'deep' 1.0.0 (through 'a') and 'other' 1.0.0 (through 'b')",
   ].sort())
   assert.equal(new Set(findings.map(f => f.id)).size, 5)
   assert.ok(findings.every(f => f.cls === 'important' && f.fix === 'package' && f.path === 'package-lock.json'))
@@ -244,13 +244,13 @@ test('the next step of what others bring: the lockfile first, with the command o
   const osv = { ids: { 'idna 3.18': ['PYSEC-1'] }, records: { 'PYSEC-1': {} } }, { env } = fakeHome(t)
   const at = (folder, kind) => Object.fromEntries(Object.entries({ [FILE[kind]]: LOCK[kind], ...MANIFESTS[kind] }).map(([file, text]) => [`${folder}${file}`, text]))
   const step = async (r, answers) => { await allow(r, env); const { findings } = await look(t, r, { env, answers }); return findings.filter(f => f.seen.direct === undefined).map(f => next(f).text) }
-  const rest = '; what is left then needs a new version of the direct dependency that brings it: /tech-lead, stakes high', js = { npm: { 'js-tokens': [advisory(ID[0], '>=0')] } }
+  const rest = '; what that does not fix needs a new version of the direct dependency that brings it; then scan again to see what is left: /tech-lead, stakes high', js = { npm: { 'js-tokens': [advisory(ID[0], '>=0')] } }
   const { r, answers } = crowd(t, { directs: 2, deep: FIVE })
   assert.deepEqual(await step(r, answers), [`bring the lockfile up to date within the allowed versions: \`npm update\`${rest}`])
   assert.deepEqual(await step(makeRepo(t, { files: at('shop/', 'pnpm') }), js), [`bring the lockfile up to date within the allowed versions: \`pnpm --recursive update --no-save\` in 'shop'${rest}`])
   const [version] = LOCK.uv.match(/(?<=name = "idna"\nversion = ")[^"]+/)
   osv.ids = { [`idna ${version}`]: ['PYSEC-1'] }
-  assert.deepEqual(await step(makeRepo(t, { files: at('', 'uv') }), { osv }), [`bring the lockfile up to date within the allowed versions: \`uv lock --upgrade\`${rest}`])
+  assert.deepEqual(await step(makeRepo(t, { files: at('', 'uv') }), { osv }), [`bring the lockfile up to date within the allowed versions: \`uv lock --upgrade\` and then \`uv sync\`${rest}`])
   const alone = "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      top:\n        specifier: 1.0.0\n        version: 1.0.0\npackages:\n  top@1.0.0:\n    resolution: {integrity: x}\n  js-tokens@4.0.0:\n    resolution: {integrity: x}\nsnapshots:\n  top@1.0.0:\n    dependencies:\n      js-tokens: 4.0.0\n  js-tokens@4.0.0: {}\n"
   assert.deepEqual(await step(makeRepo(t, { files: { 'pnpm-lock.yaml': alone, 'package.json': projectOf({ top: '1.0.0' }) } }), js), [`bring the lockfile up to date within the allowed versions: \`pnpm update --no-save\`${rest}`])
 })
@@ -258,19 +258,20 @@ test('the next step of what others bring: the lockfile first, with the command o
 test('a package that nothing leads to is among the joined ones, and no direct dependency is made up for it', async t => {
   const { findings: [f, ...more] } = await look(t, project(t, { a: '1.0.0', lost: '1.0.0' }, { root: { dependencies: { a: '1.0.0' } }, manifest: projectOf({ a: '1.0.0' }) }), { answers: { npm: { lost: BAD } } })
   assert.deepEqual([more, f.text], [[], "'lost' 1.0.0, which no direct dependency leads to, has 1 known vulnerability, worst: high"])
-  assert.match(next(f).text, /`npm update`; find out what brings the rest, and update that: /)
+  assert.match(next(f).text, /`npm update`; find out what brings the rest, and update that; then scan again to see what is left: /)
 })
 
 test('a dismissed joined item comes back with a new advisory, also on a package that is not shown, and not with one fewer', async t => {
-  const deep = Array.from({ length: 14 }, (_, i) => `deep-${i}`), { r, answers } = crowd(t, { directs: 3, deep, severity: () => 'low' }), { env } = fakeHome(t), again = npm => look(t, r, { env, answers: { npm } })
+  const deep = Array.from({ length: 204 }, (_, i) => `deep-${i}`), { r, answers } = crowd(t, { directs: 3, deep, severity: () => 'low' }), { env } = fakeHome(t), again = npm => look(t, r, { env, answers: { npm } })
   const { findings: [f], store } = await again(answers.npm)
-  assert.deepEqual([f.cls, f.evidence.length, f.seen.packages.length, f.seen.others.length], ['convenient', 14, 10, 4])
+  assert.deepEqual([f.cls, f.evidence.length, f.seen.packages.length, f.seen.others.length], ['convenient', 204, 200, 4])
+  assert.match(f.text, /; the rest are in the list of this item, 4 are not named$/)
   store.judge([{ id: f.id, rev: f.rev, as: 'dismissed', reason: 'accepted-risk' }])
   const fewer = { ...answers.npm }
-  delete fewer['deep-9']
+  delete fewer['deep-99']
   assert.deepEqual([(await again(answers.npm)).findings, (await again(fewer)).findings], [[], []])
-  const more = await again({ ...answers.npm, 'deep-9': [...answers.npm['deep-9'], advisory(ID[1], '<1.0.1', 'low')] })
-  assert.deepEqual(more.findings.map(({ id, count }) => [id, count]), [[f.id, 15]])
+  const more = await again({ ...answers.npm, 'deep-99': [...answers.npm['deep-99'], advisory(ID[1], '<1.0.1', 'low')] })
+  assert.deepEqual(more.findings.map(({ id, count }) => [id, count]), [[f.id, 205]])
 })
 
 test('evidence is a hash of the id and the package, in the spelling that GitHub is compared with', async t => {
@@ -337,6 +338,19 @@ test('older: a changed manifest is said beside the findings, and a package moved
   assert.deepEqual([same.findings, same.open, same.collapsed.length], [[], [], 1])
 })
 
+test('every package of the joined item is in the output of the scan, with its version, its advisories and what brings it', t => {
+  const { env, home } = fakeHome(t), all = Array.from({ length: 30 }, (_, i) => i), file = path.join(home, 'answers.json'), root = { dependencies: Object.fromEntries(all.map(i => [`top-${i}`, '1.0.0'])) }
+  const packages = Object.fromEntries(all.flatMap(i => [[`top-${i}`, entry(`top-${i}`, '1.0.0', { dependencies: { [`deep-${i}`]: '1' } })], [`deep-${i}`, `1.0.${i}`]])), ids = Array.from({ length: 7 }, (_, i) => `GHSA-2222-3333-444${i + 2}`)
+  fs.writeFileSync(file, JSON.stringify({ [`POST ${NPM}`]: { body: Object.fromEntries(all.map(i => [`deep-${i}`, ids.map(id => advisory(id, '<2.0.0'))])) } }))
+  const { status, json, stdout, stderr } = doctor({ ...env, DOCTOR_FAKE_FETCH: file }, ['scan', '--dir', project(t, packages, { root, manifest: JSON.stringify(root) }).dir], { node: FAKE_FETCH })
+  assert.equal(status, 0, stdout + stderr)
+  const [item, ...more] = json.items.filter(x => x.check === 'packages')
+  assert.deepEqual(more, [])
+  assert.match(item.text, /^30 packages .*; the worst are 'deep-0' 1\.0\.0 \(through 'top-0'\), .*; the rest are in the list of this item$/)
+  const shown = ids.map(id => id.replaceAll('-', ' '))
+  assert.deepEqual(item.seen.packages.sort((a, b) => a.package.localeCompare(b.package, 'en', { numeric: true })), all.map(i => ({ package: `deep-${i}`, version: `1.0.${i}`, severity: 'high', advisories: shown, through: `top-${i}` })))
+})
+
 test('long names stay within what a finding takes', async t => {
   const long = i => `${'wide-name-'.repeat(19)}${i}`, rest = `${'rc.'.repeat(60)}1`, version = `0.1.0-${rest}`, direct = `${'top-name-'.repeat(20)}x`, root = { dependencies: { [direct]: version } }
   const deep = [0, 1, 2, 3].map(long), web = 'apps/one-more-word-one-more-word-one-more-word-one-more-worx'
@@ -346,7 +360,7 @@ test('long names stay within what a finding takes', async t => {
     const { findings, notChecked } = await look(t, r, { answers: { npm: Object.fromEntries([direct, ...deep].map(name => [name, [advisory(ID[0], `<0.2.0-${rest}`, 'high', [cwe])]])) } })
     assert.deepEqual([findings.length, notChecked.filter(n => n.reason === 'error')], [items, []], cwe)
     // What does not fit is left out whole: the text is not cut.
-    for (const f of findings) assert.match(f.text, /(?:\)|worst: high)$/)
+    for (const f of findings) assert.match(f.text, /(?:\)|worst: high|in the list of this item)$/)
   }
 })
 
@@ -502,12 +516,12 @@ test('leaving a package out closes no open finding', async t => {
   both.r.write('package-lock.json', npmLock({ a: fixed.a, c: '1.0.0' }, { root: { dependencies: { a: '1.0.2', c: '1.0.0' } }, more: { 'node_modules/c/node_modules/a': { version: '1.0.0', resolved: mirror } } }))
   assert.deepEqual([reasons((await both.again()).open).includes('left-out')], [true])
   // More packages in one finding than are shown with it.
-  const root = { dependencies: { top: '1.0.0' } }, deep = Array.from({ length: 12 }, (_, i) => `deep-${i}`), of = (name, x) => npmLock({ top: entry('top', '1.0.0', { dependencies: Object.fromEntries(deep.map(one => [one, '1'])) }), ...Object.fromEntries(deep.map(one => [one, one === name ? x : '1.0.0'])) }, { root })
+  const root = { dependencies: { top: '1.0.0' } }, deep = Array.from({ length: 204 }, (_, i) => `deep-${i}`), of = (name, x) => npmLock({ top: entry('top', '1.0.0', { dependencies: Object.fromEntries(deep.map(one => [one, '1'])) }), ...Object.fromEntries(deep.map(one => [one, one === name ? x : '1.0.0'])) }, { root })
   const { env } = fakeHome(t), wide = makeRepo(t, { files: { 'package-lock.json': of(), 'package.json': JSON.stringify(root) } }), answers = { npm: Object.fromEntries(deep.map(one => [one, BAD])) }
   assert.equal((await look(t, wide, { env, answers })).findings.length, 1)
-  wide.write('package-lock.json', of('deep-9', { version: '1.0.0', resolved: 'https://npm.example.com/deep-9/-/deep-9-1.0.0.tgz' }))
+  wide.write('package-lock.json', of('deep-99', { version: '1.0.0', resolved: 'https://npm.example.com/deep-99/-/deep-99-1.0.0.tgz' }))
   assert.deepEqual(reasons((await look(t, wide, { env, answers: { npm: {} } })).open), ['left-out'])
-  wide.write('package-lock.json', of('deep-9', { version: '1.0.2', resolved: 'https://npm.example.com/deep-9/-/deep-9-1.0.2.tgz' }))
+  wide.write('package-lock.json', of('deep-99', { version: '1.0.2', resolved: 'https://npm.example.com/deep-99/-/deep-99-1.0.2.tgz' }))
   const { findings, open } = await look(t, wide, { env, answers: { npm: {} } })
   assert.deepEqual([findings.length, reasons(open)], [0, []])
 })

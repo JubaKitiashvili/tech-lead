@@ -26,6 +26,7 @@ const MAX_LOCK = 32 * 1024 * 1024
 const REST_MS = 1500 // for the findings, after the last answer
 const MAX_ROUNDS = 5
 const MAX_SEEN = 10
+const MAX_LISTED = 200 // of the joined item
 const MAX_WORST = 3
 const MAX_IDS = 5
 const PER_TURN = 200
@@ -251,15 +252,23 @@ function findingOf(ctx, lock, item, advice) {
   return finding({
     check: 'packages', group: 'security', family: 'package', fix: 'package', rule: `${item.importer} ${RULE[item.kind](item)}`, path: lock.file, target: lock.target,
     evidence, count: evidence.length, cls: bad.length ? 'urgent' : hits.every(isMild) ? 'convenient' : 'important', text, fixFacts: { steps },
-    seen: {
+    seen: item.kind === 'joined' ? seenOfJoined(ctx, item, parts) : {
       ...(item.kind === 'own' && { direct: item.name }), importer: item.importer,
       packages: parts.slice(0, MAX_SEEN).map(p => ({
-        package: p.name, version: p.version, severity: worst(p.hits), advisories: [...new Set(p.hits.map(idOf))].slice(0, MAX_IDS), malware: p.hits.some(hit => hit.malware), through: p.through,
+        package: p.name, version: p.version, severity: worst(p.hits), advisories: idsOf(p).slice(0, MAX_IDS), malware: p.hits.some(hit => hit.malware), through: p.through,
       })),
       ...(parts.length > MAX_SEEN && { others: parts.slice(MAX_SEEN).map(p => markOf(ctx, p)) }),
     },
   })
 }
+
+const idsOf = p => [...new Set(p.hits.map(idOf))]
+
+// The sentence names three of them. The next step cannot be followed without the names of the others.
+const seenOfJoined = (ctx, { importer }, parts) => ({
+  importer, packages: parts.slice(0, MAX_LISTED).map(p => ({ package: p.name, version: p.version, severity: worst(p.hits), advisories: idsOf(p), through: p.through })),
+  ...(parts.length > MAX_LISTED && { others: parts.slice(MAX_LISTED).map(p => markOf(ctx, p)) }),
+})
 
 const known = n => `${count(n, 'known vulnerability', 'known vulnerabilities')}`
 
@@ -274,7 +283,9 @@ function textOfJoined(item, parts, n) {
   const [first] = parts
   if (parts.length === 1) return `${label(first)}${first.through === undefined ? ', which no direct dependency leads to' : bringer(item, first)}, ${have(parts, n)}`
   const names = parts.slice(0, MAX_WORST).map(p => `${label(p)} (${p.through === undefined ? 'no direct dependency leads to it' : `through ${named(p.through)}`})`)
-  const textWith = shown => `${count(parts.length, 'package')} that others bring${inImporter(item)} ${have(parts, n)}; ${shown === parts.length ? 'they are' : shown > 1 ? 'the worst are' : 'the worst is'} ${some(names.slice(0, shown))}`
+  const unnamed = parts.length - MAX_LISTED, whose = `your dependencies${inImporter(item)} bring in`
+  const rest = `; the rest are in the list of this item${unnamed > 0 ? `, ${unnamed} are not named` : ''}`
+  const textWith = shown => `${count(parts.length, 'package')} that ${whose} ${have(parts, n)}; ${shown === parts.length ? 'they are' : shown > 1 ? 'the worst are' : 'the worst is'} ${some(names.slice(0, shown))}${shown < parts.length ? rest : ''}`
   // Fewer names when they are long, and none is cut.
   let shown = names.length
   while (shown > 1 && textWith(shown).length > MAX_TEXT) shown--
@@ -297,14 +308,14 @@ const stepsOfOwn = (item, parts, adviceOf, { isNewMajor }) =>
 // Each takes the newest versions that the manifests and the packages allow, indirect ones too, and leaves the manifests as they are.
 // docs.npmjs.com/cli/commands/npm-update, pnpm.io/cli/update, docs.astral.sh/uv/concepts/projects/sync
 const UPDATE = {
-  npm: () => 'npm update',
-  pnpm: ({ importers }) => `pnpm ${importers.some(at => at !== '.') ? '--recursive ' : ''}update --no-save`,
-  uv: () => 'uv lock --upgrade',
+  npm: () => '`npm update`',
+  pnpm: ({ importers }) => `\`pnpm ${importers.some(at => at !== '.') ? '--recursive ' : ''}update --no-save\``,
+  uv: () => '`uv lock --upgrade` and then `uv sync`', // the first changes the lockfile alone
 }
 
 function stepsOfJoined({ kind, folder, read }, parts) {
-  const rest = parts.some(p => p.through !== undefined) ? 'what is left then needs a new version of the direct dependency that brings it' : 'find out what brings the rest, and update that'
-  return `bring the lockfile up to date within the allowed versions: \`${UPDATE[kind](read)}\`${folder === '.' ? '' : ` in ${fileNamed(folder)}`}; ${rest}`
+  const rest = parts.some(p => p.through !== undefined) ? 'what that does not fix needs a new version of the direct dependency that brings it' : 'find out what brings the rest, and update that'
+  return `bring the lockfile up to date within the allowed versions: ${UPDATE[kind](read)}${folder === '.' ? '' : ` in ${fileNamed(folder)}`}; ${rest}; then scan again to see what is left`
 }
 
 function stepOf(item, p, { to, after, none }, isNewMajor) {
