@@ -208,6 +208,9 @@ test('hooks in a front matter that the reader does not understand are needs-you,
     'behind a line that does not fit': front('name: "a" b', 'x: 1', '? hooks', ':', ...block), 'an alias behind it': front('name: &h hooks', 'x: "a" b', '*h :', ...block), 'a merge behind it': front('name: "a" b', `<<: { hooks: ${hooks} }`), 'an escaped key behind it': front('name: "a" b', '"hoo\\x6bs":', ...block),
     'an alias behind many anchors': front('x:', ...Array.from({ length: 600 }, (_, i) => `  a${i}: &a b`), 'hooks: *h'),
     'not closed': ['---', 'name: a', 'hooks:', ...block, '', '# A', ''].join('\n'),
+    'not closed, a key in another form': ['---', 'name: a', '? hooks', ':', ...block, '', '# A', ''].join('\n'), 'a key split by an escaped line break': front('name: a', '"hoo\\', '  ks":', ...block), 'one split in the first line, with CRLF': front('"mcpSer\\', 'vers": { a: { command: x } }').replaceAll('\n', '\r\n'),
+    // Nobody can tell where it ends, and a text like this one is rare.
+    'not closed, and only words': '---\nname: a\n\nIt speaks of hooks.\n',
   }
   for (const [form, text] of Object.entries(forms)) {
     const { findings, notChecked } = await look(t, makeRepo(t, { files: { '.claude/skills/a/SKILL.md': text } }))
@@ -217,7 +220,7 @@ test('hooks in a front matter that the reader does not understand are needs-you,
   for (const text of [
     front('name: a', 'description: "Use" for hooks: {any}'), front('name: a', 'description: about hooks', 'metadata: { a: { b: c } }'), front('{ name: a, description: hooks }'), front('name: a', 'description: *hooks* and more', 'x: 1'), front('description: hooks', 'metadata:', '  <<: *a'),
     front('description: "Use" for hooks', '  * hooks and more', '  **hooks**: a, *hooks*: b', 'x: about hooks: many'), front('name: a', 'description: "Use" this', 'x: |', '  - `hooks`: what starts', '  ! hooks', '  say "hooks": yes'),
-    '---\nname: a\n\nIt speaks of hooks.\n', '---\n---\n\nhooks: a\n', 'hooks:\n  Stop: a\n',
+    front('name: a', 'description: "about \\', '  hooks"'), '---\nname: a\n\nIt speaks of nothing.\n', '---\n---\n\nhooks: a\n', 'hooks:\n  Stop: a\n',
   ]) await none(t, makeRepo(t, { files: { '.claude/skills/a/SKILL.md': text } }), ID)
 })
 
