@@ -7,6 +7,7 @@ import path from 'node:path'
 import { fakeHome, script, tempDir } from './fixture.mjs'
 import { branch, cloned, clonedPlain, commitIn, look, next, one, rest, touch, worktree } from './work-fixture.mjs'
 
+const isRoot = process.getuid() === 0 // for whom every folder opens
 // An environment whose lsof is this script. $PPID there is the scan.
 function withLsof(t, body) {
   const { env } = fakeHome(t), bin = tempDir(t)
@@ -58,6 +59,14 @@ test('worktrees: a commit that only ORIG_HEAD of the worktree has', async t => {
   assert.equal(next(f).command, undefined); assert.match(f.text, /commits on no branch/); assert.match(next(f).text, /git rev-parse ORIG_HEAD/)
 })
 
+test('worktrees: an ORIG_HEAD that is there and cannot be read offers no removal', { skip: isRoot }, async t => {
+  const r = clonedPlain(t).away(), dir = worktree(r, 'left', 31), file = path.join(r.dir, '.git/worktrees/left/ORIG_HEAD')
+  fs.writeFileSync(file, `${r.git('rev-parse', 'main')}\n`); rest(r, dir); assert.match(next(await one(t, r, 'worktrees')).command, /worktree remove/)
+  fs.chmodSync(file, 0)
+  const f = await one(t, r, 'worktrees')
+  assert.equal(next(f).command, undefined); assert.match(f.text, /commits on no branch/)
+})
+
 test('worktrees: a commit that only a ref of the worktree has', async t => {
   const r = clonedPlain(t).away(), dir = worktree(r, 'left', 31, { args: ['--detach'] })
   commitIn(r, dir, { 'x.js': 'x\n' }); r.git('-C', dir, 'update-ref', 'refs/worktree/rescue', 'HEAD'); r.git('-C', dir, 'checkout', '-q', '--detach', 'main')
@@ -66,7 +75,6 @@ test('worktrees: a commit that only a ref of the worktree has', async t => {
   assert.equal(next(f).command, undefined); assert.match(f.text, /commits on no branch/); assert.match(next(f).text, /git for-each-ref/)
 })
 
-const isRoot = process.getuid() === 0 // for whom every folder opens
 test('a folder that git status cannot open: told, and no removal', { skip: isRoot }, async t => {
   const r = cloned(t).away(), dir = worktree(r, 'left', 31), closed = path.join(dir, 'closed'), { env } = fakeHome(t)
   await one(t, r, 'worktrees', { env })

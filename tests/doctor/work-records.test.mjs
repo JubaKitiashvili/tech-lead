@@ -10,8 +10,8 @@ import { cloned, clonedPlain, commitIn, gitAt, lacks, look, losesNothing, names,
 
 const recordOf = (r, name) => path.join(r.dir, '.git/worktrees', name)
 // A worktree whose folder is gone. make(r, dir, record) leaves something in its record.
-function gone(r, name, make = () => {}, args = ['--detach']) {
-  const dir = worktree(r, name, 2, { args })
+function gone(r, name, make = () => {}, args = ['--detach'], place = undefined) {
+  const dir = worktree(r, name, 2, { args, dir: place })
   make(r, dir, recordOf(r, name)); fs.rmSync(dir, { recursive: true })
 }
 const loose = (r, dir) => commitIn(r, dir, { 'x.js': 'x\n' })
@@ -23,12 +23,13 @@ test('worktrees: dead records in one line, and nothing is to be done or removed'
   const f = await one(t, r, 'worktrees'), { command, text, kind } = next(f)
   assert.equal(f.text, "2 records of worktrees that are not there any more: 'worktrees/one' and 'worktrees/two'")
   assert.deepEqual([command, kind, f.cls], [undefined, 'owner', 'convenient']); assert.ok(!/worktree prune|remove/.test(text), text)
-  assert.match(text, /^nothing has to be done: git clears such records by itself after about three months \(gc\.worktreePruneExpire\); whoever misses work from one looks into the folder worktrees\/ of the git folder first, also for staged files, which this scan does not look at; /)
+  assert.match(text, /^nothing has to be done: git clears such records by itself; this scan does not look at staged files, so whoever misses some looks into the folder worktrees\/ of the git folder, at best now; /)
   // With each kind of thing in it, and those that hold something first.
   gone(r, 'zero', (...at) => { loose(...at); kit(...at) })
   const g = await one(t, r, 'worktrees')
   assert.equal(g.text, "3 records of worktrees that are not there any more, 1 of which may hold work that is nowhere else: 'worktrees/zero' (commits, submodule 'kit'), 'worktrees/one' and 'worktrees/two'")
-  assert.equal(next(g).text, text)
+  assert.match(next(g).text, /^git clears such records by itself, at times soon, so whoever wants what is in them looks into the folder worktrees\/ of the git folder now, also for staged files, which this scan does not look at; /)
+  assert.ok(![text, next(g).text].some(x => /month/.test(x)))
 })
 
 test('worktrees: what a dead record may hold', async t => {
@@ -49,6 +50,19 @@ test('worktrees: what a dead record may hold', async t => {
       assert.equal((await one(t, r, 'worktrees')).text, `1 record of worktrees that are not there any more${kinds ? ', which may hold work that is nowhere else' : ''}: 'worktrees/gone'${kinds ? ` (${kinds})` : ''}`)
     })
   }
+})
+
+test('worktrees: a dead record is another one when its folder or the commits in it are others', async t => {
+  const r = cloned(t).away(), { env } = fakeHome(t), seen = [], detach = (r, dir) => r.git('-C', dir, 'checkout', '-q', '--detach', 'main')
+  const only = text => (r, dir) => commitIn(r, dir, { 'x.js': text }), ref = text => (r, dir, record) => { only(text)(r, dir); r.git('-C', dir, 'update-ref', 'refs/worktree/x', 'HEAD'); detach(r, dir); fs.rmSync(path.join(record, 'logs'), { recursive: true }) }
+  const aside = text => (r, dir, record) => { fs.writeFileSync(path.join(dir, 'old.txt'), text); fs.writeFileSync(path.join(record, 'MERGE_AUTOSTASH'), `${r.git('-C', dir, 'stash', 'create')}\n`) }
+  for (const [folder, make] of [['one', only('1')], ['two', only('1')], ['one', only('2')], ['one', ref('1')], ['one', ref('2')], ['one', aside('1')], ['one', aside('2')]]) {
+    fs.mkdirSync(beside(r, folder), { recursive: true }); gone(r, 'topic', make, ['--detach'], beside(r, `${folder}/topic`))
+    const f = await one(t, r, 'worktrees', { env }); assert.match(f.text, /'worktrees\/topic' \(commits/)
+    assert.deepEqual((await one(t, r, 'worktrees', { env })).evidence, f.evidence); seen.push(...f.evidence)
+    fs.rmSync(recordOf(r, 'topic'), { recursive: true })
+  }
+  assert.equal(new Set(seen).size, 7)
 })
 
 test('worktrees: a dead record that the list of git leaves out, and one whose name the git folder of the main one has', async t => {
