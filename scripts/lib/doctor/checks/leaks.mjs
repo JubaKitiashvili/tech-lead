@@ -53,7 +53,7 @@ export const LEAKS = {
 }
 
 async function gitleaksIsMissing(ctx) {
-  const needsYou = (text, how) => ({ reason: 'no-gitleaks', kind: 'needs-you', text: `${text}, so files and old versions were not searched for secrets`, fix: `brew ${how} gitleaks` })
+  const needsYou = (text, how) => ({ reason: 'no-gitleaks', kind: 'needs-you', text: `${text}, so files and old versions were not searched for secrets`, fix: process.platform === 'darwin' ? `brew ${how} gitleaks` : `${how} gitleaks from https://github.com/gitleaks/gitleaks/releases` })
   const { missing, stdout } = await ctx.tool('gitleaks', ['version'], { timeoutMs: VERSION_MS })
   if (missing) return needsYou('gitleaks is not installed', 'install')
   return isRecent(stdout) ? null : needsYou(`the version of gitleaks is not known or older than ${OLDEST}`, 'upgrade')

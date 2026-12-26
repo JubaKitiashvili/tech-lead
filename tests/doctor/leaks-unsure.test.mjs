@@ -7,7 +7,7 @@ import { judgeHit } from '../../scripts/lib/doctor/checks/leak-judge.mjs'
 import { LEAKS } from '../../scripts/lib/doctor/checks/leaks.mjs'
 import { runChecks } from '../../scripts/lib/doctor/run.mjs'
 import { made, password, token } from './config-fixture.mjs'
-import { fakeHome, makeRepo, pushed, tempDir } from './fixture.mjs'
+import { fakeHome, makeRepo, pushed } from './fixture.mjs'
 import { ALIVE, fakeGitleaks, NEEDS } from './leaks-fixture.mjs'
 import { scanIn } from './scan-fixture.mjs'
 import { URL } from './work-fixture.mjs'
@@ -30,13 +30,12 @@ test('not checked, never clean: exit 0, exit 1, 126, killed, broken JSON, only t
   const bodies = { 'exit 0': ALIVE().replace('exit 9', 'exit 0'), 'exit 1': 'exit 1', 126: 'cat >/dev/null; exit 126', killed: 'kill -9 $$', 'broken JSON': 'cat >/dev/null; echo "[{"; exit 9', 'first word': ALIVE().replace('$2 $2', '$1 $1'), 'one of five': `[ $N = 2 ] && exit 1\nsleep 1; ${ALIVE()}` }
   const tools = Object.entries(bodies).map(([name, body]) => [name, fakeGitleaks(t, body), /did not prove/])
   tools.push(['8.18.0', fakeGitleaks(t, ALIVE(), '8.18.0'), /older than 8\.30\.1/], ['no version', fakeGitleaks(t, ALIVE(), 'unknown'), /older than 8\.30\.1/])
-  const bin = tempDir(t), git = path.dirname(process.execPath)
-  tools.push(['missing', { PATH: `${bin}:/usr/bin:/bin:${git.includes('homebrew') ? '' : git}` }, /gitleaks is not installed/])
+  tools.push(['missing', { PATH: '/usr/bin:/bin' }, /gitleaks is not installed/])
   for (const [name, other, says] of tools) {
     const { findings, notChecked } = await look(r, withTool(env, other))
     assert.deepEqual([notChecked.map(n => n.kind), findings.map(f => f.id).sort(), findings.every(f => f.stale)], [['needs-you'], ids, true], name)
     assert.match(notChecked[0].text, says, name)
-    if (says.source !== 'did not prove') assert.match(notChecked[0].fix, /^brew (?:install|upgrade) gitleaks$/)
+    if (says.source !== 'did not prove') assert.match(notChecked[0].fix, process.platform === 'darwin' ? /^brew (?:install|upgrade) gitleaks$/ : /^(?:install|upgrade) gitleaks from https:\/\/github\.com\/gitleaks\/gitleaks\/releases$/)
   }
   // And when it works again, what is gone is closed.
   assert.deepEqual((await look(r, withTool(env, fakeGitleaks(t, ALIVE())))).findings, [])
