@@ -10,7 +10,7 @@ import { CHECKS } from '../../scripts/lib/doctor/checks/index.mjs'
 import { json, token } from './config-fixture.mjs'
 import { REAL_GIT, script, tempDir } from './fixture.mjs'
 import { ALL_CLEAN, at, ok, REPO, setUp, SLUG } from './github-fixture.mjs'
-import { advisory, LOCK, MANIFESTS, npmLock, projectOf, service } from './packages-fixture.mjs'
+import { advisory, entry, LOCK, MANIFESTS, npmLock, projectOf, service } from './packages-fixture.mjs'
 import { noSlower, unhurried } from './scan-fixture.mjs'
 
 const real = globalThis.fetch
@@ -29,22 +29,23 @@ const alert = (n, name, file, more) => ({
 })
 
 test('an advisory that both npm or OSV and Dependabot report is one item, and malware is urgent from each', async t => {
-  const malware = { classification: 'malware' }, answers = { ...ALL_CLEAN(), [at('dependabot')]: ok([
+  const root = { dependencies: { 'web-kit': '1.0.0', 'evil-kit': '1.0.0' } }, malware = { classification: 'malware' }, answers = { ...ALL_CLEAN(), [at('dependabot')]: ok([
     alert(1, 'web-kit', 'package-lock.json'), alert(2, 'evil-kit', 'package-lock.json', malware), alert(3, 'h11', 'uv.lock'), alert(4, 'Typing_Extensions', 'uv.lock', malware),
     alert(5, 'web-kit', 'package-lock.json'), // only GitHub knows this one
+    alert(6, 'deep', 'package-lock.json'), alert(7, 'deeper', 'package-lock.json'), // others bring these: one item of the lockfile holds both
   ]) }
-  const s = setUp(t, { answers, files: { ...MANIFESTS.uv, 'uv.lock': LOCK.uv, 'package.json': projectOf({ 'web-kit': '1.0.0', 'evil-kit': '1.0.0' }), 'package-lock.json': npmLock({ 'web-kit': '1.0.0', 'evil-kit': '1.0.0' }) } })
-  const services = { npm: { 'web-kit': [advisory(ghsa(1), '<2.0.0')], 'evil-kit': [advisory(ghsa(2), '>=0', 'critical', ['CWE-506'])] }, osv: {
+  const s = setUp(t, { answers, files: { ...MANIFESTS.uv, 'uv.lock': LOCK.uv, 'package.json': JSON.stringify(root), 'package-lock.json': npmLock({ 'web-kit': entry('web-kit', '1.0.0', { dependencies: { deep: '1', deeper: '1' } }), 'evil-kit': '1.0.0', deep: '1.0.0', deeper: '1.0.0' }, { root }) } })
+  const services = { npm: { 'web-kit': [advisory(ghsa(1), '<2.0.0')], 'evil-kit': [advisory(ghsa(2), '>=0', 'critical', ['CWE-506'])], deep: [advisory(ghsa(6), '<2.0.0')], deeper: [advisory(ghsa(7), '<2.0.0')] }, osv: {
     ids: { 'h11 0.16.0': ['PYSEC-1'], 'typing-extensions 4.16.0': ['MAL-1'] }, records: { 'PYSEC-1': { aliases: [ghsa(3)] }, 'MAL-1': { aliases: [ghsa(4)] } },
   } }
   const said = async (...ids) => { globalThis.fetch = service(services); const { items, needs_you: open } = await scan(s, only(...ids)); assert.deepEqual(open, []); return items }
   const brief = items => items.map(({ check, path, cls, count }) => [check, path, cls, count]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
-  const fromServices = [['packages', 'package-lock.json', 'important', 1], ['packages', 'package-lock.json', 'urgent', 1], ['packages', 'uv.lock', 'urgent', 2]] // one package brings both of uv.lock
+  const fromServices = [['packages', 'package-lock.json', 'important', 1], ['packages', 'package-lock.json', 'important', 2], ['packages', 'package-lock.json', 'urgent', 1], ['packages', 'uv.lock', 'important', 1], ['packages', 'uv.lock', 'urgent', 1]]
   assert.deepEqual(brief(await said('packages')), fromServices)
   // What packages has said is saved, so github is tried alone in a state of its own.
   const { TECH_LEAD_STATE } = s.env
   s.env.TECH_LEAD_STATE = tempDir(t)
-  assert.deepEqual(brief(await said('github')), [['github', 'package-lock.json', 'important', 2], ['github', 'package-lock.json', 'urgent', 1], ['github', 'uv.lock', 'important', 1], ['github', 'uv.lock', 'urgent', 1]])
+  assert.deepEqual(brief(await said('github')), [['github', 'package-lock.json', 'important', 4], ['github', 'package-lock.json', 'urgent', 1], ['github', 'uv.lock', 'important', 1], ['github', 'uv.lock', 'urgent', 1]])
   s.env.TECH_LEAD_STATE = TECH_LEAD_STATE
   assert.deepEqual(brief(await said('packages', 'github')), [['github', 'package-lock.json', 'important', 1], ...fromServices])
 })
