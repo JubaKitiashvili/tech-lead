@@ -406,3 +406,23 @@ test('a folder with a long, mixed name is shown in the path and in the sentence;
   assert.ok(at('<secret 40 chars lower+upper+digits+symbols>/a.js').text.startsWith("'…/a.js' holds 1 secret"))
   assert.ok(findings.every(f => !`${f.path} ${f.text}`.includes(other)))
 })
+
+test('installed packages and machine-made folders that git tracks: one line for all of them, the .env of the owner in one counts', NEEDS, async t => {
+  const installed = {
+    'venv/lib/python3.12/site-packages/lib_a/docs.py': holds(token('doc')), 'venv/lib/python3.12/site-packages/lib_a/tests/key.pem': privateKey(), 'web/node_modules/pkg/index.js': holds(token('js')),
+    'node_modules/pkg/.env': `A_TOKEN=${token('env')}\n`, 'web/bower_components/x/x.js': holds(token('bower')), '.vs/app/config.json': holds(token('vs')), 'obj/Release/PubTmp/Out/appsettings.json': holds(token('pub')), '.venv/bin/run.py': holds(token('doc')),
+  }
+  const own = { 'venv/.env': `DB_PASSWORD=${password('own')}\n`, 'PubTmp/Out/.env.local': `B_TOKEN=${token('own 2')}\n`, 'my-venv/a.js': holds(token('own 3')) }
+  const line = n => `${n} possible secrets in installed packages that git tracks ('.venv', '.vs', 'node_modules' and 4 more); such a folder does not belong in git`
+  const r = makeRepo(t, { files: { ...installed, ...own } }), { env } = fakeHome(t), ids = ['tracked-secrets', 'leaks'], options = { env, limitMs: 90000 }
+  pushed(r, URL)
+  const first = await lookFor(t, r, ids, options)
+  assert.deepEqual([first.notChecked, [...new Set(first.findings.map(f => f.path))].sort()], [[], Object.keys(own).sort()])
+  assert.deepEqual(first.collapsed, [{ text: line(7), count: 7 }])
+  // Out of git and away: old versions still hold them.
+  for (const file of Object.keys(installed)) r.git('rm', '-q', file)
+  r.commit('gone')
+  const { findings, collapsed } = await lookFor(t, r, ids, options)
+  assert.deepEqual([...new Set(findings.map(f => f.path))].sort(), Object.keys(own).sort())
+  assert.deepEqual(collapsed, [{ text: line(7).replace('that git tracks', 'that old versions hold'), count: 7 }])
+})

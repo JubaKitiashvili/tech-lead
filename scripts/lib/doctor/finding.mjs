@@ -3,7 +3,7 @@
 // no file, no process, no clock.
 //
 // finding({check, group, rule, path?, target, evidence, count, text, fix, line?, seen?, fixFacts?,
-//   scope?, family?, values?, saved?, test?, cls?, clsPublic?, parts?}) -> Finding, with an id. A
+//   scope?, family?, values?, saved?, test?, installed?, cls?, clsPublic?, parts?}) -> Finding, with an id. A
 //   mistake of the check is a TypeError.
 //   group     'security' or 'work'
 //   rule      tells findings of one file apart. The id is made from check, raw path and raw rule
@@ -73,7 +73,7 @@ const unique = list => [...new Set(list)].sort()
 
 export function finding({
   check, group, rule, path: raw = '', target, evidence, count, text, fix, line, seen, fixFacts, scope, family, values, saved = false,
-  test = false, cls, clsPublic, parts, ...rest
+  test = false, installed = '', cls, clsPublic, parts, ...rest
 }) {
   nothingElse(rest)
   need(/^[a-z][a-z0-9-]*$/.test(check), 'check')
@@ -105,7 +105,7 @@ export function finding({
     // Two paths can look the same once they are cleaned; repeats are found with these.
     pathId: hash16(raw), folderId: hash16(path.posix.dirname(path.posix.normalize(raw.replace(/^\/+/, '')))),
     line, target: where, scope: where.scope ?? 'repo', family, evidence: unique(proof), count: bits?.length ?? count, text: cleanSentence(text, MAX_TEXT), fix,
-    fixFacts: factsForFix(fixFacts), seen: cleaned(seen), values: kept, saved: saved || undefined, test: test || undefined, cls, clsPublic, parts: bits,
+    fixFacts: factsForFix(fixFacts), seen: cleaned(seen), values: kept, saved: saved || undefined, test: test || undefined, installed: cleanPath(installed) || undefined, cls, clsPublic, parts: bits,
   })
 }
 
@@ -181,9 +181,10 @@ export const expose = (f, visibilityOf) => (f.values ? { ...f, values: f.values.
 const kindOf = (v, { seen }) => v.seen?.kind ?? seen?.kind
 
 function classOfValue(v, f) {
-  const { test, saved } = f
+  const { test, saved, installed } = f
   const certain = v.certainty === 'certain', exposure = exposed(v), isOut = v.shipped || exposure === 'public'
-  if (test && (!certain || kindOf(v, f) === 'private-key')) return 'collapsed'
+  // A sample in a package of somebody else is nothing that the owner could revoke.
+  if (installed || (test && (!certain || kindOf(v, f) === 'private-key'))) return 'collapsed'
   if (isOut && certain && !test) return 'urgent'
   return isOut || exposure !== 'here' || saved ? 'important' : 'convenient'
 }

@@ -40,7 +40,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises'
 import { sha256Hex } from '../../canonical.mjs'
 import { readOwners, statInside } from '../read.mjs'
 import { cleanText, facts, joinedKeys, judgeValue, scanString, secretName } from '../secrets.mjs'
-import { packagesIn } from '../test-paths.mjs'
+import { installedIn, packagesIn } from '../test-paths.mjs'
 import { keyRule, readsAsName } from './key-names.mjs'
 import { byNul, count, fileNamed, QUICK, shared, some, textOf } from './work-common.mjs'
 
@@ -366,6 +366,7 @@ async function contentsOf(ctx, oids) {
 export const common = (check, file, secrets) => ({
   check, group: 'security', family: 'secret', path: file.path, target: file.target, line: secrets.find(({ hit }) => hit.line)?.hit.line,
   count: secrets.length, values: secrets.map(({ value }) => value),
+  ...(file.entry && { installed: installedIn(file.path, { isEnv: ENV_FILE.test(file.path) }) }),
 })
 
 // ---------------------------------------------------------------- words

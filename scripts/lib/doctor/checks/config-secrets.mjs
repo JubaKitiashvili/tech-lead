@@ -8,7 +8,7 @@ import path from 'node:path'
 import { finding } from '../finding.mjs'
 import { statInside } from '../read.mjs'
 import { envLines, joinedKeys } from '../secrets.mjs'
-import { appOf, isSamplePath, isTestPath, packagesIn } from '../test-paths.mjs'
+import { appOf, installedIn, isSamplePath, isTestPath, packagesIn } from '../test-paths.mjs'
 import {
   certainIn, common, configFiles, ENV_FILE, fileOf, findIn, hitsIn, jsonStrings, lookAt, NOT_LISTED, parsed, pathOf, pause, resultOf, SECURITY, told, userFile, variableHits,
 } from './config-common.mjs'
@@ -138,7 +138,7 @@ const trackedSecrets = {
   ...SECURITY, id: 'tracked-secrets',
   async run(ctx) {
     const { tracked } = await ctx.files(), packages = packagesIn(tracked.map(({ path: file }) => file))
-    const isWanted = file => !/(?:^|\/)node_modules\//.test(file) && (ENV_FILE.test(file) || KEY_FILE.test(file) || (KEY_STORE.test(file) && !HARMLESS_STORE.test(file)))
+    const isWanted = file => !(file.includes('node_modules/') && installedIn(file, { isEnv: ENV_FILE.test(file) })) && (ENV_FILE.test(file) || KEY_FILE.test(file) || (KEY_STORE.test(file) && !HARMLESS_STORE.test(file)))
     const files = tracked.filter(entry => isWanted(entry.path)).map(entry => ({ ...fileOf(ctx, entry.path, entry), kind: kindOf(entry.path), isTest: isTestData(packages, entry.path) }))
     // What is in a key store is not read.
     const read = files.map(file => (file.kind === 'store' ? { ...file, read: async () => ({ texts: [] }) } : file))

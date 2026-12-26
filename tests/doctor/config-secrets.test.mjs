@@ -8,7 +8,7 @@ import path from 'node:path'
 import { cli } from '../../scripts/doctor.mjs'
 import { CHECKS } from '../../scripts/lib/doctor/checks/index.mjs'
 import { configFiles, jsonStrings, pathOf } from '../../scripts/lib/doctor/checks/config-common.mjs'
-import { isTestPath } from '../../scripts/lib/doctor/test-paths.mjs'
+import { installedIn, isTestPath } from '../../scripts/lib/doctor/test-paths.mjs'
 import { anthropic, certainties, home, json, kinds, made, MARK, noLeak, password, privateKey, token } from './config-fixture.mjs'
 import { makeRepo, pushed, tempDir } from './fixture.mjs'
 import { NEEDS } from './leaks-fixture.mjs'
@@ -303,4 +303,10 @@ test('a folder of docs or examples above an app says nothing about the files of 
 test('test data by its path', () => {
   for (const file of ['tests/a.pem', 'app/__tests__/x.ts', 'test/fixtures/id_rsa', 'src/a.test.ts', 'a_test.go', 'test_a.py', 'docs/x.env', 'README.md', '.env.example', 'app/.env.local.sample', '.env.test', 'example.env', 'examples/a/.env', 'e2e/.env']) assert.ok(isTestPath(file), file)
   for (const file of ['.env', '.env.production', 'src/latest.ts', 'contest/a.ts', 'attestation.pem', 'src/testimonials.ts', 'app/doctor/a.ts', 'my-samples.ts', 'tests.ts', 'src/protest/x', '.env.local', 'template.ts/x']) assert.ok(!isTestPath(file), file)
+})
+
+test('the folder of a tool on the way to a file; an env file in one is the owner\'s, unless a package brought it', () => {
+  for (const [file, folder] of [['a/venv/x.py', 'a/venv'], ['.vs/a/b.json', '.vs'], ['venv/lib/site-packages/a/b.py', 'venv'], ['web/bower_components/a.js', 'web/bower_components']]) assert.equal(installedIn(file), folder, file)
+  for (const file of ['venv', 'src/venv.py', 'my-venv/a', 'node_modules.js', 'src/PubTmp2/a', 'a.js']) assert.equal(installedIn(file), '', file)
+  for (const [file, folder] of [['venv/.env', ''], ['node_modules/.env', ''], ['PubTmp/Out/.env', ''], ['node_modules/a/.env', 'node_modules'], ['venv/lib/site-packages/a/.env', 'venv']]) assert.equal(installedIn(file, { isEnv: true }), folder, file)
 })

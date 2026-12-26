@@ -36,6 +36,7 @@
 // Texts are fixed sentences with cleaned names; they go through cleanSentence once more here.
 import { insideOf, contextFor } from './context.mjs'
 import { registry } from './checks/index.mjs'
+import { count, fileNamed, some } from './checks/work-common.mjs'
 import { stopTools } from './exec.mjs'
 import { covers, FIXES, judgedValues, rank } from './finding.mjs'
 import { cleanSentence } from './secrets.mjs'
@@ -79,7 +80,7 @@ export async function runChecks(ctx, given, { groups, alongside } = {}) {
   }
   return {
     findings: all.filter(f => f.cls !== 'collapsed'),
-    collapsed: [...results.flatMap(run => run.result.collapsed ?? []).map(({ text, count }) => ({ text: line(text), count })), ...oneLineEach(all.filter(f => f.cls === 'collapsed'))],
+    collapsed: [...results.flatMap(run => run.result.collapsed ?? []).map(({ text, count }) => ({ text: line(text), count })), ...linesOf(all.filter(f => f.cls === 'collapsed'))],
     notChecked: notChecked.map(({ check, reason, kind, text, fix }) => ({ check, reason, kind, text: line(text), ...(fix && { fix: line(fix) }) })),
     offers: results.flatMap(run => run.result.offers ?? []).map(offerOf),
     checksRun: results.length, facts,
@@ -197,7 +198,14 @@ function onlyNew(unsaved, saved) {
   return out
 }
 
-// One line per check and rule.
+// One line per check and rule, and one for all that came with packages.
+function linesOf(findings) {
+  const installed = findings.filter(f => f.installed), n = new Set(installed.flatMap(f => f.evidence)).size
+  if (!n) return oneLineEach(findings)
+  const folders = [...new Set(installed.map(f => f.installed))].sort(), isTracked = installed.some(f => f.target.wt !== null)
+  const text = `${count(n, 'possible secret')} in installed packages that ${isTracked ? 'git tracks' : 'old versions hold'} (${some(folders.map(folder => fileNamed(folder)))}); such a folder does not belong in git`
+  return [...oneLineEach(findings.filter(f => !f.installed)), { text: line(text), count: n }]
+}
 function oneLineEach(findings) {
   return [...Map.groupBy(findings, f => `${f.check} ${f.rule}`).values()].map(([first, ...more]) => ({
     text: line(more.length ? `${first.text}; the same in ${more.length} more place${more.length === 1 ? '' : 's'}` : first.text),
