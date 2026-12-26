@@ -89,9 +89,9 @@ slash command. For stricter always-on routing, see
   - `agy` (Google Antigravity CLI, signed in on a Google AI subscription),
     plus `yt-dlp` and `ffmpeg` with `ffprobe`, for `/tech-lead:media`;
   - `gitleaks` 8.30.1 or later (`brew install gitleaks`), for the secrets that
-    `/tech-lead:doctor` looks for in files and old versions. It needs git 2.40
-    or newer, and uses `gh` for what GitHub knows. Without `gitleaks` or `gh`
-    its report says what was not checked;
+    `/tech-lead:doctor` looks for in files and old versions. The doctor itself
+    needs git 2.40 or newer, and uses `gh` for what GitHub knows. Without
+    `gitleaks` or `gh` its report says what was not checked;
   - the superpowers plugin, which the routing rule template refers to.
 
 ## Installation
@@ -732,7 +732,7 @@ for each. Then it stops, and you pick.
 - **What leaves your machine:** names and versions of packages go to the npm
   registry and, for Python, to [OSV](https://osv.dev). A name whose origin the
   lockfile does not state is sent only after your yes. `gh` asks GitHub about
-  your own repository. No file content is sent by the scan; the report itself is
+  the GitHub repositories your remotes point to. No file content is sent by the scan; the report itself is
   part of your Claude session. When you ask for a check without the network,
   all of this is left out.
 - **What it remembers** is in `~/.local/state/tech-lead/doctor/`

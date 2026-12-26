@@ -38,7 +38,7 @@ If the request names two or more layers or subsystems, or asks for an audit of t
 <do_not_route>
 These stay in the current session without tech-lead:
 
-- questions and explanations ("what does X do", "explain the difference between …");
+- questions and explanations ("what does X do", "explain the difference between …"), except a health check of the project (row 5);
 - single-file edits with no PR requested (a typo, a color, one unit test, one function);
 - one mechanical change repeated over files with no PR requested (a rename, a find-and-replace, a year or version bump), even when the request says "across the repo" or "everywhere";
 - a quick opinion on a library with no adoption decision in the request ("is X worth using?", "is X still maintained?"): answer directly, and mention that `/tech-lead:research` can run a vetted evaluation;

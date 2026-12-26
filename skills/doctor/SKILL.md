@@ -1,6 +1,6 @@
 ---
 name: doctor
-description: This skill should be used when the user invokes "/tech-lead:doctor", or asks for a health check of the current project ("give this project a check-up", "what needs attention in this repo"), for secrets saved where they should not be ("did I leave a key somewhere in this repo"), or for work that exists only on this machine ("what would I lose if this disk died"). It reads the project without changing it and prints one short ranked list with the next step for each item. Not for a security review of a diff or a branch (security-review), an error or a failing test, a question about a library, or a check of the Claude Code setup itself (the built-in /doctor).
+description: This skill should be used when the user invokes "/tech-lead:doctor", or asks for a health check of the current project ("give this project a check-up", "is anything risky lying around in this repo"), for secrets saved where they should not be ("did I leave a key somewhere in this repo"), or for work that exists only on this machine ("what would I lose if this disk died"). It reads the project without changing it and prints one short ranked list with the next step for each item. Not for a security review of a diff or a branch (security-review), an error or a failing test, a question about a library, or a check of the Claude Code setup itself (the built-in /doctor).
 argument-hint: "[security|work]"
 effort: high
 disallowed-tools: Agent Workflow AskUserQuestion
@@ -42,7 +42,7 @@ It takes up to a minute. The arguments of the skill decide what you add:
 |---|---|
 | none | Both groups, as above |
 | `security`, `work` | Add the word: `scan security` |
-| `fix`, `all`, `snooze`, `accept`, `off`, `on`, `connections`, `instructions`, `database`, `versions` | Say that it comes in a later release and that `security` and `work` exist today. Run nothing |
+| `fix`, the bare word `all`, `snooze`, `accept`, `off`, `on`, `connections`, `instructions`, `database`, `versions` | Say that it comes in a later release and that `security` and `work` exist today. Run nothing |
 | a folder | Add `--dir '<folder>'` |
 | a question or a sentence | Add the group it is about, or none |
 
@@ -116,7 +116,8 @@ has nothing in it:
 6. **NEEDS YOU:** each entry of `needs_you` with its `fix`. This part was not
    checked, so never call it fine.
 7. **`not_available`** in one line, with a `fix` where there is one.
-8. **The last deep scan:** `deep_scan.text`, and what is in `offers`.
+8. **The last deep scan:** the `text` of each entry in `offers`, or
+   `deep_scan.text` when there is none.
 9. **One closing question:** which of these to do. If this conversation shows a
    finished diff that nobody reviewed, the question can offer that review too.
 
@@ -132,7 +133,11 @@ and the chosen skill may need agents, which this turn does not have.
 
 ### 5 · After the user's next message
 
-"Show all" is `scan --all`, with the same group and folder as before.
+Every scan of this step takes the same `--dir` and the same group as the first
+one, and every `judge` the same `--dir`. Paths in the answer count from the top
+folder of that repository, so run the commands there.
+
+"Show all" is `scan --all`.
 
 A pick is the yes for what that item's "Next:" says, and for nothing more.
 `next.kind` says who acts:
@@ -153,33 +158,41 @@ may be shown, by a delegate either.
 - **A review of a finished diff** goes as `../../references/codex-review.md`
   says.
 - **Package names:** a `needs_you` entry with the reason `npm-names` asks
-  whether npm may be told names that may be private. After a yes, run
-  `scan security --allow-npm-names`. The yes is kept for this repository.
+  whether npm may be told names that may be private. After a yes, scan with
+  `--allow-npm-names`. The yes is kept for this repository.
 - **"I revoked it", "not used any more", "I accept that":** record it with
   `judge` as `dismissed` and the matching reason. A secret in an old version
   stays there after it is revoked, so this is how its item closes.
 - **A security review of the branch that left nothing open:** record its item
-  (`sensitive-branch`) as `dismissed`, `verified`. It comes back when more such
-  files change.
+  (`sensitive-branch`) as `dismissed`, `verified`. It comes back only when
+  another such file changes, not for a new commit to the same files. Say so.
 
 **Work on a secret without showing it.** Do not use Read, Edit, `cat`, `grep` or
-`git diff` on a file that holds one: each prints the line. Scan again first, because rule and
-line numbers move, and then change the file with a script that prints no part of
-it. For permission rules, with the list and the numbers from the item:
+`git diff` on a file that holds one, and not `git remote -v`, `git remote
+get-url`, `git config --list` or a look into `.git/config` when an address holds
+one: each prints it. Scan again first, because rule and line numbers move, and
+then make the change with a command that prints no part of the secret.
+
+Permission rules go by the numbers of the item, one call for each list:
 
 ```sh
-node -e '
-const fs = require("fs"), [file, list, ...numbers] = process.argv.slice(1)
-const settings = JSON.parse(fs.readFileSync(file, "utf8")), rules = settings.permissions[list]
-settings.permissions[list] = rules.filter((_, i) => !numbers.includes(String(i + 1)))
-fs.writeFileSync(file, JSON.stringify(settings, null, 2) + "\n")
-console.log(rules.length - settings.permissions[list].length, "deleted")
-' '.claude/settings.local.json' allow 3 7 2>/dev/null || echo "not changed"
+node "${CLAUDE_PLUGIN_ROOT}/skills/doctor/scripts/delete-rules.mjs" '<path>' allow '3, 7 to 9'
 ```
 
-The error text is thrown away because it can quote the file. When git tracks the
-file, run `git add -- '<path>'` once after the edit: the scan reads the staged
-copy too, and the item would stay open. Leave the commit to the user.
+It answers with numbers only.
+
+- When it says that git tracks the file, run `git add -- '<path>'` before the
+  next call. The scan reads the staged copy too. Leave the commit to the user.
+- When it says that the file and its staged copy differ, nothing was changed.
+  Tell the user, who stages the file or settles the difference first. Then scan
+  again for new numbers.
+- When the item says "and 4 more", delete the ones it names and scan again.
+
+The address of a remote that holds a key is set anew with `next.command`. When
+the item has none and says to set the address, ask the user for the address
+without a key, never for the old one. The command is then
+`git remote set-url '<name>' '<address without a key>'`, with `--push` after
+`set-url` when only the push address holds the key.
 
 A tracked env file leaves git with `git rm --cached -- '<path>'` and a line in
 `.gitignore`; the file itself stays. Then say which key to revoke, by its kind,
@@ -187,8 +200,10 @@ name and place. Taking a key out of a file does not make it safe again if it was
 ever pushed. Never rewrite git history for it.
 
 **Close every other item by scanning again,** with `--all`, because an item can
-also be missing from the first ten. It is done when its id is gone from the
-answer, not when the edit is made. Say which ones are still open.
+also be missing from the first ten. It is done when its id is gone and its
+`check` is not in `needs_you`, not when the edit is made. When the check is in
+`needs_you`, or the item has `lastSeen`, say "not re-checked". Say which ones
+are still open.
 
 ## Examples
 
@@ -228,8 +243,10 @@ again with `--all`, and report whether `sec-3f2a9c01` is gone.
 
 ## Limitations
 
-- Today's groups are `security` and `work`. MCP connections, instruction files,
-  migrations and framework versions are not checked, so do not report on them.
+- Today's groups are `security` and `work`. Not checked: whether MCP servers
+  work, whether instruction files are good, whether migrations are applied, and
+  whether framework versions are current. Report every item that the scan
+  returns, also one about an MCP file or a migration.
 - It does not read the code for vulnerabilities. That is `/security-review` for
   a branch and Claude Security for the whole repository.
 - "Pushed" and "not pushed" are as far as this clone knows, without a fetch.
