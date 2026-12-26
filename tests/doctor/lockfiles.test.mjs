@@ -107,6 +107,12 @@ test('uv: a name among the members is a member only when it is a folder here', (
   const lock = read('uv', { lock: LOCK.uv.replace(/members = \[/, 'members = [\n    "click",') })
   assert.deepEqual(leads(lock, 'click'), leads(read('uv'), 'click'))
   assert.deepEqual(namesIn(lock), namesIn(read('uv')))
+  // uv takes a source with a registry as that, whatever else it holds.
+  for (const members of ['["demo", "x"]', '[]']) {
+    const odd = `version = 1\n[manifest]\nmembers = ${members}\n${['demo', 'x'].map((name, i) => `[[package]]\nname = "${name}"\nversion = "1.0"\nsource = { ${i ? 'registry = "https://pypi.org/simple", ' : ''}virtual = "." }\n${i ? '' : 'dependencies = [{ name = "x" }]\n'}`).join('')}`
+    const { ok, packages, importers } = read('uv', { lock: odd, manifests: {} })
+    assert.deepEqual([ok, packages.map(p => `${p.name} ${p.direct.map(d => d.name)}`), importers], [true, ['x x'], ['.']], members)
+  }
 })
 
 test('npm: a bundled package comes from where the package that holds it comes from', () => {
@@ -121,7 +127,7 @@ test('npm: a bundled package comes from where the package that holds it comes fr
 
 test('npm: a bundled package is sent only when every package that holds it is', () => {
   const ui = 'node_modules/@acme/ui', one = `${ui}/node_modules/one`, two = `${one}/node_modules/two`, inBundle = { version: '1.0.0', inBundle: true }, told = name => entry(name, '1.0.0', { inBundle: true })
-  const from = (more, files, holder = '1.0.0') => { const { packages, leftOut, byRegistry } = read('npm', { lock: npmLock({ '@acme/ui': holder }, { more }), manifests: {}, registries: settings(files) }); return [packages.map(p => `${p.name}${p.isUnsaid ? '?' : ''}`), leftOut, byRegistry.sort()] }
+  const from = (more, files, holder = '1.0.0') => { const { packages, leftOut, byRegistry } = read('npm', { lock: npmLock({ '@acme/ui': holder }, { more }), manifests: {}, registries: settings(files) }); return [packages.map(p => `${p.name}${p.isUnsaid ? '?' : ''}`), leftOut, byRegistry.map(p => p.name).sort()] }
   const acme = { '.npmrc': '@acme:registry=https://npm.example.com/' }, out = [[], 3, ['@acme/ui', 'one', 'two']]
   assert.deepEqual(from({ [one]: inBundle, [two]: inBundle }, {}), [['@acme/ui', 'one', 'two'], 0, []])
   assert.deepEqual(from({ [one]: inBundle, [two]: inBundle }, acme), out)
@@ -137,9 +143,9 @@ test('npm: a bundled package is sent only when every package that holds it is', 
 
 test('what a registry leaves out is told by name, git and file dependencies are not', () => {
   const packages = { a: '1.0.0', '@demo/b': '1.0.0', mirror: { version: '1.0.0', resolved: 'https://npm.example.com/mirror/-/mirror-1.0.0.tgz' }, git: { version: '1.0.0', resolved: 'git+ssh://git@github.com/example-org/git.git#abc' }, file: { version: '1.0.0', resolved: 'file:file.tgz' }, unsaid: { version: '1.0.0' } }
-  const names = files => read('npm', { lock: npmLock(packages), manifests: {}, registries: settings(files) }).byRegistry.sort()
-  assert.deepEqual([names({}), names({ '.npmrc': '@demo:registry=https://npm.example.com/' }), names({ '.npmrc': 'registry=https://npm.example.com/' })], [['mirror'], ['@demo/b', 'mirror'], ['mirror', 'unsaid']])
-  assert.deepEqual(read('uv', { lock: LOCK.uv.replace(/(name = "click"\nversion = "8\.5\.1"\nsource = )\{.*\}/, '$1{ registry = "https://pypi.example.com/simple" }') }).byRegistry, ['click'])
+  const names = files => read('npm', { lock: npmLock(packages), manifests: {}, registries: settings(files) }).byRegistry.map(p => `${p.name} ${p.version}`).sort()
+  assert.deepEqual([names({}), names({ '.npmrc': '@demo:registry=https://npm.example.com/' }), names({ '.npmrc': 'registry=https://npm.example.com/' })], [['mirror 1.0.0'], ['@demo/b 1.0.0', 'mirror 1.0.0'], ['mirror 1.0.0', 'unsaid 1.0.0']])
+  assert.deepEqual(read('uv', { lock: LOCK.uv.replace(/(name = "click"\nversion = "8\.5\.1"\nsource = )\{.*\}/, '$1{ registry = "https://pypi.example.com/simple" }') }).byRegistry, [{ name: 'click', version: '8.5.1' }])
 })
 
 test('a package called constructor; conflict markers; a line of another form; broken JSON: never ok and never quoted', () => {

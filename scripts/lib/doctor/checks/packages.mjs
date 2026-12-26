@@ -39,6 +39,8 @@ const FAMILY = { npm: 'js', pnpm: 'js', uv: 'python' }
 // With its dashes half of all these ids look like a secret, and cleaning masks them.
 const idOf = ({ id }) => (id.startsWith('GHSA-') ? id.replaceAll('-', ' ') : id)
 const keyOf = ({ name, version }) => `${name}\0${version}`
+// A package that a finding is about and does not show.
+const markOf = (ctx, p) => ctx.hash(`package ${keyOf(p)}`).slice(0, 8)
 const worst = hits => hits.map(hit => hit.severity).sort((a, b) => SEVERITIES.indexOf(b) - SEVERITIES.indexOf(a))[0]
 const plural = (n, one, more) => (n === 1 ? one : more)
 
@@ -128,14 +130,14 @@ const packages = {
   },
 }
 
-// An open finding is never closed by leaving its package out: a line in .npmrc must not make a project look clean. The version does
-// not count, because nobody has checked the new one either.
+// An open finding is not closed by leaving its package out: a line in .npmrc must not make a project look clean. Only while the
+// lockfile holds a version that the finding is about; with another one the finding would say what is no longer true.
 function leaveOpen(ctx, locks) {
   const saved = Map.groupBy(ctx.saved('packages'), f => f.target.name)
   for (const lock of locks) {
-    const leftOut = new Set(lock.read?.byRegistry.map(name => cleanText(name)))
-    // A finding names only its first packages; the others may be among those left out.
-    lock.staysOpen = leftOut.size > 0 && (saved.get(lock.target.name) ?? []).some(({ seen: { packages } }) => packages.length >= MAX_SEEN || packages.some(p => leftOut.has(p.package)))
+    const about = new Set((saved.get(lock.target.name) ?? []).flatMap(({ seen }) => [...seen.packages.map(({ package: name, version }) => keyOf({ name, version })), ...(seen.others ?? [])]))
+    // The texts of a finding were cleaned.
+    lock.staysOpen = (lock.read?.byRegistry ?? []).some(p => about.has(keyOf({ name: cleanText(p.name), version: cleanText(p.version) })) || about.has(markOf(ctx, p)))
   }
 }
 
@@ -243,6 +245,7 @@ function findingOf(ctx, lock, item, advice) {
       packages: parts.slice(0, MAX_SEEN).map(p => ({
         package: p.name, version: p.version, severity: worst(p.hits), advisories: [...new Set(p.hits.map(idOf))].slice(0, MAX_IDS), malware: p.hits.some(hit => hit.malware),
       })),
+      ...(parts.length > MAX_SEEN && { others: parts.slice(MAX_SEEN).map(p => markOf(ctx, p)) }),
     },
   })
 }
@@ -309,7 +312,7 @@ function gapsOf(locks, services) {
   }
   add(YES, read.filter(lock => lock.waiting && !lock.isUnsure), (names, n) => `the lockfile does not say where ${count(n, 'package')} ${plural(n, 'comes', 'come')} from (${names}); \`scan --allow-npm-names\` asks npm about them by name`, { number: lock => lock.waiting })
   add('npm-settings', read.filter(lock => lock.waiting && lock.isUnsure), (names, n) => `${count(n, 'package')} in ${names} ${plural(n, 'was', 'were')} not checked: the lockfile does not say where they come from, and not all registry settings of npm and pnpm are known (a file could not be read, or a setting leads to one that the doctor does not open)`, { number: lock => lock.waiting })
-  add('left-out', read.filter(lock => lock.staysOpen), names => `an open finding in ${names} may be about a package that was not checked now, because the lockfile or a registry setting says that it comes from another registry; so it stays open`)
+  add('left-out', read.filter(lock => lock.staysOpen), names => `an open finding in ${names} may be about a package that was not checked now, because the lockfile or a registry setting says that it comes from another registry; so it stays open; if that is in order, dismiss the finding`)
   add('missing', read.filter(lock => lock.read.missing), (names, n) => `${names} ${plural(n, 'leads', 'lead')} to ${count(n, 'package')} that it does not hold; run the install, then scan again`, { number: lock => lock.read.missing })
   add('misplaced', read.filter(lock => lock.read.misplaced), (names, n) => `${count(n, 'package')} in ${names} ${plural(n, 'was', 'were')} not checked: the address at npm is not the one of the name and version, so nobody knows what is installed; look at \`resolved\` there`, { number: lock => lock.read.misplaced })
   add('older', read.filter(lock => lock.read.older.length), (names, n) => `the lockfile does not match ${manifestOf(read)} (${count(n, 'name')}, ${names}); run the install, then scan again`, { number: lock => lock.read.older.length })

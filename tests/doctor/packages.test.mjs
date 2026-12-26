@@ -115,9 +115,12 @@ test('after the yes: another registry in any setting of the owner or the project
 })
 
 test('what a package of another registry bundles is not sent either', async t => {
-  const r = project(t, { '@acme/ui': '1.0.0', told: '1.0.0' }, { more: { 'node_modules/@acme/ui/node_modules/inner': { version: '1.0.0', inBundle: true } }, files: { '.npmrc': '@acme:registry=https://npm.example.com/\n' } }), { env } = fakeHome(t)
-  await allow(r, env)
-  assert.deepEqual(namesSent((await look(t, r, { env })).sent), ['told'])
+  const inner = 'node_modules/@acme/ui/node_modules/inner', inBundle = { version: '1.0.0', inBundle: true }
+  for (const [what, holder, more] of [['npmjs, says the holder', '1.0.0', {}], ['the holder says nothing', { version: '1.0.0' }, {}], ['two levels', { version: '1.0.0' }, { [`${inner}/node_modules/deeper`]: inBundle }]]) {
+    const r = project(t, { '@acme/ui': holder, told: '1.0.0' }, { more: { [inner]: inBundle, ...more }, files: { '.npmrc': '@acme:registry=https://npm.example.com/\n' } }), { env } = fakeHome(t)
+    await allow(r, env)
+    assert.deepEqual(namesSent((await look(t, r, { env })).sent), ['told'], what)
+  }
 })
 
 test('sent requests hold no project name, path or header of ours, and follow no redirect', async t => {
@@ -370,15 +373,22 @@ test('leaving a package out closes no open finding', async t => {
   const untold = { version: '1.0.0' }
   for (const [what, packages, change] of [
     ['the general registry', { a: untold }, r => r.write('.npmrc', other)], ['a scope', { '@demo/a': '1.0.0' }, r => r.write('.npmrc', `@demo:${other}`)], ['a mirror', { a: '1.0.0' }, r => r.write('package-lock.json', npmLock({ a: { version: '1.0.0', resolved: mirror } }))],
-    ['a mirror and another version, which nobody has checked', { a: '1.0.0' }, r => { r.write('package-lock.json', npmLock({ a: { version: '1.0.1', resolved: mirror.replaceAll('1.0.0', '1.0.1') } })); r.write('package.json', projectOf({ a: '1.0.1' })) }],
   ]) {
     const { r, before, again } = await start(packages)
     change(r)
     for (const { findings, open } of [await again(), await again()]) {
       assert.deepEqual([before, findings.length, reasons(open)], [1, 1, ['left-out']], what)
-      assert.match(open[0].text, /open finding.*'package-lock.json'.*not checked/)
+      assert.match(open[0].text, /open finding.*'package-lock.json'.*not checked.*dismiss/)
     }
   }
+  // As the text says: once it is dismissed, nothing is said any more.
+  const judged = await start({ a: '1.0.0' })
+  judged.r.write('.npmrc', other)
+  judged.r.write('package-lock.json', npmLock({ a: { version: '1.0.0', resolved: mirror } }))
+  const { findings: [{ id, rev }], store } = await judged.again()
+  store.judge([{ id, rev, as: 'dismissed', reason: 'accepted-risk' }])
+  const quiet = await judged.again()
+  assert.deepEqual([quiet.findings, quiet.open], [[], []])
   // What it does close: a package that is gone, a git dependency in its place, and one that nothing was found in.
   for (const [what, packages] of [['gone', { b: '1.0.0' }], ['git', { a: { version: '1.0.0', resolved: 'git+ssh://git@github.com/example-org/a.git#abc' } }]]) {
     const { r, again } = await start({ a: '1.0.0' })
@@ -390,12 +400,26 @@ test('leaving a package out closes no open finding', async t => {
   const { r, again } = await start({ a: '1.0.0', c: untold })
   r.write('.npmrc', other)
   assert.equal((await again({ answers: { npm: {} } })).findings.length, 0, 'c had no finding, so a is closed')
+  // Another version from the mirror: the finding is about none that is there, and that the new one was not checked is said.
+  const moved = await start({ a: '1.0.0', b: '1.0.0' }), fixed = { a: { version: '1.0.2', resolved: mirror.replaceAll('1.0.0', '1.0.2') }, b: '1.0.2' }
+  moved.r.write('package-lock.json', npmLock(fixed))
+  moved.r.write('package.json', projectOf({ a: '1.0.2', b: '1.0.2' }))
+  const after = await moved.again({ answers: { npm: {} } })
+  assert.deepEqual([moved.before, after.findings.map(f => f.text), after.open], [2, [], []])
+  assert.match(after.quiet.find(n => n.reason === 'other-place').text, /^1 package from other places was not checked/)
+  // The old one beside it, further down.
+  const both = await start({ a: '1.0.0' })
+  both.r.write('package-lock.json', npmLock({ a: fixed.a, c: '1.0.0' }, { root: { dependencies: { a: '1.0.2', c: '1.0.0' } }, more: { 'node_modules/c/node_modules/a': { version: '1.0.0', resolved: mirror } } }))
+  assert.deepEqual([reasons((await both.again()).open).includes('left-out')], [true])
   // More packages in one finding than are shown with it.
   const root = { dependencies: { top: '1.0.0' } }, deep = Array.from({ length: 12 }, (_, i) => `deep-${i}`), of = (name, x) => npmLock({ top: entry('top', '1.0.0', { dependencies: Object.fromEntries(deep.map(one => [one, '1'])) }), ...Object.fromEntries(deep.map(one => [one, one === name ? x : '1.0.0'])) }, { root })
   const { env } = fakeHome(t), wide = makeRepo(t, { files: { 'package-lock.json': of(), 'package.json': JSON.stringify(root) } }), answers = { npm: Object.fromEntries(deep.map(one => [one, BAD])) }
   assert.equal((await look(t, wide, { env, answers })).findings.length, 1)
   wide.write('package-lock.json', of('deep-9', { version: '1.0.0', resolved: 'https://npm.example.com/deep-9/-/deep-9-1.0.0.tgz' }))
   assert.deepEqual(reasons((await look(t, wide, { env, answers: { npm: {} } })).open), ['left-out'])
+  wide.write('package-lock.json', of('deep-9', { version: '1.0.2', resolved: 'https://npm.example.com/deep-9/-/deep-9-1.0.2.tgz' }))
+  const { findings, open } = await look(t, wide, { env, answers: { npm: {} } })
+  assert.deepEqual([findings.length, reasons(open)], [0, []])
 })
 
 test('one odd file does not stop the others', async t => {

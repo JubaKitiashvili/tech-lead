@@ -17,7 +17,7 @@
 //                   dependency is this package. Empty: nothing in the lockfile leads to it, and dev is in isDev
 //     isDev         on a package: only development needs it
 //     leftOut       how many packages come from another place than npmjs or PyPI
-//     byRegistry    [name] of those that another registry may have: by their address, or by the settings. Not from git or a file
+//     byRegistry    [{name, version}] of those that another registry may have: by their address, or by the settings. Not from git or a file
 //     misplaced     how many have an address at npmjs that is not the one of their name and version: nobody knows what
 //                   they are
 //     missing       how many dependencies lead to a package that the lockfile does not hold
@@ -128,7 +128,7 @@ class Graph {
   }
 
   packages({ isOther, scopes }, production) {
-    const byVersion = new Map(), elsewhere = new Set(), byRegistry = new Set(), misplaced = new Set()
+    const byVersion = new Map(), elsewhere = new Set(), byRegistry = new Map(), misplaced = new Set()
     const isOfOther = ({ name, from }) => from === 'mirror' || (from !== 'elsewhere' && ((name.startsWith('@') && scopes.has(name.split('/')[0].toLowerCase())) || (from === 'unsaid' && isOther)))
     this.nodes.forEach((node, i) => {
       const { name, version, from } = node, key = `${name}\0${version}`
@@ -137,7 +137,7 @@ class Graph {
       // What came in the archive of a private package may be private too.
       let isByRegistry = false
       for (let at = node; at && !isByRegistry; at = at.holder) isByRegistry = isOfOther(at)
-      if (isByRegistry) byRegistry.add(name)
+      if (isByRegistry) byRegistry.set(key, { name, version })
       if (isByRegistry || from === 'elsewhere') { elsewhere.add(key); return }
       if (!byVersion.has(key)) byVersion.set(key, [])
       byVersion.get(key).push(i)
@@ -148,7 +148,7 @@ class Graph {
       let direct
       return { name, version, isUnsaid, get isDev() { return lines.isDev(ids) }, get direct() { return (direct ??= lines.directOf(ids)) } }
     })
-    return { packages, leftOut: elsewhere.size, byRegistry: [...byRegistry], misplaced: misplaced.size }
+    return { packages, leftOut: elsewhere.size, byRegistry: [...byRegistry.values()], misplaced: misplaced.size }
   }
 }
 
@@ -358,7 +358,7 @@ function readUv(text, graph) {
     return []
   }
   const manifest = graph.table(data.manifest), members = new Set(list(manifest.members)), byName = new Map(), importers = new Map(), at = new Map()
-  const placeOf = ({ source }) => own(source, 'virtual') ?? own(source, 'editable') ?? own(source, 'directory')
+  const placeOf = ({ source }) => (own(source, 'registry') !== undefined ? undefined : own(source, 'virtual') ?? own(source, 'editable') ?? own(source, 'directory'))
   // A package from a registry can have the name of a member, and then it is none.
   const isMember = p => (members.size ? members.has(p.name) && placeOf(p) !== undefined : placeOf(p) === '.')
   const packages = listed.filter(p => isTable(p) && typeof p.name === 'string' && isTable(p.source))
