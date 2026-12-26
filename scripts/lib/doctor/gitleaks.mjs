@@ -15,8 +15,7 @@
 //   healthy    false when a process did not prove that it read everything. What it did say is in hits all the same
 //   finished   false when the source was not read to its end
 // gitleaksConfig({word, generic}) -> TOML: the rules of gitleaks, some changed, some added. word: the proof of life
-// OWN_FORMAT   the rule of a hit in a format of TOKEN_FORMATS; what stands in front of it was not looked at
-// NOT_ASKED    those of TOKEN_FORMATS that have no word by which gitleaks could find them quickly: not looked for
+// OWN_FORMAT   the rule of a hit in a format of TOKEN_FORMATS; what stands in front of it and behind it was not looked at
 // OLDEST, isRecent(version) -> boolean: the first version of gitleaks that all of this was tried with
 import { randomBytes } from 'node:crypto'
 import { setImmediate as nextTurn } from 'node:timers/promises'
@@ -46,22 +45,32 @@ const OFF = ['sourcegraph-access-token', 'private-key'], GENERIC = 'generic-api-
 // They look only into files of a certain name, and stdin has none. The caller knows the name.
 const NEED_A_PATH = ['freemius-secret-key', 'hashicorp-tf-password', 'kubernetes-secret-yaml', 'nuget-config-password']
 export const OWN_FORMAT = 'tl-provider-token'
-// The kinds of which gitleaks knows every usual form.
-const LEFT_TO_GITLEAKS = new Set('openai-key gitlab-token slack-webhook stripe-live npm-token perplexity-key sendgrid-key notion-token digitalocean-token fly-token sentry-token stripe-test-key'.split(' '))
-// The longest literal part of a prefix: gitleaks tries a rule only on a text that holds its word.
-const wordOf = prefix => prefix.replace(/\(\?:[^)]*\)\??|(?:\[[^\]]*\]|\\d)(?:[?*+]|\{[\d,]+\})?/g, '\0').replace(/\\(.)/g, '$1').split('\0').sort((a, b) => b.length - a.length)[0].toLowerCase()
-export const NOT_ASKED = TOKEN_FORMATS.filter(({ prefix }) => wordOf(prefix).length < 2)
-const ASKED = TOKEN_FORMATS.filter(format => !LEFT_TO_GITLEAKS.has(format.kind) && !NOT_ASKED.includes(format))
+// The words of a format: gitleaks tries a rule only on a text that holds one of them. Each way of the first choice in the
+// prefix has its own; of what is left the longest literal part counts. A format without a prefix has to name its word.
+const NO_PREFIX = { 'telegram-bot-token': [':aa'] }
+const wordsOf = prefix => {
+  const choice = prefix.match(/\(\?:([\w|-]+)\)(?!\?)/)
+  if (choice) return choice[1].split('|').flatMap(way => wordsOf(prefix.replace(choice[0], way)))
+  return [prefix.replace(/\(\?:[^)]*\)\??|(?:\[[^\]]*\]|\\d)(?:[?*+]|\{[\d,]+\})?/g, '\0').replace(/\\(.)/g, '$1').split('\0').sort((a, b) => b.length - a.length)[0].toLowerCase()]
+}
+// Its regular expressions repeat a thousand times at most and cannot look ahead.
+const forGo = text => text.replace(/\{(\d+),\d{4,}\}/g, '{$1,}').replace(/\(\?![^)]*\)$/, '')
 
-const rule = (id, regex, word) => `[[rules]]\nid = "${id}"\ndescription = "${id}"\nregex = '''${regex}'''\nkeywords = [${JSON.stringify(word)}]\n`
+const rule = (id, regex, words) => `[[rules]]\nid = "${id}"\ndescription = "${id}"\nregex = '''${regex}'''\nkeywords = ${JSON.stringify(words)}\n`
+// A group is the value of a hit. Without one that is all of the match, and gitleaks throws away a value that holds `false`
+// or ends in `null`. Slashes can be escaped, as in JSON of PHP.
+const ADDRESS = `:\\\\{0,8}/\\\\{0,8}/([^\\s:/@"'\\x60<>]{0,128}:[^\\s"'\\x60<>]{4,200}?@)[^\\s"'\\x60<>]{1,200}`
+const SPACE = `[ \\t"'\\x60\\\\]{0,20}`, AWS = `(?i:(?:aws_?)?secret_?access_?key)${SPACE}(?:=>|[:=]|[ \\t])${SPACE}([A-Za-z0-9/+=]{40,200})`
 
 export const gitleaksConfig = ({ word, generic = false }) => [
   `[extend]\nuseDefault = true\ndisabledRules = ${JSON.stringify([...OFF, ...(generic ? [] : [GENERIC])])}\n`,
   ...NEED_A_PATH.map(id => `[[rules]]\nid = "${id}"\npath = '''.*'''\n`),
-  // Its regular expressions repeat a thousand times at most. Beginning with the literal makes them cheap.
-  ...ASKED.map(({ prefix, rest }, i) => rule(`${OWN_FORMAT}-${i}`, `${prefix}${rest.replace(/\{(\d+),\d{4,}\}/g, '{$1,}')}`, wordOf(prefix))),
-  rule('tl-password-in-url', '://[^\\s:/@"\'\\x60<>]{0,128}:[^\\s"\'\\x60<>]{4,200}?@[^\\s"\'\\x60<>]{1,200}', '://'),
-  rule('alive', word, word),
+  // Every kind, also those that gitleaks knows: its own rules want a quote, a space or the end behind a value. Beginning with
+  // the literal makes them cheap.
+  ...TOKEN_FORMATS.map(({ kind, prefix, rest }, i) => rule(`${OWN_FORMAT}-${i}`, `${prefix}${forGo(rest)}`, prefix ? wordsOf(prefix) : NO_PREFIX[kind])),
+  rule('tl-password-in-url', ADDRESS, ['://', ':\\']),
+  rule('tl-aws-secret-key', AWS, ['secret_access_key', 'secretaccesskey']),
+  rule('alive', word, [word]),
 ].join('')
 
 // ---------------------------------------------------------------- processes

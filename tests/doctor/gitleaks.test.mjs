@@ -14,11 +14,10 @@ async function search(texts, { env = process.env, processes = 2, ms = 60000, ...
   return { ...found, hits: found.hits.filter(({ rule, source, line, value }) => rule !== OWN_FORMAT || !found.hits.some(hit => hit.rule !== OWN_FORMAT && hit.source === source && hit.line === line && hit.value === value)) }
 }
 const values = ({ hits }) => hits.map(hit => hit.value).sort()
-const NO_WORD = new Set(['telegram-bot-token', 'google-key', 'aws-key-id']) // looked for in the current files by leaks.mjs
 
 test('a value of every kind is found, by a rule of gitleaks or by ours, also in a JSON string in a string', NEEDS, async () => {
   assert.deepEqual(Object.keys(REAL).sort(), [...new Set(TOKEN_FORMATS.map(f => f.kind))].sort())
-  const kinds = Object.keys(REAL).filter(kind => !NO_WORD.has(kind))
+  const kinds = Object.keys(REAL)
   for (const wrap of [v => `x = "${v}"\n`, v => `${JSON.stringify(JSON.stringify({ x: v }))}\n`, v => `"a\\n${v}\\nb"\n`]) {
     const found = await search(kinds.map(kind => ({ path: kind, text: wrap(REAL[kind]) })))
     assert.ok(found.healthy && found.finished)

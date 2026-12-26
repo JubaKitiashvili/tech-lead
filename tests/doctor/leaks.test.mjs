@@ -191,6 +191,36 @@ test('a format in the middle of a word first and alone further down, and the sam
   assert.deepEqual(await linesIn(t, `<add key="ClearTextPassword" value="${value}" />\n`), ['x.sh now 1 1'])
 })
 
+// Forms of a kind that REAL has in another one. Joined, as all of them.
+const MORE = [['sk', '-proj-', made(20, 'p1'), 'T3Blbk', 'FJ', made(20, 'p2')], ['gl', 'rtr-', made(24, 'glrtr')], ['GOC', 'SPX-', made(28, 'goc')], ['AS', 'IA', made(16, 'asia', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')]].map(parts => parts.join(''))
+test('each kind before each sign that can stand behind a value, in a current and in a deleted file', NEEDS, async t => {
+  const values = [...Object.values(REAL), ...MORE], around = ['><', '()', ',,', '=&', '[]', ' .', '**', ':@', '""', '  ']
+  const files = Object.fromEntries(around.map(([a, b], i) => [`f${i}`, values.map(value => `a${a}${value}${b}b\n`).join('')]))
+  const lost = ({ findings }) => around.flatMap((signs, i) => values.flatMap((value, n) => (findings.some(f => f.path === `f${i}` && f.values.some(v => v.seen.line === n + 1)) ? [] : [`${signs} ${value.slice(0, 5)}`])))
+  const r = makeRepo(t, { files }), now = await open(t, r)
+  assert.deepEqual(lost(now), [])
+  for (const file of Object.keys(files)) r.git('rm', '-q', file)
+  r.commit('gone')
+  const old = await open(t, r)
+  assert.ok(old.findings.every(OLD))
+  assert.deepEqual(lost(old), [])
+})
+
+test('a password in an address with options behind it or with escaped slashes, also in an old version', NEEDS, async t => {
+  const pw = password('address')
+  for (const address of [`postgres://u:${pw}@h.acme.dev/x?ssl=false`, `mysql://u:${pw}@h.acme.dev/x?useSSL=false&tz=1`, `mongodb+srv://u:${pw}@h.acme.dev/?retryWrites=false`, `postgres://u:${pw}@h.acme.dev/x?cert=null`, `postgres:\\/\\/u:${pw}@h.acme.dev\\/x`]) {
+    assert.deepEqual(await linesIn(t, `a\nURL="${address}"\n`), ['x.sh now 2 1'], address)
+    assert.deepEqual(await linesIn(t, `a\nURL="${address}"\n`, 'x\n'), ['x.sh old 2 1'], address)
+  }
+  assert.deepEqual(await linesIn(t, `URL="postgres:\\/\\/u:${pw}@localhost\\/x"\n`, 'x\n'), [])
+})
+
+test('a secret access key of AWS and a token of a Telegram bot in old versions', NEEDS, async t => {
+  const aws = made(40, 'aws'), bot = REAL['telegram-bot-token']
+  for (const text of [`aws_secret_access_key = ${aws}`, `AWS_SECRET_ACCESS_KEY="${aws}"`, `  secretAccessKey: '${aws}',`, `{"secretAccessKey": "${aws}"}`, JSON.stringify(`{"SecretAccessKey": "${aws}"}`), `url = "https://api.telegram.org/bot${bot}/getMe"`]) assert.deepEqual(await linesIn(t, `a\n${text}\n`, 'x\n'), ['x.sh old 2 1'], text)
+  for (const text of ['aws_secret_access_key = $(op read op://a/b/c/ddddddddddddddddddddddddddddd)', `n = 1${bot}`, `n = ${bot}x`]) assert.deepEqual(await linesIn(t, `${text}\n`, 'x\n'), [], text)
+})
+
 test('the key of a Firebase client is one line, a key in a test file is an item, a private key there one line', NEEDS, async t => {
   const google = REAL['google-key'], r = makeRepo(t, { files: { 'package.json': '{}\n', 'android/app/google-services.json': json({ api_key: [{ current_key: google }] }), 'tests/a.js': holds(token()), 'tests/key.txt': privateKey(), 'src/maps.js': holds(['AI', 'za', made(35, 'maps')].join('')) } })
   const { findings, collapsed } = await open(t, r)

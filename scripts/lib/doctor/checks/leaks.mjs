@@ -55,7 +55,7 @@ async function searched(ctx, from, { deadline, isCurrent = false }) {
   const own = [], keys = new Set(), cores = os.availableParallelism()
   async function* all() {
     for await (const { text, ...source } of from.texts) {
-      for (const hit of ownHits(text, { isCurrent })) {
+      for (const hit of ownHits(text)) {
         // A key is in many versions of its file; the first one is enough.
         const key = `${ctx.hash(hit.value)} ${source.path}`
         if (keys.has(key)) continue

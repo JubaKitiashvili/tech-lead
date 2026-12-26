@@ -9,9 +9,8 @@
 //   needle: how the value stands in the text
 // NEEDS_TEXT    rules whose hits can only be judged with what stands around them
 // fitsPath(rule, path) -> boolean: gitleaks has the rule for files of another name
-// ownHits(text, {isCurrent}?) -> [{rule, value, line, allowComment}]: private keys, and in a current file the formats of
-//   which gitleaks is not asked (NOT_ASKED). Of old versions these are not looked for
-import { NOT_ASKED, OWN_FORMAT } from '../gitleaks.mjs'
+// ownHits(text) -> [{rule, value, line, allowComment}]: private keys
+import { OWN_FORMAT } from '../gitleaks.mjs'
 import { pemBlocks } from '../private-keys.mjs'
 import { joinedKeys, judgeValue, scanString, secretName, TOKEN_FORMATS } from '../secrets.mjs'
 import { judged } from './config-common.mjs'
@@ -30,7 +29,9 @@ export function judgeHit(hit, { lines, now, budget = budgetOf() }) {
   const { rule, value, match } = hit
   if (rule === 'generic-api-key') return withNeedle(genericHits(value, match, now))
   // The rule takes the address without its scheme, which says nothing about the password.
-  if (rule === 'tl-password-in-url') return withNeedle(live(scanString(`https${match}`, { now })))
+  if (rule === 'tl-password-in-url') return withNeedle(live(scanString(`https${match.replace(/^:\\*\/\\*\//, '://').replaceAll('\\/', '/')}`, { now })))
+  // Whatever quotes stand there: only the name and the value count.
+  if (rule === 'tl-aws-secret-key') return withNeedle(live(scanString(`${match.match(/^\w+/)[0]}="${value}"`, { now })))
   if (rule === CURL) return withNeedle(curlHits(hit, { lines, now, budget }))
   if (rule === 'kubernetes-secret-yaml') return kubernetesHits(value, now)
   if (rule === OWN_FORMAT && lines && !isFree(value, lines[hit.line - 1] ?? '', budget)) return []
@@ -86,23 +87,22 @@ function kubernetesHits(value, now) {
   return live([judgeValue(isText ? text : needle, { name, rule: secretName(name) ? 'named-secret' : 'kubernetes-secret-yaml', now })]).map(hit => ({ ...hit, name, needle }))
 }
 
-const FORMATS = TOKEN_FORMATS.map(({ kind, prefix, rest, front }) => ({ kind, whole: new RegExp(`^${prefix}${rest}$`), front: new RegExp(`${front}$`) }))
+const FORMATS = TOKEN_FORMATS.map(({ kind, prefix, rest, front }) => ({ kind, whole: new RegExp(`^${prefix}${rest}$`), front: new RegExp(`${front}$`), behind: new RegExp(`^${rest.match(/\(\?![^)]*\)$/)?.[0] ?? ''}`) }))
 const LONGEST_FRONT = 24 // a colour code
 function isFree(value, line, budget) {
   const format = FORMATS.find(({ whole }) => whole.test(value))
   budget.left -= line.length
   if (!format || budget.left < 0 || !line.includes(value)) return true // changed since, or joined from pieces
-  for (let i = line.indexOf(value); i !== -1; i = line.indexOf(value, i + value.length)) if (format.front.test(line.slice(Math.max(0, i - LONGEST_FRONT), i))) return true
+  for (let i = line.indexOf(value); i !== -1; i = line.indexOf(value, i + value.length)) {
+    if (format.front.test(line.slice(Math.max(0, i - LONGEST_FRONT), i)) && format.behind.test(line.slice(i + value.length, i + value.length + 1))) return true
+  }
   return false
 }
 
 // ---------------------------------------------------------------- ours
 
-const UNASKED = NOT_ASKED.map(({ prefix, rest, front }) => new RegExp(`${prefix}(?<=${front}${prefix})${rest}`, 'g'))
-
-export function ownHits(text, { isCurrent = false } = {}) {
+export function ownHits(text) {
   const found = [...privateKeys(text)]
-  if (isCurrent) for (const re of UNASKED) for (const m of text.matchAll(re)) found.push({ rule: OWN_FORMAT, value: m[0], at: m.index })
   if (!found.length) return []
   const lines = text.split('\n')
   let line = 1, next = text.indexOf('\n')

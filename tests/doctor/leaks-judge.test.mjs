@@ -69,8 +69,8 @@ test('a format that begins in the middle of a word is none', () => {
   assert.equal(judge(hit).length, 1)
 })
 
-test('our own: private keys, and in current files the formats that gitleaks is not asked for', () => {
-  const key = privateKey().trim(), lines = key.split('\n'), found = (text, options) => ownHits(text, options).map(({ rule, line, value }) => [rule, line, value])
+test('our own: private keys', () => {
+  const key = privateKey().trim(), lines = key.split('\n'), found = text => ownHits(text).map(({ rule, line, value }) => [rule, line, value])
   assert.deepEqual(found(`a\n${key}\n${key.replace(lines[1], lines[2])}\n`).map(([, line]) => line), [2]) // the second one is no key any more
   assert.deepEqual(found(`a\n${key}\nb\n${key}`).map(([, line]) => line), [2, lines.length + 3])
   // Cut short before a whole one, in a JSON string, and over permission rules.
@@ -79,8 +79,4 @@ test('our own: private keys, and in current files the formats that gitleaks is n
   const rules = found(json({ allow: ['Bash(ls)', ...lines.map(line => `Bash(${line}:*)`)] }))
   assert.deepEqual([rules.length, rules[0][1], rules[0][2]], [1, 4, key])
   assert.deepEqual(found(`${MARK('BEGIN')}\n...\n${MARK('END')}`), [])
-  for (const kind of ['telegram-bot-token', 'google-key', 'aws-key-id']) {
-    assert.deepEqual(found(`x\n"${REAL[kind]}"`, { isCurrent: true }), [['tl-provider-token', 2, REAL[kind]]])
-    assert.deepEqual(found(`x\n"${REAL[kind]}"`), [])
-  }
 })
