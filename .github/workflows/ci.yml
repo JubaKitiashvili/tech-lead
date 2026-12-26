@@ -37,7 +37,7 @@ jobs:
       - run: pip install skillevaluator==1.5.0
       # Grade A is 90 or more. Every skill has to reach it.
       - run: |
-          for skill in . skills/quick skills/loop skills/panel skills/research skills/media; do
+          for skill in . skills/quick skills/loop skills/panel skills/research skills/media skills/doctor; do
             skillevaluator quality-check "$skill" --min-score 90 -r cli -o "$RUNNER_TEMP/skill-reports"
           done
 
@@ -60,4 +60,18 @@ jobs:
           git config --global user.name "ci"
           git config --global user.email "ci@example.invalid"
           git config --global init.defaultBranch main
+      # Without gitleaks the tests of the doctor's secret search are skipped. The sums are those of
+      # gitleaks_8.30.1_checksums.txt in https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1
+      - name: Install gitleaks 8.30.1
+        run: |
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64) build=linux_x64 sum=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb ;;
+            macOS-ARM64) build=darwin_arm64 sum=b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5 ;;
+            *) echo "no checksum here for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
+          esac
+          mkdir "$RUNNER_TEMP/gitleaks" && cd "$RUNNER_TEMP/gitleaks"
+          curl -fsSL --retry 3 -o gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_$build.tar.gz"
+          echo "$sum  gitleaks.tar.gz" | shasum -a 256 -c -
+          tar -xzf gitleaks.tar.gz gitleaks
+          echo "$RUNNER_TEMP/gitleaks" >> "$GITHUB_PATH"
       - run: node --test $(find tests -name '*.test.mjs' | sort)
