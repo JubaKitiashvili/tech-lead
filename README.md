@@ -823,6 +823,11 @@ checked" line each time, or once per project when you can do nothing about it.
 - At most 25 branches get the slow comparison with a remote that has moved on.
   The others are named in a "not checked" line.
 - An ssh name that leads back to this computer counts as another place (silent).
+- The comparison with a remote (`git cherry`) does not look at line numbers. The
+  same change at another place of a file counts as pushed (silent).
+- A version of a file that only a tag in the middle of a branch keeps is not
+  named by itself (silent).
+- Submodules of other worktrees are not looked into (silent).
 
 **What the repository runs by itself, and what a branch changes**
 
@@ -841,8 +846,10 @@ checked" line each time, or once per project when you can do nothing about it.
   and the item says so. Silent: tables in other schemas than `public`, and
   tables that a function creates.
 - Sensitive files are recognised by their names, and only when a commit of this
-  branch changed them. A review that you confirmed holds until one of these
-  files changes, and a renamed branch is asked about once more.
+  branch changed them. The item is about what is committed, and says when some of
+  these files have uncommitted changes. A review that you confirmed holds until a
+  commit changes one of these files or another such file, and a renamed branch is
+  asked about once more.
 
 **Packages and GitHub**
 
@@ -865,6 +872,12 @@ checked" line each time, or once per project when you can do nothing about it.
 
 **Systems and large repositories**
 
+- After you pick an item, the skill uses ordinary git in the project. A filter, a
+  hook or an `fsmonitor` that the project's own git configuration sets runs then,
+  as with any git command.
+- The scan trusts the programs that `PATH` names outside the project. `node`
+  itself is started by `PATH`, so a project folder in front of it could start
+  another `node`.
 - Tested on macOS, and on Ubuntu 24.04 with git 2.43. A repository is refused
   with a message, and nothing in it is scanned, when git is older than 2.40, or
   older than 2.45 and the repository is a partial clone.

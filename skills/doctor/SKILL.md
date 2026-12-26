@@ -37,13 +37,15 @@ when it
 
 - holds no single quote, no line break and no other control character,
 - does not begin with `-` or `+`, and
-- is whole: not masked (`<secret …>`) and not cut (`…`).
+- is whole: not masked (`<secret …>`), not cut (`…`), and without
+  `inexact: true` beside the path, on the item or on its entry in `seen.places`.
+  That says that the real path is not exactly the one shown.
 
 Do not escape a name or change the quotes to make it fit. When it does not fit,
-neither run nor print a command with it: say in words what has to be done and
-leave it to the user. This holds for every command, also for one that is not
-written here, such as `cd`. `next.command` already follows it. Tell it to a
-skill that you hand an item to.
+neither run nor print a command with it, and edit no file by it: say in words
+what has to be done and leave it to the user. This holds for every command, also
+for one that is not written here, such as `cd`. `next.command` already follows
+it. Tell it to a skill that you hand an item to.
 
 ### 1 · Scan
 
@@ -78,7 +80,9 @@ key, a workflow or a lockfile can hold a second secret. Never print, test or use
 a value.
 
 One key is one item, wherever it stands: `path` is one place, `seen.places` has
-the others, and a verdict counts for all of them. Look at every place before you
+the others, and a verdict counts for all of them. With `count` over 1 the item
+stands for several values, and a verdict counts for all of these too. Look at
+every place before you
 dismiss a key as `test-data` or `placeholder`. One place outside the tests, in
 an old version too, is enough to keep the item. Do not dismiss a key for where
 it stands when you do not know every place:
@@ -133,6 +137,7 @@ has nothing in it:
 2. **Items** by class, at most ten in all, numbered through. Each has one plain
    sentence, "Next:" with who does what from `next`, and its id. An item with
    `lastSeen` was not looked at this time: add "not re-checked since <day>".
+   With `lastSeen` on one entry of `seen.places`, say it for that place.
 3. **The rest:** how many more there are in each class (`more`, and what you
    left out over ten), how many of them are in `stale` and so not re-checked,
    and that "show all" lists them. For example: "6 more when convenient, 1 of
@@ -164,7 +169,7 @@ Every scan of this step takes the same `--dir`, group and `--offline` as the
 first one, and every `judge` the same `--dir`. Paths in the answer count from
 the top folder of that repository, so run the commands there.
 
-"Show all" is `scan --all`.
+"Show all" is `scan --all`, with `--quick` when the first scan had it.
 
 A pick is the yes for what that item's "Next:" says, and for nothing more.
 `next.kind` says who acts:
@@ -176,6 +181,18 @@ A pick is the yes for what that item's "Next:" says, and for nothing more.
 | `quick` | `tech-lead:quick` through the Skill tool. It asks before it pushes |
 | `tech-lead` | `tech-lead` through the Skill tool, with stakes `high`; `tech-lead:panel` when a choice that is hard to reverse comes first |
 | `skill` | The skill in `next.skill`, `security-review` for example, through the Skill tool |
+
+**Scan again before you act on a pick,** with `--all`:
+
+- **Before a command that removes, deletes or prunes,** run or give the one of
+  this new answer, and only when the item is there with the same `id` and `rev`
+  and without `lastSeen`. Else say what changed and ask again. After a step of
+  your own on the same item another `rev` is expected. Only a scan without
+  `--quick` looks again at an item that a full scan found: ask before you run it.
+- **Before anyone changes a file,** look for an item about a secret that names the
+  same file in `path` or `seen.places`. Do that one first, or say in the brief
+  that nobody shows the file or its diff. Say it also when this scan cannot
+  tell: after `scan work` or `--quick`, or with `leaks` in `needs_you`.
 
 Hand over the item's sentence, path and line. For a secret, add that no value
 may be shown, by a delegate either.
@@ -194,17 +211,21 @@ may be shown, by a delegate either.
   whether npm may be told names that may be private. After a yes, scan with
   `--allow-npm-names`. The yes is kept for this repository.
 - **"I revoked it", "not used any more", "I accept that":** record it with
-  `judge` as `dismissed` and the matching reason. A secret in an old version
-  stays there after it is revoked, so this is how its item closes.
+  `judge` as `dismissed` and the matching reason. With `count` over 1, ask which
+  values they mean. When it is not all of them, record nothing, leave the item
+  open and say so. A secret in an old version stays there after it is revoked,
+  so this is how its item closes.
 - **A security review of the branch that left nothing open:** record its item
-  (`sensitive-branch`) as `dismissed`, `verified`. It comes back only when
-  another such file changes, not for a new commit to the same files. Say so.
+  (`sensitive-branch`) as `dismissed`, `verified`, with the `rev` from before the
+  review. This is only about what was committed then, so name the uncommitted
+  changes that the item speaks of. Say that it comes back when a commit changes
+  one of these files or another such file, and on another branch.
 
 **Work on a secret without showing it.** Do not use Read, Edit, `cat`, `grep` or
 `git diff` on a file that holds one, and not `git remote -v`, `git remote
 get-url`, `git config --list` or a look into `.git/config` when an address holds
-one: each prints it. Scan again first, because rule and line numbers move, and
-then make the change with a command that prints no part of the secret.
+one: each prints it. Rule and line numbers move, so take them from the new scan,
+and make the change with a command that prints no part of the secret.
 
 Go through `path` and every entry of `seen.places` without `old`: the key is out
 of the files only when it is out of all of them. With `seen.morePlaces`, scan
@@ -229,13 +250,20 @@ It answers with numbers only.
 The address of a remote that holds a key is set anew with `next.command`. When
 the item has none and says to set the address, ask the user for the address
 without a key, never for the old one. The command is then
-`git remote set-url -- '<name>' '<address without a key>'`, with `--push` after
-`set-url` when only the push address holds the key.
+`git remote set-url -- '<name>' '<address without a key>'` for the fetch address,
+and the same with `--push` after `set-url` for the push address. The item says
+which of them holds the key; when it does not, ask. When it names one of several
+addresses, the user edits the settings in a terminal of their own.
 
-A tracked env file leaves git with
-`git --literal-pathspecs rm --cached -- '<path>'` and a line in `.gitignore`; the
-file itself stays. Without `--literal-pathspecs`, a folder called `*` would take
-every such file out of git. Then say which key to revoke, by its kind,
+A tracked env file leaves git with this command and a line in `.gitignore`:
+
+```sh
+test -f '<path>' && git --literal-pathspecs rm --cached -- '<path>'
+```
+
+The file itself stays. When `test` finds no file, the copy in git can be the only
+one: stop and tell the user. Without `--literal-pathspecs`, a folder called `*`
+would take every such file out of git. Then say which key to revoke, by its kind,
 name and place. Taking a key out of a file does not make it safe again if it was
 ever pushed. Never rewrite git history for it.
 
@@ -248,8 +276,11 @@ are still open.
 **For a secret, a gone id is not enough.** The item gets another id when its
 first place is fixed and others are left. The key is out of the files when no
 item for this kind of key has one of its places in `path` or `seen.places`,
-except as an old version. An old version stays, and closes as said above when
-the user has revoked the key.
+except as an old version. When an earlier answer had `seen.morePlaces`, or
+`lastSeen` on the item or a place, you do not know all places: then the key is
+gone only when no open item for this kind of key is left at all, or when the user
+says so. An old version stays, and closes as said above when the user has revoked
+the key.
 
 ## Examples
 
@@ -284,8 +315,9 @@ while and runs many agents.
 Which of these should I do?
 ```
 
-Then "do 1": scan again, take the file out of git, name the key to revoke, scan
-again with `--all`, and report whether any item still names the key or its file.
+Then "do 1": scan again with `--all`, take the file out of git, name the key to
+revoke, scan once more, and report whether any item still names the key or its
+file.
 
 ## Limitations
 
@@ -296,7 +328,8 @@ again with `--all`, and report whether any item still names the key or its file.
 - It does not read the code for vulnerabilities. That is `/security-review` for
   a branch and Claude Security for the whole repository.
 - "Pushed" and "not pushed" are as far as this clone knows, without a fetch.
-- It sees one repository, and of the working files only this worktree's.
+- It sees one repository. Secrets are looked for in the working files of this
+  worktree only, old uncommitted changes in every worktree.
 
 ## Troubleshooting
 
