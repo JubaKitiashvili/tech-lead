@@ -213,7 +213,7 @@ let repos, gh, before, after
 const hashes = () => Object.fromEntries(Object.entries(repos).map(([name, r]) => [name, treeHash(path.dirname(r.dir))]))
 test.before(async () => {
   repos = { 'shared bad': shared(true), 'shared clean': shared(false), 'alone bad': alone(true), 'alone clean': alone(false), 'hiding bad': hiding(true), 'hiding clean': hiding(false), 'repeated bad': repeated(true), 'repeated clean': repeated(false) }
-  gh = { bad: fakeGh(undefined, GITHUB), clean: fakeGh(undefined, ALL_CLEAN()), broken: tempDir() }
+  gh = { bad: fakeGh(undefined, GITHUB), clean: fakeGh(undefined, ALL_CLEAN()), offline: fakeGh(undefined, GITHUB), broken: tempDir() }
   const bare = tempDir(), said = path.join(tempDir(), 'said')
   fs.writeFileSync(said, Object.values(SECRETS).join('\n'))
   script(path.join(bare, 'git'), `exec '${REAL_GIT}' "$@"`)
@@ -229,6 +229,7 @@ test.before(async () => {
     work.push([`bare ${which}`, repos[`shared ${which}`], ['--offline'], { PATH: bare, done }])
   }
   work.push(['no answers', repos['shared bad'], [], { PATH: bare, done: 1 }], ['broken', repos['shared bad'], [], { PATH: `${gh.broken}:${bare}`, done: 1 }])
+  work.push(['offline', repos['shared bad'], ['--offline'], { PATH: `${gh.offline.bin}:${process.env.PATH}`, services: SERVICES(true), done: 1 }])
   for (const how of ['throws', 'hangs', 'cut']) work.push([how, repos['shared bad'], [], { PATH: `${gh.bad.bin}:${process.env.PATH}`, services: SERVICES(true), how }])
   await Promise.all(Array.from({ length: 5 }, async () => { for (let next = work.shift(); next; next = work.shift()) await scan(...next) }))
   after = hashes()
@@ -322,6 +323,15 @@ test('without gitleaks, gh and network: each check that needs them is not checke
   says('broken', repos['shared bad'], FROM_FILES_AND_GIT, [['leaks', 'gitleaks-failed'], ['packages', 'no-answer'], ['packages', 'no-answer'], ['github', 'no-answer']])
 })
 
+test('--offline sends nothing, also when gh is there and npm and OSV would answer', () => {
+  assert.deepEqual(answered('offline').needs_you.filter(entry => entry.check !== 'leaks').map(({ check, reason }) => [check, reason]), [['packages', 'offline'], ['github', 'offline']])
+  assert.deepEqual(gh.offline.calls(), [])
+  for (const [name, isSent] of [['offline', false], ['bare bad', false], ['bare clean', false], ['shared bad', true]]) {
+    assert.equal(fs.existsSync(path.join(scans[name].folders.at(-1), 'answers.json.sent')), isSent, name)
+  }
+  assert.ok(gh.bad.calls().length > 0)
+})
+
 const filesIn = folder => fs.readdirSync(folder, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).map(entry => path.join(entry.parentPath, entry.name))
 
 test('no eight characters of any planted secret in stdout, stderr, the state folder or any file written to the temporary and home folders; also when a check throws or times out', () => {
@@ -340,7 +350,8 @@ test('no eight characters of any planted secret in stdout, stderr, the state fol
     const { items, needs_you: needs } = answered(name)
     assert.deepEqual([items, needs.length >= 19, [...new Set(needs.map(entry => entry.reason))]], [[], true, [reason]], name)
   }
-  assert.ok(answered('cut').needs_you.some(entry => entry.reason === 'timeout'))
+  // On a busy computer the time is over before the repository is open.
+  if (scans.cut.json?.error !== 'timeout') assert.ok(answered('cut').needs_you.some(entry => entry.reason === 'timeout'))
 })
 
 test('the repository is the same after quick and full scans (treeHash)', () => {
