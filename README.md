@@ -53,7 +53,7 @@ its context or usage:
 | `/tech-lead:panel <decision>` | Runs one decision through the two-seat panel | One choice that is expensive to reverse: datastore, data model, public API, migration, security design, or a major dependency |
 | `/tech-lead:research <subject>` | Runs multi-lane research, then fact-checks every lane against primary sources | Vetting a library, tool, model, repo, or dataset before you adopt it |
 | `/tech-lead:media <url-or-path>` | Read-only multimodal observation via Gemini (`agy` subscription): watches video + audio, compares screenshots, or reads heavy PDFs into a typed JSON report | YouTube tech talks/demos, UI bug screen recordings, audio meetings, before/after or Figma-vs-build visual diffs |
-| `/tech-lead:doctor [security\|work]` | Scans the current project without changing it and prints one short ranked list with the next step for each item | A health check: secrets saved where they should not be, risky files, vulnerable packages, and work that exists only on this machine |
+| `/tech-lead:doctor [security\|work]` | Scans the current project without changing it and prints one short ranked list with the next step for each item | A health check: secrets saved where they should not be, risky files, vulnerable packages, and work that exists only on this computer |
 | `/tech-lead:loop [project-path]` | Runs one iteration of a backlog executor, driven by a `.tech-lead/` spine | Working through a project backlog unattended, with brakes and human gates. It keeps working and gets fixes, but no new features; for a simple unattended run use Claude Code's `/goal` |
 
 The skill descriptions trigger on the task type too, so a request such as "add
@@ -88,7 +88,8 @@ slash command. For stricter always-on routing, see
   - argent, for quick's on-device check of React Native UI;
   - `agy` (Google Antigravity CLI, signed in on a Google AI subscription),
     plus `yt-dlp` and `ffmpeg` with `ffprobe`, for `/tech-lead:media`;
-  - `gitleaks` 8.30.1 or later (`brew install gitleaks`), for the secrets that
+  - `gitleaks` 8.30.1 or later (`brew install gitleaks`, or from its
+    [releases](https://github.com/gitleaks/gitleaks/releases)), for the secrets that
     `/tech-lead:doctor` looks for in files and old versions. The doctor itself
     needs git 2.40 or newer, and uses `gh` for what GitHub knows. Without
     `gitleaks` or `gh` its report says what was not checked;
@@ -710,7 +711,7 @@ for each. Then it stops, and you pick.
     tracks, remote addresses, and variables that ship to the browser or the app;
   - secrets in the files of the project and in every old version that git holds
     (needs `gitleaks`);
-  - what the repository can start on your machine by itself, and GitHub Actions
+  - what the repository can start on your computer by itself, and GitHub Actions
     workflows that text from outside can steer;
   - Supabase tables that the migrations create without row-level security;
   - packages with a known vulnerability, from the lockfiles of npm, pnpm and uv;
@@ -722,14 +723,23 @@ for each. Then it stops, and you pick.
   uncommitted changes, stashes, left-over worktrees, and an unfinished
   `/tech-lead` plan.
 - **How urgent a secret is depends on where it is.** In a public repository it
-  is urgent, in a private one important, and one that never left this machine
+  is urgent, in a private one important, and one that never left this computer
   can wait.
+- **One key is one item,** however many files and old versions hold it. Your
+  verdict counts for all of these places, and the item comes back when a place
+  or a key is new.
+- **Vulnerable packages:** one that your project names itself is an item. All
+  that other packages bring in are one item for each lockfile and workspace
+  project, with the three worst by name; ask for the rest. It comes back when a
+  new advisory joins it. Malware is always an item of its own. The next step
+  names the command for the update. For Python the second one is `uv sync`, which
+  can also remove extras and groups that you installed by hand.
 - **It only reads.** The scan writes nothing into the project, runs none of its
   code, starts no agent, and prints no secret: the report names its kind, the
   variable and the line.
 - **What was not checked is said,** with what you can do about it. It is never
   shown as fine.
-- **What leaves your machine:** names and versions of packages go to the npm
+- **What leaves your computer:** names and versions of packages go to the npm
   registry and, for Python, to [OSV](https://osv.dev). A name whose origin the
   lockfile does not state is sent only after your yes. `gh` asks GitHub about
   the GitHub repositories your remotes point to. No file content is sent by the scan; the report itself is
@@ -762,10 +772,16 @@ checked" line each time, or once per project when you can do nothing about it.
 - Not searched, silent: commit messages, files that git ignores (except Claude
   settings, `.mcp.json`, and variables with a public prefix in env files), and
   versions that no branch, tag, stash or reflog holds any more.
-- In old versions, a password without a known form is found only in a few
-  places, such as an address or a `name` with its `value` behind it. A
-  `DB_PASSWORD=...` in a deleted `.env` is not (silent). Keys with a known form
-  are found in old versions too.
+- Keys with a known form are found in old versions too. A password without one is
+  found there in env files, and else only in a few places, such as an address or a
+  `name` with its `value` behind it. A `password: ...` in a deleted settings file
+  is not (silent).
+- git names one path for each old text. When a deleted env file had an exact copy
+  under another name, git may name that one, and its passwords are not found
+  (silent).
+- Secrets in installed packages that git tracks, such as `node_modules`, are
+  counted in one line, a real key too. So is a key in a deleted file of your own
+  when the same file was also in such a folder.
 - A private key wrapped in base64 or written with `\u` escapes is not found, nor
   is a value that stands before its name in a list of names and values (silent).
 - An app password of Google (four groups of four letters) is recognised only
@@ -778,7 +794,7 @@ checked" line each time, or once per project when you can do nothing about it.
 - Whether a key was pushed is known only from this clone. git forgets its own
   notes after 30 to 90 days, and a branch that was pushed without `-u` and then
   deleted on the remote leaves no trace. Such a key is still an item, but it is
-  rated as if it had never left your machine. After `git remote set-url`, the
+  rated as if it had never left your computer. After `git remote set-url`, the
   old records count for the new address.
 
 **Work at risk**
@@ -796,7 +812,7 @@ checked" line each time, or once per project when you can do nothing about it.
   files that begin with the same licence and imports, can mislead this rule.
 - At most 25 branches get the slow comparison with a remote that has moved on.
   The others are named in a "not checked" line.
-- An ssh name that leads back to this machine counts as another place (silent).
+- An ssh name that leads back to this computer counts as another place (silent).
 
 **What the repository runs by itself, and what a branch changes**
 
@@ -823,6 +839,9 @@ checked" line each time, or once per project when you can do nothing about it.
   without a lockfile, are named once as not checked.
 - npm says little about prereleases, and the report says so once. Packages that
   only development uses are counted in one line, except malware.
+- When a package in the item of those that others bring in can no longer be asked
+  about, because it now comes from another registry, the whole item stays open
+  with its old text, also when the rest is fixed. A "not checked" line says so.
 - A private registry that is set only in npm's built-in `npmrc`, inside npm's
   own folder, is not seen (silent). If you have one, do not say yes when the
   doctor asks to send names of unknown origin.
@@ -833,8 +852,11 @@ checked" line each time, or once per project when you can do nothing about it.
 - When GitHub names the `package.json` of a workspace and the doctor the
   lockfile above it, one vulnerability can appear twice.
 
-**Large repositories**
+**Systems and large repositories**
 
+- Tested on macOS, and on Ubuntu 24.04 with git 2.43. A repository is refused
+  with a message, and nothing in it is scanned, when git is older than 2.40, or
+  older than 2.45 and the repository is a partial clone.
 - A quick scan ends after 10 seconds and a full one after 60. What was not
   finished is a "not checked" line, for example how many old versions were
   searched, and earlier items stay open.
@@ -842,13 +864,14 @@ checked" line each time, or once per project when you can do nothing about it.
   time.
 - In a shallow clone only the downloaded history is searched, which is said once.
 - A git folder with more than 50,000 folders, or one that takes over 3 seconds to
-  look through, is refused with a message, and nothing is scanned. The same
-  holds for git before 2.40 (2.45 for a partial clone), and for a git folder
-  with links to other places.
+  look through, is refused in the same way, and so is one with links to other
+  places.
 - In a repository with a split index, git itself renews the date of its
   `sharedindex` file when anything reads it. The content stays the same.
 
-<!-- MEASURED-TIMES: the measured times of quick and full scans go here. -->
+Measured on 117 real repositories: a quick scan usually took 0.8 s, nine of ten
+took less than 4 s, and the longest 8 s. A full scan usually took 3 s, nine of
+ten less than 24 s, and the longest 36 s. No repository was changed.
 
 ## Loop mode
 
