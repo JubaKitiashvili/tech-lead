@@ -186,7 +186,8 @@ test('no setting changes what the doctor reads', async t => {
     assert.equal(plain.status, 0, plain.stderr)
     r.git('config', key, value)
     assert.equal(await readGit(dir, args), before, `${key} = ${value}`)
-    assert.notEqual(plainGit(dir, args).stdout, plain.stdout, `${key} = ${value} changes the answer of plain git`)
+    // cherry of git 2.43 does not obey this one, that of 2.54 does; those between were not tried.
+    if (key !== 'core.bigFileThreshold' || gitHas(2, 54)) assert.notEqual(plainGit(dir, args).stdout, plain.stdout, `${key} = ${value} changes the answer of plain git`)
     r.git('config', '--unset', key)
   }
 })
