@@ -52,22 +52,21 @@ async function gitleaksIsMissing(ctx) {
 
 // {state, hits, healthy, isWhole, isCurrent, versionsOf, isListed}
 async function searched(ctx, from, { deadline, isCurrent = false }) {
-  const own = [], keys = new Set(), cores = os.availableParallelism()
+  const own = new Map(), cores = os.availableParallelism()
   async function* all() {
     for await (const { text, ...source } of from.texts) {
       for (const hit of ownHits(text)) {
-        // A key is in many versions of its file; the first one is enough.
+        // A key is in many versions of its file. One hit is enough, but each version counts: it can be the one that was pushed.
         const key = `${ctx.hash(hit.value)} ${source.path}`
-        if (keys.has(key)) continue
-        keys.add(key)
-        own.push({ ...hit, source })
+        if (!own.has(key)) own.set(key, { ...hit, source, oids: [] })
+        if (source.oid) own.get(key).oids.push(source.oid)
       }
       yield { ...source, text }
     }
   }
   const run = (args, { vars, ...options }) => ctx.tool('gitleaks', args, { ...options, env: { ...childEnv(ctx.env, ctx.repo.roots), ...vars } })
   const { hits, healthy, finished } = await searchTexts(all(), { run, processes: cores < 7 ? Math.max(1, cores - 2) : 5, deadline, endMs: ANSWER_MS, generic: isCurrent })
-  return { ...from, isCurrent, healthy, isWhole: finished && from.state.isWhole !== false, hits: [...own, ...hits] }
+  return { ...from, isCurrent, healthy, isWhole: finished && from.state.isWhole !== false, hits: [...own.values(), ...hits] }
 }
 
 // ---------------------------------------------------------------- judging
@@ -87,7 +86,7 @@ async function judgeAll(ctx, ...searches) {
         // The name of a current file is known. One old version can have had several.
         if (!isFit && search.isCurrent) continue
         const judged = hit.rule === 'private-key' ? [{ kind: 'private-key', certainty: 'certain', value: hit.value, needle: hit.value }] : judgeHit(hit, { lines: lines.get(source), now: ctx.now, budget })
-        for (const one of judged) (isFit ? fits : others).push({ hash: ctx.hash(one.value), hit: { ...one, line: hit.line }, needle: one.needle, line: hit.line, oid: source.oid, allowComment: Boolean(hit.allowComment), oids: new Set(source.oid ? [source.oid] : []) })
+        for (const one of judged) (isFit ? fits : others).push({ hash: ctx.hash(one.value), hit: { ...one, line: hit.line }, needle: one.needle, line: hit.line, oid: source.oid, allowComment: Boolean(hit.allowComment), oids: new Set(hit.oids ?? (source.oid ? [source.oid] : [])) })
       }
       for (const one of withoutParts(fits)) add(search.found, source.path, one)
       for (const one of others) add(search.unclear, source.path, one)
@@ -144,7 +143,14 @@ async function placeAll(ctx, files, history) {
   let isWhole = await inTime(ctx, async deadline => {
     for await (const { oid, path, bytes } of texts.blobs(ctx, wanted, deadline)) {
       const text = bytes?.toString('utf8') ?? ''
-      for (const one of byPath.get(path)) if (text.includes(one.needle)) one.oids.add(oid)
+      let keys
+      for (const one of byPath.get(path)) {
+        // A key can have other line breaks or escapes in each version.
+        const isThere = text.includes(one.needle) || (one.hit.kind === 'private-key' && (keys ??= new Set(ownHits(text).map(hit => ctx.hash(hit.value)))).has(one.hash))
+        // Not found where it came from (in base64, or escaped): then nobody can say which other versions hold it.
+        if (!isThere && one.oids.has(oid)) one.isHidden = true
+        if (isThere) one.oids.add(oid)
+      }
     }
   })
   const places = new Map()
@@ -157,7 +163,7 @@ async function placeAll(ctx, files, history) {
   }) && isWhole && history.isListed()
   for (const values of byPath.values()) for (const one of values) {
     const own = [...one.oids].map(oid => places.get(oid)).filter(Boolean), on = [...new Set(own.flatMap(place => place.on))]
-    Object.assign(one, { on, unsure: own.some(place => place.unsure) || (ctx.repo.remotes.length > 0 && !isWhole && !on.length) })
+    Object.assign(one, { on, unsure: own.some(place => place.unsure) || (ctx.repo.remotes.length > 0 && (Boolean(one.isHidden) || (!isWhole && !on.length))) })
   }
 }
 

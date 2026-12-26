@@ -269,6 +269,22 @@ test('a key that was pushed in an earlier version and is in a later one that was
   assert.deepEqual([f.values[0].on, f.values[0].seen.versions], [['example-org/demo'], 2])
 })
 
+test('a key with other line breaks in the version that was pushed; a value that is only there in base64', NEEDS, async t => {
+  const r = makeRepo(t, { files: { 'k.txt': privateKey() } })
+  pushed(r, URL)
+  r.write('k.txt', privateKey().replaceAll('\n', '\r\n')); r.commit('not pushed')
+  for (const isGone of [false, true]) {
+    if (isGone) { r.git('rm', '-q', 'k.txt'); r.commit('gone') }
+    const { findings: [f] } = await open(t, r)
+    assert.deepEqual([f.values[0].on, f.values[0].seen.versions, OLD(f)], [['example-org/demo'], 2, isGone])
+  }
+  const packed = `data: ${Buffer.from(holds(token())).toString('base64')}\n`, s = makeRepo(t, { files: { a: packed } })
+  pushed(s, URL)
+  s.write('a', `more\n${packed}`); s.commit('not pushed')
+  const { findings: [f] } = await open(t, s)
+  assert.deepEqual([f.path, f.values[0].unsure], ['a', true])
+})
+
 test('a token of which one rule takes less than another is one value, and the whole of it', NEEDS, async t => {
   const long = ['gh', 'p_', made(44, 'long')].join('')
   const { findings } = await open(t, makeRepo(t, { files: { a: holds(long) } }))
