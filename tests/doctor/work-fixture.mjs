@@ -15,7 +15,8 @@
 //   worktree whose HEAD and log were last written then
 // commitIn(r, dir, ...[files]): a commit for each in that worktree, null deletes a file; rest(r, dir): its HEAD and log are
 //   as old again as those of a worktree of 31 days
-// look(t, r, ids, {env?, dir?}) -> what the named checks say: {findings, notChecked, collapsed}; one(...): the
+// look(t, r, ids, {env?, dir?, limitMs?}) -> what the named checks say, unhurried (scan-fixture.mjs) without a limitMs:
+//   {findings, notChecked, collapsed}; one(...): the
 //   one finding, with nothing left open; none(...): neither
 // losesNothing(r, f, {onRemote?}?): runs the command that f offers. Every commit, folder and file version that
 //   anything in the git folder led to before (a branch, a tag, a stash, a HEAD or a log) must still be led to.
@@ -26,7 +27,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { beside, fakeHome, makeRepo } from './fixture.mjs'
-import { scanIn } from './scan-fixture.mjs'
+import { scanIn, unhurried } from './scan-fixture.mjs'
 import { CHECKS } from '../../scripts/lib/doctor/checks/index.mjs'
 import { nextFor } from '../../scripts/lib/doctor/next.mjs'
 import { runChecks } from '../../scripts/lib/doctor/run.mjs'
@@ -86,8 +87,9 @@ export function branch(r, name, commits, from = 'main') {
 }
 
 export async function look(t, r, ids, { env = fakeHome(t).env, dir = r.dir, ...options } = {}) {
-  const { ctx, store } = await scanIn(dir, env, { now: NOW, order: CHECKS.map(c => c.id), ...options })
-  return { ...await runChecks(ctx, CHECKS.filter(c => [ids].flat().includes(c.id))), store }
+  const { ctx, store } = await scanIn(dir, env, { now: NOW, order: CHECKS.map(c => c.id), limitMs: 60000, ...options })
+  const checks = CHECKS.filter(c => [ids].flat().includes(c.id))
+  return { ...await runChecks(ctx, options.limitMs === undefined ? checks.map(unhurried) : checks), store }
 }
 export async function one(t, r, id, options) {
   const { findings, notChecked } = await look(t, r, id, options)

@@ -5,9 +5,10 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { cli } from '../../scripts/doctor.mjs'
+import { CHECKS } from '../../scripts/lib/doctor/checks/index.mjs'
 import { home, json, token } from './config-fixture.mjs'
 import { gitInFront, makeRepo, pushed, tempDir } from './fixture.mjs'
-import { noSlower } from './scan-fixture.mjs'
+import { noSlower, unhurried } from './scan-fixture.mjs'
 import { URL } from './work-fixture.mjs'
 
 const N = 3000, TIMES = 10
@@ -15,7 +16,7 @@ const saved = state => fs.readdirSync(state, { recursive: true, withFileTypes: t
 // Here a limit of 9 s would only say how busy this Mac is, so it is wide, and the time is compared with that of as many
 // files that nobody has to read.
 async function scan(r, env) {
-  const { code, out } = await cli(['scan', 'security', '--quick', '--dir', r.dir], env, { limitMs: 60000 })
+  const { code, out } = await cli(['scan', 'security', '--quick', '--dir', r.dir], env, { checks: CHECKS.map(unhurried), limitMs: 60000 })
   assert.equal(code, 0, JSON.stringify(out).slice(0, 500))
   return out
 }

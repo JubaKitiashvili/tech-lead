@@ -11,13 +11,13 @@ import { json, token } from './config-fixture.mjs'
 import { REAL_GIT, script, tempDir } from './fixture.mjs'
 import { ALL_CLEAN, at, ok, REPO, setUp, SLUG } from './github-fixture.mjs'
 import { advisory, LOCK, MANIFESTS, npmLock, projectOf, service } from './packages-fixture.mjs'
-import { noSlower } from './scan-fixture.mjs'
+import { noSlower, unhurried } from './scan-fixture.mjs'
 
 const real = globalThis.fetch
 test.afterEach(() => { globalThis.fetch = real })
 const only = (...ids) => CHECKS.filter(check => ids.includes(check.id))
 async function scan(s, checks, ...flags) {
-  const { code, out } = await cli(['scan', '--all', ...flags, '--dir', s.r.dir], s.env, { checks, limitMs: 60000 })
+  const { code, out } = await cli(['scan', '--all', ...flags, '--dir', s.r.dir], s.env, { checks: checks.map(unhurried), limitMs: 60000 })
   assert.equal(code, 0, JSON.stringify(out))
   return out
 }

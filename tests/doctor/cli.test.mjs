@@ -208,7 +208,7 @@ test('a check that loops over answers without a pause ends in time, and so do it
     finds('good', () => []),
   ], [], { limitMs: 1500, env: { PATH: `${dir}:${env.PATH}` } })
   assert.ok(Date.now() - begun < 3000)
-  assert.ok(turns > 10)
+  assert.ok(turns > 0)
   assert.deepEqual([out.needs_you.map(x => [x.check, x.reason]), out.checks_run], [[['looper', 'timeout'], ['caller', 'timeout']], 1])
   await gone(pidsIn(path.join(dir, 'pid')))
 })

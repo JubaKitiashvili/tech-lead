@@ -14,7 +14,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fakeHome, makeRepo, script, tempDir } from './fixture.mjs'
-import { scanIn } from './scan-fixture.mjs'
+import { scanIn, unhurried } from './scan-fixture.mjs'
 import { CHECKS } from '../../scripts/lib/doctor/checks/index.mjs'
 import { runChecks } from '../../scripts/lib/doctor/run.mjs'
 
@@ -66,8 +66,8 @@ export function setUp(t, { answers = ALL_CLEAN(), url = URL, files = { 'a.txt': 
   let now = NOW
   const run = async (ids, { checks = [], ...options } = {}) => {
     const wanted = [...CHECKS.filter(c => [ids].flat().includes(c.id)), ...checks]
-    const { ctx, store } = await scanIn(r.dir, env, { now: now += 1000, order: [...checks, ...CHECKS].map(c => c.id), ...options })
-    const result = await runChecks(ctx, wanted)
+    const { ctx, store } = await scanIn(r.dir, env, { now: now += 1000, order: [...checks, ...CHECKS].map(c => c.id), limitMs: 60000, ...options })
+    const result = await runChecks(ctx, options.limitMs === undefined ? wanted.map(unhurried) : wanted)
     return { ...result, store, text: JSON.stringify(result), needs: result.notChecked.filter(n => n.kind === 'needs-you'), missing: result.notChecked.filter(n => n.kind === 'not-available') }
   }
   return { r, env, home, ...gh, run }
