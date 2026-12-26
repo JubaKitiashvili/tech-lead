@@ -12,6 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { tempFile } from '../../../scripts/lib/atomic.mjs'
 import { jsonStrings } from '../../../scripts/lib/doctor/checks/config-common.mjs'
+import { isInside } from '../../../scripts/lib/doctor/exec.mjs'
 import { findRoots, readGit } from '../../../scripts/lib/doctor/git-read.mjs'
 
 class Stop extends Error {
@@ -88,11 +89,26 @@ function foldersHere() {
   try { return findRoots(process.cwd()) } catch { throw new Stop(3, 'the git folder of the current folder could not be read') }
 }
 
+const isThere = file => { try { return Boolean(fs.lstatSync(file)) } catch (e) { return e.code !== 'ENOENT' && e.code !== 'ENOTDIR' } }
+
+// file, unless a link in the project leads out of it: the numbers are for the project's file, and the one at the end can be
+// the owner's. The project is each repository on the way to the file as it is written, because the link can lead into
+// another one, and the current folder when that is in none. How the project itself is reached does not matter. A path
+// that goes through neither is a file of the owner, named in full.
+function insideProject(file) {
+  const above = [], cwd = fs.realpathSync(process.cwd())
+  for (let dir = path.dirname(file); dir !== above.at(-1); dir = path.dirname(dir)) above.push(dir)
+  const isRepo = dir => isThere(path.join(dir, '.git')), isHere = dir => { try { return fs.realpathSync(dir) === cwd } catch { return false } }
+  const at = above.findIndex(isHere), projects = above.filter(isRepo)
+  if (at !== -1 && !above.slice(at).some(isRepo)) projects.push(above[at])
+  if (!projects.every(dir => isInside(file, [dir]))) throw new Stop(3, 'the path leads out of the project through a link')
+  return file
+}
+
 // ~/ is the home folder, but a project can hold a folder of that name, and then nobody knows which one is meant.
 function fileOf(name, here) {
-  if (!name.startsWith('~/')) return path.resolve(name)
-  const isThere = folder => { try { return Boolean(fs.lstatSync(path.join(folder, name))) } catch (e) { return e.code !== 'ENOENT' && e.code !== 'ENOTDIR' } }
-  if ([process.cwd(), ...here].some(isThere)) throw new Stop(3, 'the project has a folder named ~ with such a file; write ./~/ for that one, or the whole path for the one in the home folder')
+  if (!name.startsWith('~/')) return insideProject(path.resolve(name))
+  if ([process.cwd(), ...here].some(folder => isThere(path.join(folder, name)))) throw new Stop(3, 'the project has a folder named ~ with such a file; write ./~/ for that one, or the whole path for the one in the home folder')
   return path.join(os.homedir(), name.slice(2))
 }
 

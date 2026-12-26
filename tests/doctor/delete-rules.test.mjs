@@ -159,6 +159,46 @@ test('a project with a folder named ~: the file in the home folder is not taken 
   assert.equal(run(r.dir, [own, 'allow', '1'], env).status, 0)
 })
 
+test('a link in the project that leads out of it: nothing is changed, whatever holds the file at its end', t => {
+  const text = json(settings(upTo(3)))
+  for (const isTracked of [false, true]) {
+    const owner = isTracked ? makeRepo(t, { files: { 'settings.json': text } }).dir : tempDir(t), own = path.join(owner, 'settings.json')
+    fs.writeFileSync(own, text)
+    const folderLink = r => { fs.rmSync(path.join(r, '.claude'), { recursive: true, force: true }); fs.symlinkSync(owner, path.join(r, '.claude')) }
+    const fileLink = r => { fs.rmSync(path.join(r, FILE), { force: true }); fs.symlinkSync(own, path.join(r, FILE)) }
+    for (const link of [folderLink, fileLink]) {
+      const repo = makeRepo(t, { files: { [FILE]: text, 'sub/a': 'a' } }).dir, { dir: plain } = folder(t, text)
+      link(repo); link(plain)
+      for (const [cwd, name] of [[repo, FILE], [path.join(repo, 'sub'), `../${FILE}`], ['/', path.join(repo, FILE)], [plain, FILE]]) {
+        const r = run(cwd, [name, 'allow', '2'])
+        assert.deepEqual([r.status, r.out], [3, 'not changed: the path leads out of the project through a link'], `${link.name} ${name}`)
+      }
+    }
+    assert.equal(fs.readFileSync(own, 'utf8'), text)
+  }
+})
+
+test('a project that is opened through a link, and a link that stays in the project', t => {
+  const text = json(settings(upTo(3))), after = settings([rule(1), rule(3)])
+  for (const inRepo of [true, false]) {
+    for (const nameOf of [() => FILE, link => path.join(link, FILE)]) {
+      const dir = inRepo ? makeRepo(t, { files: { [FILE]: text } }).dir : folder(t, text).dir, link = path.join(tempDir(t), 'link')
+      fs.symlinkSync(dir, link)
+      assert.match(run(link, [nameOf(link), 'allow', '2']).out, /^1 deleted, 2 left/)
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, FILE), 'utf8')), after)
+    }
+  }
+  const r = makeRepo(t, { files: { 'agents/settings.json': text } })
+  fs.symlinkSync('agents', path.join(r.dir, '.claude'))
+  assert.match(run(r.dir, [FILE, 'allow', '2']).out, /^1 deleted, 2 left/)
+})
+
+test('a file of the owner that is named in full may lie behind a link', t => {
+  const r = makeRepo(t, { files: { a: 'a' } }), { dir } = folder(t, json(settings(upTo(3)))), config = path.join(tempDir(t), 'config')
+  fs.symlinkSync(path.join(dir, '.claude'), config)
+  assert.match(run(r.dir, [path.join(config, 'settings.json'), 'allow', '2']).out, /^1 deleted, 2 left/)
+})
+
 // ---------------------------------------------------------------- nothing of the repository runs
 
 test('a staged copy that this clone does not hold is not fetched', t => {
