@@ -65,9 +65,21 @@ test('not healthy: exit 0, exit 1, 126, killed, broken JSON, only the first word
   assert.equal((await search(texts, { env: fakeGitleaks(t, ALIVE()) })).healthy, true)
   const answers = {
     'exit 0': ALIVE().replace('exit 9', 'exit 0'), 'exit 1': 'exit 1', 126: 'cat >/dev/null; exit 126', killed: 'kill -9 $$', 'no JSON': 'cat >/dev/null; echo "["; exit 9', 'an object': 'cat >/dev/null; echo "{}"; exit 9',
-    'nothing found': 'cat >/dev/null; echo "[]"; exit 9', 'the first word': ALIVE().replace('$2 $2', '$1 $1'), 'one line off': ALIVE().replace('$2 $2', '$(($2 + 1)) $2'),
+    'nothing found': 'cat >/dev/null; echo "[]"; exit 9', 'the first word': ALIVE().replace('$2 $2', '$1 $1'), 'one line off': ALIVE().replace('$2 $2', '$(($2 + 1)) $2'), 'one line off at the beginning': ALIVE().replace('$1 $1', '$(($1 + 1)) $1'),
   }
   for (const [name, body] of Object.entries(answers)) assert.equal((await search(texts, { env: fakeGitleaks(t, body) })).healthy, false, name)
+})
+
+test('a disk image, a hit that takes in two texts, and a hash beside the name of a service', NEEDS, async t => {
+  // It looks for this sign at byte 32,769 only; one of the five begins there.
+  for (let i = 0; i < 5; i++) {
+    const { hits, healthy } = await search([`${'x'.repeat(i)}${Array.from({ length: 100 }, (_, n) => `${String(n).padStart(5)}${'CD001'.repeat(99)}\n`).join('')}k = "${token()}"\n`])
+    assert.deepEqual([healthy, values({ hits })], [true, [token()]], `${i}`)
+  }
+  const over = '{"RuleID":"r","StartLine":523,"EndLine":530,"Match":"v","Secret":"v"},'
+  const { healthy, hits } = await search(['a\n', { path: 'b', text: 'b\n'.repeat(9) }], { env: fakeGitleaks(t, ALIVE(over)) })
+  assert.deepEqual([healthy, hits], [true, []])
+  assert.deepEqual((await search([`sourcegraph at ${made(40, 'commit', '0123456789abcdef')}\n`])).hits, [])
 })
 
 test('one of five processes fails: not healthy, and what the others found is there', async t => {

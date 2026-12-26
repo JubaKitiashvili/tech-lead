@@ -159,7 +159,7 @@ function answerOf({ map }, result) {
     const before = Match.slice(0, Math.max(0, Match.lastIndexOf(Secret))).split('\n').length - 1
     return [{ source: at.source, rule: RuleID.startsWith(OWN_FORMAT) ? OWN_FORMAT : RuleID, line: at.line + before, value: Secret, match: Match, allowComment: at.allowComment }]
   })
-  return { hits, healthy: result.code === 9 && words.length === 2 && words[0] === FIRST_WORD && words[1] === map.height() + 1 }
+  return { hits, healthy: result.code === 9 && words[0] === FIRST_WORD && words[1] === map.height() + 1 }
 }
 
 // Two windows of a long line, or two pieces, can give the same hit. The same value in another place is another hit: what

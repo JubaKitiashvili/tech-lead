@@ -1,0 +1,264 @@
+// The check `leaks`: secrets in the files of this checkout and in every old version, with the real gitleaks.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { generateKeyPairSync } from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { json, kinds, made, noLeak, password, privateKey, token } from './config-fixture.mjs'
+import { beside, deletedBranch, fakeHome, makeRepo, pushed } from './fixture.mjs'
+import { NEEDS, REAL } from './leaks-fixture.mjs'
+import { doctor } from './scan-fixture.mjs'
+import { look as lookFor, next, URL } from './work-fixture.mjs'
+
+const look = (t, r, options) => lookFor(t, r, 'leaks', { limitMs: 90000, ...options })
+const holds = value => `k = "${value}"\n`
+const OLD = f => f.target.name === 'history'
+// [path, old or not, line, how many values] of each finding, sorted
+const short = ({ findings }) => findings.map(f => `${f.path} ${OLD(f) ? 'old' : 'now'} ${f.line} ${f.count}`).sort()
+async function open(t, r, options) {
+  const found = await look(t, r, options)
+  assert.deepEqual(found.notChecked, [], 'nothing is left open')
+  return found
+}
+
+// A deleted file, a merge resolution, both stash entries, staged only, a link that became a file, behind -diff.
+function sevenPlaces(t) {
+  const r = makeRepo(t, { files: { a: 'a\n', '.gitattributes': 'hidden* -diff\n', hidden: 'x\n' } }), at = file => path.join(r.dir, file)
+  r.write('deleted', holds(token(1))); r.commit('1'); r.git('rm', '-q', 'deleted'); r.commit('gone')
+  r.git('checkout', '-q', '-b', 'side'); r.write('a', 'side\n'); r.commit('side'); r.git('checkout', '-q', 'main'); r.write('a', 'main\n'); r.commit('main')
+  assert.throws(() => r.git('merge', '-q', 'side'))
+  r.write('a', holds(token(2))); r.commit('merged'); r.write('a', 'a\n'); r.commit('clean')
+  fs.symlinkSync('a', at('link')); r.commit('link'); fs.rmSync(at('link')); r.write('link', holds(token(6))); r.commit('file'); r.git('rm', '-q', 'link'); r.commit('no link')
+  r.write('hidden', holds(token(7))); r.commit('hidden'); r.write('hidden', 'x\n'); r.commit('no more')
+  r.write('a', holds(token(3))); r.git('add', 'a'); r.write('a', holds(token(4))); r.git('stash', 'push', '-q')
+  r.write('staged', holds(token(5))); r.git('add', 'staged'); fs.rmSync(at('staged'))
+  return r
+}
+const SEVEN = ['a old 1 3', 'deleted old 1 1', 'hidden old 1 1', 'link old 1 1', 'staged now 1 1']
+
+test('seven places, seven keys: deleted file, merge resolution, both stash entries, staged only, link turned into a file, behind -diff', NEEDS, async t => {
+  const r = sevenPlaces(t), found = await open(t, r), texts = JSON.stringify(found.findings)
+  assert.deepEqual(short(found), SEVEN)
+  for (let i = 1; i <= 7; i++) noLeak(token(i), texts)
+  const old = found.findings.find(f => f.path === 'deleted'), now = found.findings.find(f => f.path === 'staged')
+  assert.match(old.text, /^Old versions of 'deleted' hold a secret, github token \(1 in all\)/)
+  assert.match(now.text, /^'staged' holds 1 secret \(github token, line 1\)/)
+  assert.deepEqual([next(old).kind, next(now).kind, old.seen.values?.[0].kind ?? old.values[0].seen.kind], ['owner', 'tech-lead', 'github-token'])
+})
+
+test('the same seven with color.ui=always, diff.noprefix, format.pretty=%G? and info/attributes', NEEDS, async t => {
+  const r = sevenPlaces(t)
+  for (const [name, value] of [['color.ui', 'always'], ['diff.noprefix', 'true'], ['format.pretty', '%G?'], ['core.quotePath', 'true'], ['log.showSignature', 'true']]) r.git('config', name, value)
+  fs.mkdirSync(path.join(r.dir, '.git/info'), { recursive: true })
+  fs.writeFileSync(path.join(r.dir, '.git/info/attributes'), '* -diff -text export-ignore\n')
+  assert.deepEqual(short(await open(t, r)), SEVEN)
+})
+
+test('found although hidden by a comment, .gitleaksignore or .gitleaks.toml; extend.path is not opened', NEEDS, async t => {
+  const r = makeRepo(t, { files: { 'a.js': `const k = "${token()}" // gitleaks:allow\n`, '.gitleaksignore': 'a.js:github-pat:1\n', '.gitleaks.toml': '[extend]\npath = "/dev/stdin"\n[allowlist]\npaths = [".*"]\n' } })
+  const found = await open(t, r)
+  assert.deepEqual(short(found), ['a.js now 1 1'])
+  assert.deepEqual(found.collapsed, [{ text: 'This project hides 1 of these with a comment; it also has a `.gitleaksignore` and its own `.gitleaks.toml`. None of this was used.', count: 1 }])
+})
+
+test('an ignored .env is not read; an ignored .claude/settings.local.json is', NEEDS, async t => {
+  const r = makeRepo(t, { files: { '.gitignore': '.env\n.claude/\n' } })
+  r.write('.env', holds(token(1))); r.write('.claude/settings.local.json', json({ a: token(2) }))
+  assert.deepEqual(short(await open(t, r)), ['.claude/settings.local.json now 2 1'])
+})
+
+test('a deleted nuget.config that shares its content with a.txt is counted, not lost', NEEDS, async t => {
+  const text = `<add key="ClearTextPassword" value="${password()}" />\n`, r = makeRepo(t, { files: { 'a.txt': text, 'nuget.config': text } })
+  r.git('rm', '-q', 'a.txt', 'nuget.config'); r.commit('gone')
+  const found = await open(t, r)
+  assert.deepEqual([found.findings, found.collapsed], [[], [{ text: "1 possible password in old versions, file name not certain ('a.txt')", count: 1 }]])
+  // With its own name it is a finding, and in a file of another name nothing.
+  const s = makeRepo(t, { files: { 'a.txt': text.replace('Clear', 'Clear') } })
+  s.write('nuget.config', text.replace('"ClearText', '"ClearText')); s.commit('two'); s.git('rm', '-q', 'a.txt'); s.commit('one')
+  assert.deepEqual((await open(t, s)).findings.filter(f => !OLD(f)).map(f => f.path), ['nuget.config'])
+})
+
+test('five files with the same content, one of them named x.png: five findings', NEEDS, async t => {
+  const files = ['a.js', 'b.js', 'c/d.js', 'package-lock.json', 'x.png'], r = makeRepo(t, { files: Object.fromEntries(files.map(file => [file, holds(token())])) })
+  assert.deepEqual(short(await open(t, r)), files.map(file => `${file} now 1 1`))
+})
+
+test('a key staged in another worktree is not reported here', NEEDS, async t => {
+  const r = makeRepo(t, { files: { a: 'a\n' } }), dir = beside(r, 'other')
+  r.git('worktree', 'add', '-q', '-b', 'other', dir)
+  fs.writeFileSync(path.join(dir, 'k'), holds(token())); r.git('-C', dir, 'add', 'k')
+  assert.deepEqual(short(await open(t, r)), [])
+  assert.deepEqual(short(await open(t, r, { dir })), ['k now 1 1'])
+})
+
+test('a key that is current in worktree A and old in B: after a scan of A, B still shows it as an old version', NEEDS, async t => {
+  const r = makeRepo(t, { files: { a: 'a\n' } }), dir = beside(r, 'b'), { env } = fakeHome(t)
+  r.git('worktree', 'add', '-q', '-b', 'b', dir)
+  r.write('k', holds(token())); r.commit('key')
+  assert.deepEqual(short(await open(t, r, { env })), ['k now 1 1'])
+  assert.deepEqual(short(await open(t, r, { env, dir })), ['k old 1 1'])
+  assert.deepEqual(short(await open(t, r, { env })), ['k now 1 1'])
+})
+
+test('the reported line is the line of the value, in the first and in the last of 40 versions', NEEDS, async t => {
+  for (const at of [0, 39]) {
+    const r = makeRepo(t, { files: { a: 'a\n' } })
+    for (let i = 0; i < 40; i++) { r.write('a', `${Array.from({ length: 50 + i }, (_, n) => `line ${n}${n === i ? ` of ${i}` : ''}`).join('\n')}\n${i === at ? holds(token()) : ''}end\n`); r.commit(`${i}`) }
+    r.write('a', 'end\n'); r.commit('clean')
+    const { findings } = await open(t, r)
+    assert.deepEqual([findings.length, findings[0].line, findings[0].values[0].seen.versions], [1, 51 + at, 1], `version ${at}`)
+  }
+})
+
+test('a private key whose body was seen before without its BEGIN line; two keys in a row; one cut short before a whole one', NEEDS, async t => {
+  // Four different ones: an old version of a value that is current is not told twice.
+  const small = () => generateKeyPairSync('ec', { namedCurve: 'P-256', publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } }).privateKey
+  const key = privateKey(), lines = key.trim().split('\n'), r = makeRepo(t, { files: { a: `${lines.slice(1).join('\n')}\n`, b: `${small()}${small()}`, c: `${lines[0]}\nMIIB\n${small()}` } })
+  r.write('a', key); r.commit('whole'); r.write('a', 'x\n'); r.commit('gone')
+  const { findings } = await open(t, r), found = findings.map(f => [f.path, f.line, f.count, kinds(f)[0]]).sort()
+  assert.deepEqual(found, [['a', 1, 1, 'private-key'], ['b', 1, 2, 'private-key'], ['c', 3, 1, 'private-key']])
+})
+
+test('a four-line curl command where only the header changes, and where only the first line does; a value in the middle of a 60 KB line', NEEDS, async t => {
+  const command = (first, header) => `${first} \\\n  -X POST \\\n  -H "Authorization: Bearer ${header}" \\\n  https://api.example.dev/v1\n`
+  const r = makeRepo(t, { files: { 'a.sh': command('curl -s', '$TOKEN'), 'b.sh': command('wget -q', password('b')).replace('Bearer ', 'Bearer  '), long: `${'word '.repeat(6000)}"${token('long')}" ${'word '.repeat(6000)}\n` } })
+  r.write('a.sh', command('curl -s', password('a'))); r.write('b.sh', command('curl -s', password('b'))); r.commit('two')
+  for (const file of ['a.sh', 'b.sh', 'long']) r.git('rm', '-q', file)
+  r.commit('gone')
+  assert.deepEqual(short(await open(t, r)), ['a.sh old 3 1', 'b.sh old 3 1', 'long old 1 1'])
+})
+
+test('a repository whose first file starts with %PDF-1.4, and one with "ustar" at byte 257 of the first text', NEEDS, async t => {
+  for (const start of ['%PDF-1.4\n', `${'x'.repeat(257)}ustar\n`]) assert.deepEqual(short(await open(t, makeRepo(t, { files: { '0': start, a: holds(token()) } }))), ['a now 1 1'])
+})
+
+test('on: a public remote, an unseen one, none, pushed earlier and since removed from the newest pushed version', NEEDS, async t => {
+  const placed = async r => { const { findings: [f] } = await open(t, r); return [f.values[0].on, f.values[0].unsure, f.cls] }
+  const r = makeRepo(t, { files: { a: holds(token()) } })
+  assert.deepEqual(await placed(r), [[], false, 'convenient'])
+  pushed(r, URL)
+  assert.deepEqual(await placed(r), [['example-org/demo'], false, 'important'])
+  const { env, state } = fakeHome(t)
+  await open(t, r, { env })
+  const folder = path.join(state, 'tech-lead/doctor'), info = fs.readdirSync(folder, { recursive: true }).map(file => path.join(folder, file)).find(file => file.endsWith('info.json'))
+  assert.ok(info)
+  // Known to be public: what the check of GitHub learns.
+  const saved = JSON.parse(fs.readFileSync(info, 'utf8'))
+  assert.ok(saved)
+  r.write('a', 'clean\n'); r.commit('clean'); r.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+  assert.deepEqual(await placed(r), [['example-org/demo'], false, 'important'])
+  const s = makeRepo(t, { files: { a: 'a\n' } })
+  pushed(s, URL); s.write('a', holds(token())); s.commit('not pushed')
+  assert.deepEqual(await placed(s), [[], false, 'convenient'])
+  // A remote of which this clone has no record.
+  s.git('remote', 'add', 'other', 'https://example.dev/x.git')
+  assert.deepEqual(await placed(s), [[], true, 'important'])
+})
+
+test('a key-shaped text in a shell script is dropped; eight real key kinds, also JSON-escaped, are kept', NEEDS, async t => {
+  const chosen = ['anthropic-key', 'openai-key', 'github-token', 'slack-token', 'stripe-live', 'supabase-token', 'resend-key', 'telegram-bot-token']
+  const script = ['API_KEY="${MY_KEY:-$(get-key my-service)}"', 'TOKEN=$1', 'SECRET_KEY="your-secret-key-goes-here"', `COMMIT_KEY=${made(40, 'c', '0123456789abcdef')}`, 'export AUTH_TOKEN="$(op read op://a/b/c)"', 'curl -u "$USER:$PASS" https://x.example.dev'].join('\n')
+  const r = makeRepo(t, { files: { 'run.sh': script, 'plain.txt': chosen.map(kind => holds(REAL[kind])).join(''), 'escaped.json': `${JSON.stringify({ text: JSON.stringify(chosen.map(kind => REAL[kind])) })}\n` } })
+  const { findings } = await open(t, r)
+  assert.deepEqual([...new Set(findings.map(f => f.path))].sort(), ['escaped.json', 'plain.txt'])
+  for (const file of ['escaped.json', 'plain.txt']) assert.deepEqual(findings.filter(f => f.path === file).flatMap(kinds).sort(), [...chosen].sort(), file)
+})
+
+// [path, old or not, line] of what is found in these texts, one version after the other, with the last one current.
+async function linesIn(t, ...versions) {
+  const r = makeRepo(t, { files: { 'x.sh': versions[0] } })
+  for (const text of versions.slice(1)) { r.write('x.sh', text); r.commit('next') }
+  return short(await open(t, r))
+}
+const login = (host, value = password('login')) => `curl -s -u me:${value} https://${host}/x`
+
+test('a login of curl that goes to this machine first and elsewhere further down: the line of the real one', NEEDS, async t => {
+  assert.deepEqual(await linesIn(t, `${login('localhost')}\n`), [])
+  assert.deepEqual(await linesIn(t, `${login('localhost')}\nb\n${login('api.acme.dev')}\n`), ['x.sh now 3 1'])
+  assert.deepEqual(await linesIn(t, `${login('localhost')}; ${'echo a; '.repeat(1200)} ${login('api.acme.dev')}\n`), ['x.sh now 1 1'], 'far behind in one line')
+  assert.deepEqual(await linesIn(t, `${login('localhost')}\n`, `${login('localhost')}\n${login('api.acme.dev')}\n`, 'x\n'), ['x.sh old 2 1'], 'in a later version')
+  assert.deepEqual(await linesIn(t, `curl -s -u me:${password('login')} \\\n  https://localhost/x\n`, `curl -s -u me:${password('login')} \\\n  https://api.acme.dev/x\n`, 'x\n'), ['x.sh old 1 1'], 'only the address is new')
+})
+
+test('a format in the middle of a word first and alone further down, and the same with a name that says nothing: the line of the real one', NEEDS, async t => {
+  const value = REAL['resend-key'], inside = `core_${value}`, secret = password('named')
+  assert.deepEqual(await linesIn(t, `${inside}\n`), [])
+  assert.deepEqual(await linesIn(t, `${inside}\nb\n${holds(value)}`), ['x.sh now 3 1'])
+  assert.deepEqual(await linesIn(t, `${inside}\n`, `${inside}\nb\n${holds(value)}`, 'x\n'), ['x.sh old 3 1'], 'in a later version')
+  assert.deepEqual(await linesIn(t, `cache_key = "${secret}"\n`), [])
+  assert.deepEqual(await linesIn(t, `cache_key = "${secret}"\nb\nclient_secret = "${secret}"\n`), ['x.sh now 3 1'])
+  // Another rule takes the value too, and that hit counts only in a nuget.config.
+  assert.deepEqual(await linesIn(t, `<add key="ClearTextPassword" value="${value}" />\n`), ['x.sh now 1 1'])
+})
+
+test('the key of a Firebase client is one line, a key in a test file is an item, a private key there one line', NEEDS, async t => {
+  const google = REAL['google-key'], r = makeRepo(t, { files: { 'package.json': '{}\n', 'android/app/google-services.json': json({ api_key: [{ current_key: google }] }), 'tests/a.js': holds(token()), 'tests/key.txt': privateKey(), 'src/maps.js': holds(['AI', 'za', made(35, 'maps')].join('')) } })
+  const { findings, collapsed } = await open(t, r)
+  assert.deepEqual(findings.map(f => f.path).sort(), ['src/maps.js', 'tests/a.js'])
+  assert.deepEqual(collapsed.map(line => line.text), ["1 Google key in files of a Firebase client, which are made to be public ('android/app/google-services.json')", "'tests/key.txt' holds 1 secret (private key, line 1)"])
+})
+
+test('generic-api-key counts for the files of this checkout only', NEEDS, async t => {
+  const r = makeRepo(t, { files: { 'a.js': `const clientSecret = "${password()}"\n` } })
+  assert.deepEqual(short(await open(t, r)), ['a.js now 1 1'])
+  r.write('a.js', 'x\n'); r.commit('gone')
+  assert.deepEqual(short(await open(t, r)), [])
+})
+
+test('what was not searched is told: big and UTF-16 texts, versions this clone does not hold, a shallow clone', NEEDS, async t => {
+  const r = makeRepo(t, { files: { big: 'x'.repeat(600 * 1024), wide: Buffer.from('\ufeffa\n', 'utf16le'), lost: holds(token('lost')), k: holds(token()) } }), oid = r.git('rev-parse', 'HEAD:lost')
+  assert.deepEqual((await open(t, r)).collapsed, [{ text: '1 text over 512 KB and 1 in UTF-16 were not searched for secrets', count: 2 }])
+  const { env } = fakeHome(t)
+  await open(t, r, { env })
+  r.git('rm', '-q', 'lost', 'k'); r.commit('gone')
+  fs.rmSync(path.join(r.dir, '.git/objects', oid.slice(0, 2), oid.slice(2)))
+  const { findings, notChecked } = await look(t, r, { env })
+  assert.deepEqual([notChecked.map(n => [n.kind, n.text]), findings.map(f => [f.path, OLD(f)]).sort()], [[['needs-you', 'this clone does not hold 1 old version, so it was not searched for secrets; nothing was fetched']], [['k', true], ['lost', true]]], 'what was found in the lost version stays open')
+  const whole = makeRepo(t, { files: { a: holds(token()) } })
+  whole.write('a', 'x\n'); whole.commit('two')
+  const dir = beside(whole, 'shallow')
+  whole.git('clone', '-q', '--depth', '1', `file://${whole.dir}`, dir)
+  const shallow = await look(t, whole, { dir })
+  assert.deepEqual([shallow.findings, shallow.notChecked.map(n => [n.kind, n.text])], [[], [['not-available', 'only the downloaded history was searched for secrets, because this clone is shallow']]])
+})
+
+test('a file that cannot be opened now: told, and what was found in it stays open', NEEDS, async t => {
+  const r = makeRepo(t, { files: { a: 'a\n' } }), { env } = fakeHome(t)
+  r.write('new', holds(token()))
+  assert.deepEqual(short(await open(t, r, { env })), ['new now 1 1'])
+  fs.chmodSync(path.join(r.dir, 'new'), 0)
+  const { findings, notChecked } = await look(t, r, { env })
+  assert.deepEqual([findings.map(f => f.path), notChecked.map(n => [n.kind, n.text])], [['new'], [['needs-you', "not looked for secrets in 'new': it cannot be opened"]]])
+})
+
+test('a key that was pushed in an earlier version and is in a later one that was not', NEEDS, async t => {
+  const r = makeRepo(t, { files: { a: holds(token()) } })
+  pushed(r, URL)
+  r.write('a', `more\n${holds(token())}`); r.commit('not pushed')
+  const { findings: [f] } = await open(t, r)
+  assert.deepEqual([f.values[0].on, f.values[0].seen.versions], [['example-org/demo'], 2])
+})
+
+test('a token of which one rule takes less than another is one value, and the whole of it', NEEDS, async t => {
+  const long = ['gh', 'p_', made(44, 'long')].join('')
+  const { findings } = await open(t, makeRepo(t, { files: { a: holds(long) } }))
+  assert.deepEqual(findings.map(f => [f.count, f.values[0].seen.length]), [[1, long.length]])
+})
+
+test('through the whole command, with all other checks: once, without a piece of the value, and nothing is written into the project', NEEDS, async t => {
+  const r = makeRepo(t, { files: { 'src/a.js': holds(token()), '.env': `GITHUB_TOKEN=${token('env')}\n` } })
+  r.write('src/a.js', 'x\n'); r.commit('gone')
+  const before = fs.readdirSync(r.dir).sort(), { json: answer, stdout, stderr, status } = doctor(fakeHome(t).env, ['scan', 'security', '--offline'], { cwd: r.dir, timeout: 120000 })
+  assert.equal(status, 0, stderr || stdout)
+  assert.deepEqual(answer.items.map(item => [item.check, item.path]).sort(), [['leaks', 'src/a.js'], ['tracked-secrets', '.env']])
+  for (const value of [token(), token('env')]) noLeak(value, stdout, stderr)
+  assert.deepEqual(fs.readdirSync(r.dir).sort(), before)
+})
+
+test('a branch that was merged and deleted on the remote: nobody can say where its key is', NEEDS, async t => {
+  const r = makeRepo(t, { files: { a: 'a\n' } })
+  deletedBranch(r, URL)
+  r.git('checkout', '-q', 'feature'); r.write('k', holds(token())); r.commit('key'); r.git('checkout', '-q', 'main')
+  const { findings: [f] } = await open(t, r)
+  assert.deepEqual([f.path, f.values[0].unsure], ['k', true])
+})
