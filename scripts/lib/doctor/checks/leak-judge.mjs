@@ -26,6 +26,9 @@ const withNeedle = hits => hits.map(hit => ({ needle: hit.value, ...hit }))
 // What only a regular expression has where the user stands: `(?:`, `[^`, `.*`, `\\w+`, `\\S{1,20}`, `[a-z]+`.
 const PATTERN = /\(\?:|\[\^|\.[*+{]|\\[SwWdD][*+{]|\[[^\]]*\][*+?{]/
 
+// The regular expressions of gitleaks take a long s and the sign for Kelvin for an s and a k. Without a name '': the value counts alone.
+const nameIn = (match, re) => match.normalize('NFKC').match(re)?.[1] ?? ''
+
 export const budgetOf = () => ({ left: 8 * 1024 * 1024 })
 
 export function judgeHit(hit, { lines, now, budget = budgetOf() }) {
@@ -38,10 +41,10 @@ export function judgeHit(hit, { lines, now, budget = budgetOf() }) {
     return withNeedle(PATTERN.test(match.match(/^:\\+\/\\+\/([^:]*:)/)?.[1] ?? '') ? hits.filter(hit => hit.certainty === 'certain') : hits)
   }
   // Whatever quotes stand there: only the name and the value count.
-  if (rule === 'tl-aws-secret-key') return withNeedle(live(scanString(`${match.match(/^[\w-]+/)[0]}="${value}"`, { now })))
+  if (rule === 'tl-aws-secret-key') return withNeedle(live(scanString(`${nameIn(match, /^([\w-]+)/)}="${value}"`, { now })))
   if (rule === 'tl-named-value') {
-    const [, name] = match.match(/^\w+["']?\s*[:=]\s*["']?([\w.-]+)/)
-    return secretName(name) ? withNeedle(live([judgeValue(value, { name, now })])) : []
+    const name = nameIn(match, /^\w+["']?\s*[:=]\s*["']?([\w.-]+)/)
+    return name && !secretName(name) ? [] : withNeedle(live([judgeValue(value, { name, now })]))
   }
   if (rule === CURL) return withNeedle(curlHits(hit, { lines, now, budget }))
   if (rule === 'kubernetes-secret-yaml') return kubernetesHits(value, now)

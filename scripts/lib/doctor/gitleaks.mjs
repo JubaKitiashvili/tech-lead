@@ -65,7 +65,7 @@ const SPACE = `[ \\t"'\\x60\\\\\\])]{0,20}`, SIGN = `(?:=>|:-|:=|\\|\\|=|[:=,>]|
 const AWS = `(?i:(?:aws[_-]?)?secret[_-]?access[_-]?key)${SPACE}${SIGN}${SPACE}@?["]?([A-Za-z0-9/+=]{40,200})`
 // The name of a variable in one entry and what it is set to in the next, on one line or two. These words are in every name
 // that secretName (secrets.mjs) takes for that of a secret.
-const PAIR = `(?i:\\b(?:name|key)["']?[ \\t]{0,8}[:=][ \\t]{0,8}["']?[\\w.-]{0,80}(?:secret|token|bearer|pw|pass|key|credential|auth)[\\w.-]{0,80}["']?[ \\t]{0,8},?\\s{0,80}["']?value["']?[ \\t]{0,8}[:=][ \\t]{0,8})(?:"([^"\\n]{4,500})"|'([^'\\n]{4,500})'|([^\\s"',{}]{4,500}))`
+const PAIR = `(?i:\\b(?:name|key)["']?[ \\t]{0,8}[:=][ \\t]{0,8}["']?[\\w.-]{0,80}(?:secret|token|bearer|pw|pass|key|credential|auth)[\\w.-]{0,80}["']?[ \\t]{0,8}(?:,|\\r?\\n)\\s{0,80}["']?value["']?[ \\t]{0,8}[:=][ \\t]{0,8})(?:"([^"\\n]{4,500})"|'([^'\\n]{4,500})'|([^\\s"',{}]{4,500}))`
 
 export const gitleaksConfig = ({ word, generic = false }) => [
   `[extend]\nuseDefault = true\ndisabledRules = ${JSON.stringify([...OFF, ...(generic ? [] : [GENERIC])])}\n`,
