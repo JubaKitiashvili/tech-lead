@@ -389,10 +389,16 @@ function* knownFormats(text, options = {}) {
 }
 
 // `://[^:]+:([^@]+)@`: a regular expression for addresses, in a command that takes one apart. What a pattern has and hardly any
-// user or password: `(?:`, `[^`, `.*`, `\w+`, `[a-z]+`. One in the password alone counts only when nothing else is left there.
+// password: `(?:`, `[^`, `.*`, `\w+`, `[a-z]+`. Such a value counts for what is left without the signs, so that a real password
+// between them is found. Of a class that was cut at its colon (`[^:]+:`) the rest stands before the password.
 // A search for a closing bracket would begin again at each open one, so nothing long is looked at.
-const PATTERN = /\(\?:|\[\^|\.[*+{]|\\[SwWdD][*+{]|\[[^\]]*\][*+?{]/, IN_PATTERN = /\[\^?[^\]]*\]|\\[SwWdD]|\{\d*,?\d*\}|\(\?[:=!]|[().*+?|]/g
-const isPattern = (user, value) => value.length <= 200 && PATTERN.test(value) && (PATTERN.test(`${user}:`) || value.replace(IN_PATTERN, '') === '')
+const PATTERN = /\(\?:|\[\^|\.[*+{]|\\[SwWdD][*+{]|\[[^\]]*\][*+?{]/, IN_PATTERN = /\[\^?[^\]]*\]|\\[SwWdD\d]|\{\d*,?\d*\}|\(\?[:=!]|[().*+?|]/g
+const CUT_CLASS = /^[^[\]]*\](?:[*+?]|\{\d*,?\d*\})?\)?:/
+function isPattern(user, value, options) {
+  if (value.length > 200) return false
+  const own = /\[[^\]]*$/.test(user) ? value.replace(CUT_CLASS, '') : value
+  return (own !== value || PATTERN.test(value)) && judgePlain(own.replace(IN_PATTERN, ''), true, options)[0] === 'skip'
+}
 
 // scheme://user:password@host. The rest of the address is only looked at, not consumed, and ends
 // before the next ://, so each part of the text is read once.
@@ -410,7 +416,7 @@ function* urlPasswords(text, options) {
     if (at < 1) continue
     const value = address.slice(0, at), start = m.index + m[0].length
     const hosts = address.slice(at + 1).split(/[/?#]/, 1)[0].split(',').filter(Boolean)
-    const [certainty, why] = hosts.length && hosts.every(isLocalHost) ? ['skip', 'local'] : isPattern(user, value) ? ['skip', 'pattern'] : judgePlain(value, true, options)
+    const [certainty, why] = hosts.length && hosts.every(isLocalHost) ? ['skip', 'local'] : isPattern(user, value, options) ? ['skip', 'pattern'] : judgePlain(value, true, options)
     const maskEnd = start + Math.max(at, address.split('/', 1)[0].lastIndexOf('@'))
     yield { start, end: start + at, maskEnd, kind: 'password-in-url', certainty, why, value, at: m.index }
   }

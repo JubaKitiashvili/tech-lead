@@ -812,5 +812,8 @@ test('a command that takes an address apart holds no password, and a real addres
     assert.deepEqual([found(`echo ${real} | ${line}`), found(`${line} <<< ${real}`)], [[pw], [pw]], line)
   }
   // Signs of a pattern in one part alone are a strange password, or a search for a real one.
-  for (const [user, value] of [['me', `${pw}.*`], ['me', `[^${pw}`], ['.*', pw], ['[^:]+', pw]]) assert.deepEqual(found(`postgres://${user}:${value}@db.acme.dev/x`).length, 1, user)
+  for (const [user, value] of [['me', `${pw}.*`], ['me', `[^${pw}`], ['.*', pw], ['[^:]+', pw], ['[^:]+', `${pw}.*`], ['[^:]+', `(${pw})[^@]*`], ['.*', `.*${pw}.*`], ['\\w+', `(?:${pw})\\S+`], ['[^:]{1,20}', `${pw}.*`]]) {
+    const hits = found(`postgres://${user}:${value}@db.acme.dev/x`)
+    assert.deepEqual([hits.length, hits[0]?.includes(pw)], [1, true], `${user} ${value.replace(pw, '…')}`)
+  }
 })
