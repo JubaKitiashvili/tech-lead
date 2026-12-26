@@ -20,9 +20,10 @@
 import { CONFIG } from './config-secrets.mjs'
 import { GITHUB } from './github.mjs'
 import { OFFERS } from './offers.mjs'
+import { PACKAGES } from './packages.mjs'
 import { WORK } from './work.mjs'
 
-export const CHECKS = registry([...CONFIG, ...GITHUB, ...OFFERS, ...WORK])
+export const CHECKS = registry([...CONFIG, ...PACKAGES, ...GITHUB, ...OFFERS, ...WORK])
 
 export function registry(checks) {
   const need = (ok, check, what) => { if (!ok) throw new TypeError(`check ${check?.id}: ${what}`) }

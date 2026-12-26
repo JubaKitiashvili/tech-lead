@@ -30,10 +30,11 @@ test('ctx has the agreed fields and nothing else', async t => {
   const { env, home } = fakeHome(t), r = makeRepo(t)
   const scan = await scanIn(r.dir, { ...env, SECRET_OF_THE_OWNER: 'x' }, { now: Date.parse('2026-12-24T10:00:00Z') })
   const { value: ctx } = await inCheck(scan, ctx => ctx)
-  const FIELDS = ['allowed', 'configDir', 'env', 'facts', 'fetch', 'files', 'hash', 'home', 'left', 'now', 'onRemotes', 'repo', 'resolveSshHost', 'texts', 'tool']
+  const FIELDS = ['allowed', 'configDir', 'env', 'facts', 'fetch', 'files', 'hash', 'home', 'left', 'now', 'onRemotes', 'repo', 'resolveSshHost', 'saved', 'texts', 'tool']
   assert.deepEqual([Object.keys(ctx).sort(), Object.keys(scan.ctx).sort()], [FIELDS, FIELDS])
   assert.deepEqual([ctx.home, ctx.configDir, ctx.now], [home, path.join(home, '.claude'), Date.parse('2026-12-24T10:00:00Z')])
   assert.equal(ctx.hash('a value'), secretHash(scan.store.key, 'a value'))
+  assert.deepEqual(ctx.saved('probe'), [])
   assert.equal(ctx.allowed('npm-names'), false)
   scan.store.allow('npm-names')
   assert.equal(ctx.allowed('npm-names'), true)
