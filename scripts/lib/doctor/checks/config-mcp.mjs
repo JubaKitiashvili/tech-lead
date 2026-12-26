@@ -259,7 +259,7 @@ async function unpinnedFindings(ctx, file, servers) {
   }
   if (!open.length) return []
   return [finding({
-    check: 'mcp-config', group: 'security', rule: `${file.part ?? ''}unpinned`, path: file.path, target: file.target, evidence: open.map(x => x.hash), count: open.length, cls: 'convenient', fix: 'pin',
+    check: 'mcp-config', group: 'security', rule: `${file.part ?? ''}unpinned`, path: file.path, isUsers: file.isUsers, target: file.target, evidence: open.map(x => x.hash), count: open.length, cls: 'convenient', fix: 'pin',
     text: `${count(open.length, 'MCP server')} ${whereOf(file)} ${open.length === 1 ? 'starts a package' : 'start packages'} without an exact version, so new code can run at any start: ${some(open.map(x => x.name))}`,
   })]
 }

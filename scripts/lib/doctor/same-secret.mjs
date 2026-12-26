@@ -87,7 +87,7 @@ function oneOf(loud, quiet, order) {
 const revOf = saved => (saved.length === 1 ? saved[0].rev : sha256Hex(canonicalJson(saved.map(f => [f.id, f.rev]).sort((a, b) => compared(a.join(), b.join())))).slice(0, 8))
 
 const placesOf = (lead, others) => [...new Map(others.filter(f => placeOf(f) !== placeOf(lead) || isBeside(f, lead)).map(f => [`${placeOf(f)} ${placeOf(f) === placeOf(lead) ? f.line : ''}`, {
-  path: f.path, ...(f.line && { line: f.line }), ...(isHistory(f) && { old: true }), ...(f.lastSeen && { lastSeen: f.lastSeen.slice(0, 10) }),
+  path: f.path, ...(f.inexact && { inexact: true }), ...(f.line && { line: f.line }), ...(isHistory(f) && { old: true }), ...(f.lastSeen && { lastSeen: f.lastSeen.slice(0, 10) }),
 }]).reverse()).values()].reverse()
 
 // ---------------------------------------------------------------- the words

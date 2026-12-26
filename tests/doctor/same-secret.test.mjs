@@ -48,6 +48,12 @@ test('a key in six files is one item: the loudest class, the first place, up to 
   assert.deepEqual([pushed.path, pushed.cls, pushed.text.includes(NO_COPY)], ['a.json', 'important', false])
 })
 
+test('each place whose path is not shown as it is is marked, the first one on the item', async t => {
+  const { scan } = setUp(t), item = one(await scan({ files: [at('a', [1]), at('b ', [1]), at('c', [1])] }))
+  assert.deepEqual([item.path, item.inexact, item.seen.places], ['a', undefined, [{ path: 'b', inexact: true, line: 3 }, { path: 'c', line: 3 }]])
+  assert.equal(one(await scan({ files: [at('a ', [1]), at('c', [1])] })).inexact, true)
+})
+
 test('two keys in one file stay as they are; findings that share one of their keys are one item that tells of the others', async t => {
   const { scan } = setUp(t)
   assert.deepEqual(paths(await scan({ files: [at('a', [1]), at('a', [2], { rule: 'other' }), at('b', [3])] })).sort(), ['a', 'a', 'b'])

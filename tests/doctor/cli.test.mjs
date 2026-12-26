@@ -8,6 +8,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 import { beside, deletedBranch, fakeHome, gitInFront, gone, makeRepo, pidsIn, pushed, script, tempDir, treeHash } from './fixture.mjs'
 import { doctor, DOCTOR, fakeCheck, NOT_LOOKED, NOTHING, scanIn } from './scan-fixture.mjs'
+import { token } from './config-fixture.mjs'
 import { FAKE_FETCH, fakeFetch } from './fake-fetch.mjs'
 import { cli } from '../../scripts/doctor.mjs'
 import { CHECKS, registry } from '../../scripts/lib/doctor/checks/index.mjs'
@@ -182,6 +183,29 @@ test('names of the project become clean ones', async t => {
   const second = doctor(env, ['scan', '--dir', address])
   assert.match(second.json.repo.name, /^me:<secret [^>]*>@h\.acme\.dev$/)
   assert.ok(!second.stdout.includes(pw))
+})
+
+test('a path that is not shown exactly as it is is marked, and gets no command', async t => {
+  const { scan } = setUp(t), long = `${'folder/'.repeat(40)}a.json`, key = 'gh' + 'p_' + sha256Hex('x').slice(0, 20) + 'ABCdefGHIjklMNOpqr', command = 'git status'
+  const shown = async (path, more) => { const { items: [item] } = await scan([finds('a', target => [plain('a', target, { path, fix: 'keep-work', fixFacts: { command }, ...more })])]); return [item.path, item.inexact, item.next.command] }
+  for (const path of ['.env.a', 'a b/.env', 'a…b', 'x~/a']) assert.deepEqual(await shown(path), [path, undefined, command])
+  assert.deepEqual(await shown('.env.a '), ['.env.a', true, undefined])
+  assert.deepEqual(await shown('a  b/.env'), ['a b/.env', true, undefined])
+  assert.deepEqual(await shown('a\u200b/.env'), ['a/.env', true, undefined])
+  const [masked, ...rest] = await shown(`x/${key}/.env`)
+  assert.deepEqual([masked.includes('<secret '), masked.includes(key), rest], [true, false, [true, undefined]])
+  const [cut, ...others] = await shown(long)
+  assert.deepEqual([cut, others], [`${long.slice(0, 199)}…`, [true, undefined]])
+  // A folder of the project can be called ~, which reads as the home folder.
+  assert.deepEqual(await shown('~/.claude/settings.json'), ['~/.claude/settings.json', true, undefined])
+})
+
+test('a folder called ~ in the project is not the home folder of the owner', async t => {
+  const { env, home } = fakeHome(t), r = makeRepo(t), rules = seed => JSON.stringify({ permissions: { allow: [`Bash(curl -H "Authorization: Bearer ${token(seed)}" https://a.dev)`] } })
+  r.write('~/.claude/settings.json', rules('a')); r.commit('x')
+  fs.mkdirSync(path.join(home, '.claude'), { recursive: true }); fs.writeFileSync(path.join(home, '.claude/settings.json'), rules('b'))
+  const { json: { items } } = doctor(env, ['scan', 'security', '--quick', '--all', '--dir', r.dir])
+  assert.deepEqual(items.filter(item => item.check === 'permission-rules').map(item => [item.path, item.inexact]).sort((a, b) => String(a[1]).localeCompare(String(b[1]))), [['~/.claude/settings.json', true], ['~/.claude/settings.json', undefined]])
 })
 
 // ---------------------------------------------------------------- which checks, and when they end
