@@ -147,10 +147,14 @@ test('downloadsAndRuns: a script file whose folder a command names is no downloa
   const missed = [
     '"$(sh)/a.sh"', '$(python3 -)/a.sh', '$(dd)/a.sh', '$(echo)/dev//stdin', '$(printf a)/a.sh', '$(cd a && sh)/a.sh', '$(pwd; dd)/a.sh', '$(pwd | dd)/a.sh', '$(pwd & dd)/a.sh', '$(dirname "$(dd)")/a.sh', '$(dirname `dd`)/a.sh', '`dirname \\`dd\\``/a.sh', '$(pwd)/$(dd)/a.sh', '$(git -c a.b=c rev-parse)/a.sh', '$(git show a)/a.sh', '$(npm run a)/a.sh', '$(A=1 dd)/a.sh', '$(dirname a (dd))/a.sh',
     '$(cd / && pwd)/dev/stdin', '$(cd / && pwd)/dev//stdin', '$(cd / && pwd)/dev/./stdin', '$(cd / && pwd)//dev/a/../stdin', '$(cd / && pwd)/dev/fd/0', '$(cd /dev && pwd)/stdin', '$(cd /; cd dev; pwd)/stdin', '$(cd /dev/fd && pwd)/0', '$(dirname /proc/self/fd/0)/0', '$(cd / && pwd)/proc/self/fd/0', '$(cd / && pwd)/de?/stdin',
+    '//dev/stdin', '/dev/./stdin', '/dev//fd/0', '/dev/fd/0', '/proc/self/fd/0', '/proc/self//fd/0', '/a/../dev/stdin',
+    '$(cd / && pwd)/{dev,a}/x', '$(cd / && pwd)/de{v,}/a.sh', '$(cd / && pwd)/dev/$X', '$(cd / && pwd)/dev/std${X}', '$(cd / && pwd)/$X/fd/a',
+    '$(readlink /dev/stdin)/a.sh', '$(cd //dev && pwd)/a', '$(realpath /proc/self/cwd)/a.sh', '$(dirname stdin)/a.sh', '$(cd fd && pwd)/a.sh', '$(dirname a b)/a.sh', '$(readlink -f "$0" "$1")/a.sh', '$(realpath a b)/a.sh',
   ].filter(file => !downloadsAndRuns(`${FETCH} | bash ${file}`))
   const wrong = [
     '"$(git rev-parse --show-toplevel)/tools/cut/run.py"', '"$(git rev-parse --show-toplevel)/dev/run.py"', '$(git rev-parse --show-toplevel)/scripts/read/sort/cat.js', '"$(git -C "$DIR" rev-parse --show-toplevel)/a.sh"', '"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/a.sh"', '"$(cd "$(dirname "$0")" >/dev/null 2>&1 && pwd -P)/a.sh"', '"$(cd "${BASH_SOURCE[0]%/*}" && pwd)/a.sh"',
     '"$(dirname "$(readlink -f "$0")")/lib/a.sh"', '$(realpath .)/a.sh', '$(npm prefix)/bin/a.js', '"$(dirname "$0")/../$NAME.sh"',
+    '$(git rev-parse --show-toplevel)/scripts/format.js', '$(dirname "$0")/parse.py', '$(cd "$(dirname "$0")" && pwd)/x.sh', '"$(dirname -- "$0")/${NAME}.sh"', './a.sh', '../dev/a.sh', '"$DIR/dev/a.sh"',
   ].filter(file => downloadsAndRuns(`${FETCH} | bash ${file}`))
   assert.deepEqual({ missed, wrong }, { missed: [], wrong: [] })
 })

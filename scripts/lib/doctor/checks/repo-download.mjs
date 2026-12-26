@@ -204,26 +204,35 @@ const INNERMOST = /\$\(([^()`]*)\)|`([^()`\\]*)`/g
 const TO_NOWHERE = /(?:\d|&)?>>?\s*(?:\/dev\/null|&\d)/g
 const FOLDER = '\0' // stands for one that is excused
 const IN_FOLDER = /\0\/[^()`*?[]*[^()`*?[/]$/ // $(dirname "$0")/a.sh
-const LEADS_BACK = /\/(?:stdin|\d+)$/ // /dev/stdin, /dev/fd/0, /proc/self/fd/0, also when the command went to /dev
+const LEADS_BACK = /(?:^|\/)(?:stdin|\d+)$/ // /dev/stdin, /dev/fd/0, /proc/self/fd/0, also when the command went to /dev
+const UNCLEAR = /[{}]|(?:^|\/)(?:dev|proc|fd)\/[^/]*\$|\$[^/]*\/(?:dev|proc|fd)(?:\/|$)/ // once each ${name} is $name
+const NAMES_INPUT = /(?:^|[\s"'=])\/+(?:\.{1,2}\/+)*(?:dev|proc)(?![\w.-])|(?<![\w.-])(?:stdin|fd)(?![\w.-])/
+const TAKES_ONE = /^(?:dirname|readlink|realpath)\s/, WORD = /(?:"[^"]*"|'[^']*'|[^\s"'])+/g
 const CONVERTS = /^(?:json|json\.tool|base64|gzip|zipfile|tarfile|quopri)$/
 const RUNS_MORE = /\$\(|`|<\(|\{\}|\/dev\/stdin|\/dev\/fd\/0|(?:^|[^\w.-])(?:(?:ba|z|da|k|fi)?sh|\$\{?SHELL|python[\d.]*|node|bun|deno|ruby|perl|php|osascript|source|eval|\.)(?![\w./=-])/
 
-function isInFolder(file, budget) {
+const isExcused = command => NAMES_FOLDER.test(command) && !NAMES_INPUT.test(command)
+  && (!TAKES_ONE.test(command) || command.match(WORD).slice(1).filter(word => !word.startsWith('-')).length < 2)
+
+// A name that is no folder of its own, and no way back to the input.
+function isScript(file, budget) {
   let rest = file, before, isFolder = true
   const reduced = (_, inside, quoted) => {
-    isFolder &&= (inside ?? quoted).replace(TO_NOWHERE, '').split(/&&|\|\||[;&|\n]/).every(command => NAMES_FOLDER.test(command.trim()))
+    isFolder &&= (inside ?? quoted).replace(TO_NOWHERE, '').split(/&&|\|\||[;&|\n]/).every(command => isExcused(command.trim()))
     return FOLDER
   }
   do {
-    take(budget, 4 * rest.length)
+    take(budget, 8 * rest.length)
     before = rest
     rest = rest.replace(INNERMOST, reduced)
   } while (isFolder && rest !== before)
-  return isFolder && IN_FOLDER.test(rest) && !LEADS_BACK.test(path.posix.normalize(rest))
+  const level = path.posix.normalize(rest)
+  if (!isFolder || LEADS_BACK.test(level)) return false
+  return !/[\0`]|\$\(/.test(level) || (IN_FOLDER.test(level) && !UNCLEAR.test(level.replace(/\$\{(\w+)\}/g, '$$$1')))
 }
 
 function isData({ text, file, isShell, isModule }, isCut, budget) {
-  if (file !== undefined) return !ONLY_VARIABLE.test(file) && !/<\(|\{\}/.test(file) && (!/\$\(|`/.test(file) || isInFolder(file, budget))
+  if (file !== undefined) return !ONLY_VARIABLE.test(file) && !/<\(|\{\}/.test(file) && isScript(file, budget)
   if (!text || ONLY_VARIABLE.test(text)) return false
   if (isModule) return CONVERTS.test(text)
   return isShell ? !isCut && !RUNS_MORE.test(text) : !/^\s*(?:\$\(|`|\{\}$)|(?<![.\w])(?:eval|exec)\b/.test(text)
