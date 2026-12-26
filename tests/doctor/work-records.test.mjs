@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { beside, fakeHome, script, tempDir } from './fixture.mjs'
+import { beside, fakeHome, gitHas, plainGit, script, tempDir } from './fixture.mjs'
 import { cloned, clonedPlain, commitIn, gitAt, lacks, losesNothing, names, next, none, one, pushMain, rest, save, worktree } from './work-fixture.mjs'
 
 test('worktrees: dead records in one line, and what pruning would lose', async t => {
@@ -52,6 +52,41 @@ test('worktrees: every kind of record at once, with long names, still fits', asy
   r.git('init', '-q', path.join(path.dirname(r.dir), long('taken')))
   const f = await one(t, r, 'worktrees')
   assert.equal(next(f).command, undefined); assert.match(next(f).text, /connect the disk .*make a branch .*for each HEAD below worktrees\/\*\/modules, because git worktree prune removes all of them/)
+})
+
+// Two that git takes for gone although they are there: before 2.48 one with a relative record, and with every git one
+// with white space at the end of it.
+test('worktrees: pruning is not offered while it would take the record of a worktree that is there', async t => {
+  const RECORDS = { relative: name => `../../../../${name}/.git`, 'white space': (name, r) => `${beside(r, name)}/.git ` }
+  for (const [what, recordOf] of Object.entries(RECORDS)) {
+    const r = clonedPlain(t).away(), live = worktree(r, 'live', 2), dead = worktree(r, 'dead', 2), record = path.join(r.dir, '.git/worktrees/live')
+    fs.writeFileSync(path.join(live, 'staged.txt'), 'x\n'); r.git('-C', live, 'add', '-A')
+    fs.writeFileSync(path.join(record, 'gitdir'), `${recordOf('live', r)}\n`); fs.rmSync(dead, { recursive: true })
+    const isAtRisk = /Removing worktrees.live/.test(r.git('worktree', 'prune', '-n', '-v') + plainGit(r.dir, ['worktree', 'prune', '-n', '-v']).stderr)
+    assert.equal(isAtRisk, what === 'white space' || !gitHas(2, 48), what)
+    const f = await one(t, r, 'worktrees')
+    assert.match(f.text, /^1 worktree record points to a folder that is gone: .*dead'$/)
+    if (isAtRisk) {
+      assert.equal(next(f).command, undefined)
+      const [, first] = next(f).text.match(/else first run (git -C '[^']+' worktree (?:repair|lock) '[^']+'), because git worktree prune removes all of them/) ?? []
+      assert.ok(first, next(f).text)
+      r.shell(first)
+    }
+    const again = await one(t, r, 'worktrees')
+    assert.equal(next(again).command, `git -C '${r.dir}' worktree prune`, `${what}: afterwards it is offered`)
+    r.shell(next(again).command)
+    assert.deepEqual(fs.readdirSync(path.dirname(record)), ['live'])
+    assert.equal(r.git('-C', live, 'status', '--porcelain'), 'A  staged.txt')
+  }
+})
+
+test('worktrees: more worktrees at risk than have room are saved by a general step', async t => {
+  const r = cloned(t).away()
+  for (let i = 0; i < 6; i++) { const name = `live-${i}-${'long-'.repeat(12)}`, dir = worktree(r, name, 2); fs.writeFileSync(path.join(r.dir, '.git/worktrees', name, 'gitdir'), `${dir}/.git \n`) }
+  fs.rmSync(worktree(r, 'dead', 2), { recursive: true })
+  const f = await one(t, r, 'worktrees')
+  assert.equal(next(f).command, undefined)
+  assert.match(next(f).text, /else first save each worktree that is there and that git worktree list calls prunable .*, because git worktree prune removes all of them$/)
 })
 
 test('worktrees: a folder that was moved is found again with the step that comes first', async t => {

@@ -137,8 +137,14 @@ async function deadOnes(ctx, records, main) {
     taken.length && `${count(taken.length, 'worktree record names', 'worktree records name')} a folder that another repository uses now: ${list(taken)}`,
   ]
   const first = some_ => fileNamed(shortPlace(ctx, some_[0]), 24)
-  const before = rescue => [
-    away.length && `connect the disk of ${first(away)}`, holding.length && `make a branch for the commits of ${first(holding)}`, rescue,
+  // git would remove the records of these too, although the worktrees are there.
+  const atRisk = repo.worktrees.filter(w => w.savedBy), isExact = where && atRisk.every(w => quoted(w.path))
+  const savings = !atRisk.length ? [null] : [
+    isExact && `run ${atRisk.map(w => `git -C ${where} worktree ${w.savedBy} ${quoted(w.path)}`).join(' and ')}`,
+    'save each worktree that is there and that git worktree list calls prunable (git worktree repair <path>, or git worktree lock <path> when that changes nothing)',
+  ].filter(Boolean)
+  const before = (rescue, saving = savings[0]) => [
+    saving, away.length && `connect the disk of ${first(away)}`, holding.length && `make a branch for the commits of ${first(holding)}`, rescue,
   ].filter(Boolean)
   const steps = (first, isTakenSaid = true) => [
     gone.length && 'if you moved the folder, run git worktree repair <new path> instead',
@@ -148,7 +154,7 @@ async function deadOnes(ctx, records, main) {
   ].filter(Boolean).join('; ')
   const ways = split.length ? rescues(split.map(x => x.modules)) : [null]
   // What was taken over is in the next scan again, when there is no room for it here.
-  const step = fitting([...ways.map(way => steps(before(way))), ...ways.map(way => steps(before(way), false))])
+  const step = fitting([true, false].flatMap(isTakenSaid => savings.flatMap(saving => ways.map(way => steps(before(way, saving), isTakenSaid)))))
   return [finding({
     check: 'worktrees', group: 'work', rule: 'dead', target: DEAD, evidence: all.map(w => ctx.hash(`worktree ${w.path}`)), count: all.length, cls: 'convenient', fix: 'prune-worktrees',
     text: says.filter(Boolean).join('; '), fixFacts: { steps: step, ...(plain.length && !before(ways[0]).length && where && { command: `git -C ${where} worktree prune` }) },
