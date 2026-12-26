@@ -28,8 +28,12 @@ const LOOK_MS = 8000 // for judging and the second look, or a quarter of the tim
 // A list of a thousand passwords says all there is to say, and each one costs time in every step that comes after.
 const MAX_IN_TEXT = 1000, MAX_IN_ALL = 20000
 const AT_ONCE = 50 // hits between two looks at the clock
-// Made to be public: Google limits what they may be used for by the app.
+// Made to be public. Google limits what its keys may be used for by the app; the licence of JW Player stands in every page that plays.
 const FIREBASE = /(?:^|\/)(?:google-services\.json|GoogleService-Info\.plist|firebase_options\.dart)$/i
+const PUBLIC = [
+  { isOne: (path, { kind, value }) => FIREBASE.test(path) && kind === 'google-key' && value.startsWith('AIza'), told: n => `${count(n, 'Google key')} in files of a Firebase client, which are made to be public` },
+  { isOne: (_, { name }) => /\bjwplayer\.key$/i.test(name ?? ''), told: n => `${count(n, 'licence key')} of JW Player, which ${n === 1 ? 'is' : 'are'} made for the browser` },
+]
 
 export const LEAKS = {
   ...SECURITY, id: 'leaks', when: 'full', timeoutMs: 45000,
@@ -192,7 +196,7 @@ const pathIdOf = path => sha256Hex(path).slice(0, 16)
 
 async function resultOf(ctx, files, history) {
   const { tracked, untracked } = await ctx.files(), packages = packagesIn([...tracked.map(entry => entry.path), ...untracked])
-  const here = hereTarget(ctx, 'files'), firebase = takeFirebase([files, history])
+  const here = hereTarget(ctx, 'files'), known = takePublic([files, history])
   // What was found earlier in a file that could not be searched now stays open. In one line without an id it is nothing to ask for.
   const unread = files.state.unread.map(pathIdOf), asked = new Set(ctx.saved('leaks').filter(f => f.target.wt !== null && f.cls !== 'collapsed').map(f => f.pathId))
   const results = [[here, files], [HISTORY, history]].map(([target, search]) => ({
@@ -202,18 +206,20 @@ async function resultOf(ctx, files, history) {
   const given = isDone => results.filter(result => result.isDone === isDone).map(({ isDone: _, ...result }) => result)
   return {
     done: given(true), partial: given(false).filter(({ findings }) => findings.length), targets: [here, HISTORY],
-    collapsed: [...firebase, ...unclearLines(history), ...hiddenLines(ctx, [files, history]), ...unreadLines(files.state, history.state)],
+    collapsed: [...known, ...unclearLines(history), ...hiddenLines(ctx, [files, history]), ...unreadLines(files.state, history.state)],
     notChecked: gapsOf(ctx, files, history, files.state.unread.filter(path => asked.has(pathIdOf(path)))),
   }
 }
 
-function takeFirebase(searches) {
-  const hashes = new Set(), paths = new Set()
-  for (const { found } of searches) for (const [path, values] of found) {
-    if (!FIREBASE.test(path)) continue
-    for (const { hash, hit } of values.values()) if (hit.kind === 'google-key' && hit.value.startsWith('AIza')) { hashes.add(hash); paths.add(path); values.delete(hash) }
-  }
-  return hashes.size ? [{ text: `${count(hashes.size, 'Google key')} in files of a Firebase client, which are made to be public (${some([...paths].map(path => fileNamed(path)))})`, count: hashes.size }] : []
+// One line for each kind of key that is made to be public.
+function takePublic(searches) {
+  return PUBLIC.flatMap(({ isOne, told: words }) => {
+    const hashes = new Set(), paths = new Set()
+    for (const { found } of searches) for (const [path, values] of found) {
+      for (const { hash, hit } of values.values()) if (isOne(path, hit)) { hashes.add(hash); paths.add(path); values.delete(hash) }
+    }
+    return hashes.size ? [{ text: `${words(hashes.size)} (${some([...paths].sort().map(path => fileNamed(path)))})`, count: hashes.size }] : []
+  })
 }
 
 const WORDS = { 'named-secret': 'value under a secret name', jwt: 'login token (JWT)' }

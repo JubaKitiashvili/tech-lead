@@ -244,6 +244,13 @@ test('the key of a Firebase client is one line, a key in a test file is an item,
   assert.deepEqual(collapsed.map(line => line.text), ["1 Google key in files of a Firebase client, which are made to be public ('android/app/google-services.json')", "'tests/key.txt' holds 1 secret (private key, line 1)"])
 })
 
+test('the licence key of JW Player is made for the browser: one line; another secret in the same file is an item', NEEDS, async t => {
+  const files = { 'web/player.js': `jwplayer.key = "${made(44, 'jw')}";\n`, 'web/embed.html': `<script>window.jwplayer.key="${made(44, 'jw')}"</script>\n`, 'web/other.js': `jwplayer.key = "${made(44, 'jw2')}";\nconst clientSecret = "${password()}"\n` }
+  const { findings, collapsed } = await open(t, makeRepo(t, { files }))
+  assert.deepEqual(findings.map(f => [f.path, f.line, f.count]), [['web/other.js', 2, 1]])
+  assert.deepEqual(collapsed, [{ text: "2 licence keys of JW Player, which are made for the browser ('web/embed.html', 'web/other.js' and 'web/player.js')", count: 2 }])
+})
+
 test('shell lines that take an address apart hold no password, a real address on such a line does', NEEDS, async t => {
   const line = String.raw`grep -hoE "postgres(ql)?://[^\"]+" .env | sed -E 's#^[a-z]+://[^:]+:([^@]+)@.*#\1#'`
   const r = makeRepo(t, { files: { 'a.sh': `${line}\n${String.raw`sed 's/:\/\/[^:]*:[^@]*@/:\/\/***@/'`}\n`, 'b.sh': `#!/bin/sh\necho 'postgres://me:${password()}@db.acme.dev/x' | ${line}\n` } })
