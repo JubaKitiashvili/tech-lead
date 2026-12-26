@@ -226,12 +226,14 @@ test('a secret access key of AWS and a token of a Telegram bot in old versions',
 test('a name and its value in two entries, as in Kubernetes and in JSON, are read together', NEEDS, async t => {
   const aws = made(40, 'aws pair'), pw = password('pair')
   const texts = (name, value) => [`- name: ${name}\n  value: ${value}`, `- name: "${name}"\n  value: '${value}'`, `{\n"name": "${name}",\n"value": "${value}"\n}`, `a\n{ "name": "${name}", "value": "${value}" }`, `a\n{ name = "${name}", value = "${value}" }`]
-  for (const [name, value] of [['AWS_SECRET_ACCESS_KEY', aws], ['DB_PASSWORD', pw], ['stripe.apiKey', pw]]) for (const text of texts(name, value)) {
-    const line = text.split('\n').findIndex(x => x.includes(value)) + 1
-    assert.deepEqual(await linesIn(t, `${text}\n`), [`x.sh now ${line} 1`], text)
-    assert.deepEqual(await linesIn(t, `${text}\n`, 'x\n'), [`x.sh old ${line} 1`], text)
-  }
-  for (const [name, value] of [['LOG_LEVEL', pw], ['PUBLIC_KEY', pw], ['PASSWORD_MIN_LENGTH', pw], ['DB_PASSWORD', '$(cat /run/x)'], ['DB_PASSWORD', 'changeme'], ['API_TOKEN', '${API_TOKEN}']]) for (const text of texts(name, value)) assert.deepEqual(await linesIn(t, `${text}\n`, 'x\n'), [], text)
+  const all = pairs => pairs.flatMap(([name, value]) => texts(name, value).map(text => ({ text: `${text}\n`, line: text.split('\n').findIndex(x => x.includes(value)) + 1 })))
+  const secret = all([['AWS_SECRET_ACCESS_KEY', aws], ['DB_PASSWORD', pw], ['stripe.apiKey', pw]])
+  const harmless = all([['LOG_LEVEL', pw], ['PUBLIC_KEY', pw], ['PASSWORD_MIN_LENGTH', pw], ['DB_PASSWORD', '$(cat /run/x)'], ['DB_PASSWORD', 'changeme'], ['API_TOKEN', '${API_TOKEN}']])
+  const r = makeRepo(t, { files: Object.fromEntries([...secret, ...harmless].map(({ text }, i) => [`f${i}`, text])) }), lines = when => secret.map(({ line }, i) => `f${i} ${when} ${line} 1`).sort()
+  assert.deepEqual(short(await open(t, r)), lines('now'))
+  for (let i = 0; i < secret.length + harmless.length; i++) r.write(`f${i}`, 'x\n')
+  r.commit('gone')
+  assert.deepEqual(short(await open(t, r)), lines('old'))
   assert.deepEqual(await linesIn(t, `- name: DB_PASSWORD\n  valueFrom:\n    secretKeyRef: { name: ${pw} }\n- name: DB_PASSWORD\n- name: A\n  value: ${pw}\n`, 'x\n'), [])
 })
 
