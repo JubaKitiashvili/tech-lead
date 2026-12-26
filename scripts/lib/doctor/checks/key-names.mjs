@@ -12,6 +12,8 @@
 // parameterRule(name) -> 'named-secret' for names that say in an address, or as an option, what they do not say
 //   elsewhere (key, k, auth, pat); else undefined
 // isRandom(value) -> boolean: long, real, and no name, path or address
+// readsAsName(name) -> boolean: words with one sign between two of them, as a person writes a name (`Sentry (EU)`), and
+//   not many short pieces that are no known word, as between the signs of random text. For names of at most 80 characters
 import { facts, valueKind } from '../secrets.mjs'
 
 // Nuxt reads its settings in its own way.
@@ -92,3 +94,26 @@ export function keyRule(name, value) {
 
 const PARAMETER = /^(?:key|k|code|sig|signature|auth|access|pat)$/i
 export const parameterRule = name => (PARAMETER.test(name) ? 'named-secret' : undefined)
+
+// ---------------------------------------------------------------- what may be shown
+
+// Short words of server, header and variable names: any other short piece may be one of random text.
+const SHORT_WORDS = new Set(`ai api app aws bot cli db dev eu gcp git gpt id io ip js jwt k8s key llm mcp my next npm pat pg prod qa rpc s3 sdk sql ssh sse test tls ui uk
+  url us user v2 vite web x`.split(/\s+/))
+const PIECE = '[\\p{L}\\p{M}\\p{N}]+'
+const BETWEEN = "(?:[ _.:/@+&'#-]|__|--|, ?|: | [-+&#/|@] ?| ?[(\\[]|[)\\]] ?|/\\.|://)"
+const NAME = new RegExp(`^[@#$._/~(\\[-]{0,3}${PIECE}(?:${BETWEEN}${PIECE})*[)\\]#]?$`, 'u')
+// One way of writing, perhaps with a number behind it. K8s, n8n and 4o have another, xK9 too.
+const PLAIN = /^(?:\p{Lu}*|\p{Lu}?[\p{Ll}\p{Lo}\p{M}]*)\p{N}{0,3}$/u
+const SPEAKABLE = /[aeiouy]|[^\0-\x7f]/i
+const MAX_DIGITS = 9 // a date has 8
+const MAX_SHORT = 3 // pieces, and characters in them together
+const MAX_IN_SHORT = 9
+
+export function readsAsName(name) {
+  if (!NAME.test(name) || (name.match(/\p{N}/gu)?.length ?? 0) > MAX_DIGITS) return false
+  const pieces = name.match(new RegExp(PIECE, 'gu')), short = pieces.filter(piece => piece.length <= 4 && !/^\p{N}+$/u.test(piece) && !SHORT_WORDS.has(piece.toLowerCase()))
+  if (short.length > MAX_SHORT || short.join('').length > MAX_IN_SHORT) return false
+  const isOdd = short.some(piece => !PLAIN.test(piece))
+  return !(isOdd && short.length > 1) && !(short.length === MAX_SHORT && pieces.length === MAX_SHORT && !short.every(piece => SPEAKABLE.test(piece)))
+}

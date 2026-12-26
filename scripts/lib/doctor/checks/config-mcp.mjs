@@ -13,7 +13,7 @@ import { finding } from '../finding.mjs'
 import { sha256Hex } from '../../canonical.mjs'
 import { judgeValue, secretName, valueKind } from '../secrets.mjs'
 import {
-  certainIn, common, configFiles, findIn, hereTarget, hitsIn, jsonStrings, judged, lookAt, NOT_LISTED, parsed, pathOf, pause, resultOf, SECURITY, shownName, told, userFile, variableHits,
+  certainIn, common, configFiles, findIn, hereTarget, hitsIn, jsonStrings, judged, lookAt, NOT_LISTED, parsed, pathOf, pause, plainName, resultOf, SECURITY, shownName, told, userFile, variableHits,
 } from './config-common.mjs'
 import { parameterRule } from './key-names.mjs'
 import { count, fileNamed, some } from './work-common.mjs'
@@ -131,7 +131,7 @@ export function addressHits(url, now) {
     hits.push(...judged(decoded(rest.join('=')), { name, now, rule }))
   }
   for (const part of address.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, '').split('/').slice(0, MAX_PARTS)) {
-    if (part.length < SHORTEST_PART || valueKind(part) !== 'real' || shownName(part)) continue
+    if (part.length < SHORTEST_PART || valueKind(part) !== 'real' || plainName(part)) continue
     const hit = judgeValue(part, { rule: 'path-segment', now })
     if (hit.certainty !== 'skip') hits.push(hit)
   }

@@ -6,7 +6,7 @@
 // ENV_FILE          matches the path of an env file
 // configFiles(ctx, test) -> Promise<{files: [File], isWhole, packages}>: those that test(path) wants of the tracked,
 //                   untracked and those ignored files that may hold settings, none in node_modules. isWhole: false
-//                   when git could not list the ignored ones. packages: for appOf (test-paths.mjs)
+//                   when git could not list the ignored ones, or could not open a folder. packages: for appOf (test-paths.mjs)
 //   File = {path, entry?, target, read()}. entry: from ctx.files(), when git tracks it. target: each file has
 //   its own, so that one that cannot be read keeps nothing else open. read() -> what ctx.texts gives, in the
 //   time of the ctx that asked: only paths are kept for all checks, never a ctx
@@ -31,7 +31,8 @@
 // Secret = {value: an entry for `values`, hit, hits}: one per value, certain ones first
 // common(check, file, secrets) -> the fields of a finding that say what and where
 // told(secrets) -> '1 secret (github token GH, line 3) and 2 values that look like a secret (...; ...)'
-// shownName(name) -> the name, or '' when it does not read as one: then it may hold a secret
+// shownName(name) -> the name, or '' when it does not read as one: then it may hold a secret. For what is printed or saved
+// plainName(name) -> the same with a wider idea of a name, for judging a value: only what is long and random is none
 // pause(ctx)        between many short steps: the timers get their turn, and the time of the check holds
 import { isUtf8 } from 'node:buffer'
 import path from 'node:path'
@@ -40,13 +41,15 @@ import { sha256Hex } from '../../canonical.mjs'
 import { readOwners, statInside } from '../read.mjs'
 import { cleanText, facts, joinedKeys, judgeValue, scanString, secretName } from '../secrets.mjs'
 import { packagesIn } from '../test-paths.mjs'
-import { keyRule } from './key-names.mjs'
+import { keyRule, readsAsName } from './key-names.mjs'
 import { byNul, count, fileNamed, QUICK, shared, some, textOf } from './work-common.mjs'
 
 export const SECURITY = Object.freeze({ ...QUICK, group: 'security' })
 // Not .env.ts or .env.json, which are code.
 export const ENV_FILE = /(?:^|\/)(?:\.env(?:rc|~|[._-][^/]*)?|[^/]+\.env|\.dev\.vars(?:\.[^/]*)?)$(?<!\.(?:[cm]?[jt]sx?|json|ya?ml|py|rb|php|go|md))/i
 const IN_PACKAGES = /(?:^|\/)node_modules\//
+// git says so and ends well. One line for each folder; a name with a line break in it can add such a line, never hide one.
+const UNOPENED = /^warning: could not open directory '(?!(?:[^'\n]*\/)?node_modules\/)/m
 const MAYBE_CONFIG = /(?:^|\/)(?:\.claude\/[^/]+|\.mcp\.json|\.env[^/]*)$/
 // Looked for by name too: .claude may be a link or a repository of its own, which git does not look into.
 const AT_THE_TOP = ['.claude/settings.json', '.claude/settings.local.json', '.mcp.json']
@@ -98,8 +101,9 @@ const pathsOf = ctx => shared(ctx, 'config files', async () => {
     if (isUtf8(Buffer.from(name, 'latin1'))) add(textOf(name))
     else illegible.push(name)
   })
+  const onWarnings = text => { if (UNOPENED.test(text)) isWhole = false }
   // It walks through every ignored folder. Half of the time is for reading what is known.
-  try { await ctx.repo.git(['ls-files', '--others', '--ignored', '--exclude-standard', '-z'], { onStdout, timeoutMs: ctx.left() / 2 }) } catch (e) {
+  try { await ctx.repo.git(['ls-files', '--others', '--ignored', '--exclude-standard', '-z'], { onStdout, onWarnings, timeoutMs: ctx.left() / 2 }) } catch (e) {
     if (e instanceof TypeError) throw e
     // Only the check that began this has no time left: another one begins it again.
     if (ctx.left() <= 0) throw Object.assign(new Error('the time is over'), { code: 'TIMEOUT' })
@@ -274,7 +278,7 @@ function secretsOf({ values, placesOf }) {
 }
 
 function seenOf(hit) {
-  const { kind, name: given, length } = facts({ ...hit, value: hit.value ?? '' }), name = readable(given)
+  const { kind, name: given, length } = facts({ ...hit, value: hit.value ?? '' }), name = shownName(given)
   return { kind, ...(name && { name }), ...(length && { length }), ...(hit.line && { line: hit.line }) }
 }
 
@@ -367,8 +371,9 @@ export const common = (check, file, secrets) => ({
 // ---------------------------------------------------------------- words
 
 // Cleaning would put a mask in place of a part of it: then it says nothing.
-const readable = name => (cleanText(name) === name ? name : '')
-export const shownName = name => readable(facts({ kind: '', name, value: '' }).name)
+const uncleaned = name => (cleanText(name) === name ? name : '')
+export const plainName = name => uncleaned(facts({ kind: '', name, value: '' }).name)
+export const shownName = name => { const plain = plainName(name); return readsAsName(plain) ? plain : '' }
 
 const WORDS = { 'named-secret': 'value under a secret name', 'path-segment': 'long random part of an address', 'key-file': 'key store', 'raw-key': 'long random text', jwt: 'login token (JWT)' }
 const kindWord = kind => WORDS[kind] ?? kind.replaceAll('-', ' ')

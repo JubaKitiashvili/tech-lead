@@ -9,11 +9,12 @@
 //   (no right to, over 64 KB, a path that is not valid UTF-8, a .git file of another form), when
 //   there are more than 1,000 worktree records, or when one that its folder does not confirm names
 //   a folder that holds the owner's git or a folder of PATH.
-// readGit(cwd, args, {input, onStdout, buffer, exact, env, vars, timeoutMs = 10000}) ->
+// readGit(cwd, args, {input, onStdout, onWarnings, buffer, exact, env, vars, timeoutMs = 10000}) ->
 //   Promise<string | Buffer>: stdout, as text without its one trailing newline. In text, bytes
 //   that are not valid UTF-8 become U+FFFD; with exact they are UNSAFE_CONFIG. Use exact or buffer
 //   when a name matters. env is the owner's environment (default process.env), of which git sees
-//   what childEnv keeps. vars are variables for this call, only those in VAR_NAMES. Only the
+//   what childEnv keeps. onWarnings(text) is told what git printed on stderr although it ended well:
+//   it may quote the project. vars are variables for this call, only those in VAR_NAMES. Only the
 //   commands and options in COMMANDS (both in git-commands.mjs) are run, and only ones that read;
 //   anything else is a TypeError. `commit-tree` needs a GIT_OBJECT_DIRECTORY of its own in vars.
 //   The working folder is the one that holds the .git, whatever core.worktree says.
@@ -270,7 +271,7 @@ function baseEnv({ env, roots, execPath }) {
 
 // folder is where git runs, and workTree what it takes for the working folder; without them it
 // runs in / and finds no repository.
-async function spawnGit(session, args, { end, folder, workTree, config = [], vars, input, onStdout, buffer = false, exact = false }) {
+async function spawnGit(session, args, { end, folder, workTree, config = [], vars, input, onStdout, onWarnings, buffer = false, exact = false }) {
   const env = { ...baseEnv(session), ...vars, ...VARS }
   // Alone, without GIT_DIR, so that git still looks at who owns the repository.
   if (workTree) env.GIT_WORK_TREE = workTree
@@ -296,6 +297,7 @@ async function spawnGit(session, args, { end, folder, workTree, config = [], var
     // Hidden, so that no one prints it by accident: it may quote the project.
     throw Object.defineProperty(e, 'stderr', { value: r.stderr, enumerable: false })
   }
+  if (r.stderr) onWarnings?.(r.stderr)
   return buffer ? r.stdout : (exact ? exactText(r.stdout) : r.stdout).replace(/\n$/, '')
 }
 
@@ -427,13 +429,13 @@ async function confirmBack(session, { workTree, gitDir, common, refuse }, end) {
   if (realFrom(gitDir, named) !== workTree) refuse()
 }
 
-async function run(session, cwd, args, { timeoutMs = CALL_MS, env, vars, input, onStdout, buffer, exact } = {}) {
+async function run(session, cwd, args, { timeoutMs = CALL_MS, env, vars, input, onStdout, onWarnings, buffer, exact } = {}) {
   if (env !== undefined) throw new TypeError('git: use vars, not env, for the variables of one call')
   const safe = checkedArgs(args, vars)
   const end = Math.min(Date.now() + timeoutMs, session.deadline)
   const folder = realPath(cwd) ?? path.resolve(cwd)
   const { workTree, config } = await placeOf(session, folder, end)
-  return spawnGit(session, safe, { folder, workTree, end, config, vars, input, onStdout, buffer, exact })
+  return spawnGit(session, safe, { folder, workTree, end, config, vars, input, onStdout, onWarnings, buffer, exact })
 }
 
 export async function readGit(cwd, args, { env, ...opts } = {}) {

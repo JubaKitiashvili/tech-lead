@@ -5,9 +5,10 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { addressHits, isPinned, packageOf } from '../../scripts/lib/doctor/checks/config-mcp.mjs'
+import { shownName } from '../../scripts/lib/doctor/checks/config-common.mjs'
 import { anthropic, certainties, home, json, kinds, made, noLeak, password, token } from './config-fixture.mjs'
 import { beside, makeRepo, pushed, tempDir } from './fixture.mjs'
-import { scanIn } from './scan-fixture.mjs'
+import { doctor, scanIn } from './scan-fixture.mjs'
 import { CHECKS } from '../../scripts/lib/doctor/checks/index.mjs'
 import { look as lookFor, next, none, one, URL } from './work-fixture.mjs'
 
@@ -107,6 +108,36 @@ test('names that differ only by a sign that hashing levels out, a header without
   assert.match(findings.find(f => f.rule === 'literal').text, /github token, headers of 'h', line \d+\)/)
 })
 
+const LOWER = 'abcdefghijklmnopqrstuvwxyz', UPPER = LOWER.toUpperCase(), DIGITS = '0123456789', SIGNS = '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~'
+// shape -> n characters of it, and how many of 200 may be shown: some random text does look like a name.
+const SHAPES = {
+  'mostly signs': [(n, seed) => made(n, seed, SIGNS.repeat(6) + LOWER + UPPER), 0],
+  'letters, digits and signs': [(n, seed) => made(n, seed, LOWER + UPPER + DIGITS + SIGNS), 4],
+  'small letters, digits and signs': [(n, seed) => made(n, seed, LOWER + DIGITS + SIGNS), 4],
+  'as many signs as others': [(n, seed) => made(n, seed, LOWER + DIGITS.repeat(2) + SIGNS.repeat(2)), 4],
+  'groups of four': [(n, seed) => made(n, seed, UPPER + DIGITS).match(/.{1,4}/g).join('-'), 8],
+  'groups of four small letters': [(n, seed) => made(n, seed, LOWER).match(/.{1,4}/g).join(' '), 8],
+}
+
+test('a generated name is not shown, whatever its shape and length; a name that a person gave is', () => {
+  for (const [shape, [make, most]] of Object.entries(SHAPES)) for (const n of [12, 16, 20, 28, 40, 64]) {
+    const shown = Array.from({ length: 200 }, (_, i) => make(n, `${shape} ${i}`)).filter(shownName)
+    assert.ok(shown.length <= most, `${shape}, ${n} characters: ${shown.length} of 200 shown`)
+  }
+  for (const name of ['brave-search', 'Sentry (EU)', 'mcp_server_2', 'claude.ai Docs', 'claude.ai Google Drive', 'plugin_claude-platform_docs', '@example/server-github', 'io.github.example/server', 'k8s-prod-eu-1',
+    'Postgres (prod, read only)', 'My DB #2', 'Slack - Team A', 'R&D tools', '[dev] api', 'n8n', 'e2b', 'a/b', '21st-dev-magic', 'claude-3-5-sonnet', 'gpt-4o', 'api-2024-01-15', 'localhost:3000', 'ძებნა (ახალი)', 'Büro-Suche',
+    'X-API-Key', 'CF-Access-Client-Id', 'DD-API-KEY', 'OPENAI_API_KEY', 'CF_R2_S3_API_KEY_ID', 'K8S_SA_JWT', 'NEXT_PUBLIC_AI_KEY', 'mcp__github__search', '$schema']) assert.equal(shownName(name), name)
+})
+
+test('a generated name of a server, a header or a variable is in no text and in nothing that is saved', async t => {
+  const odd = i => SHAPES['mostly signs'][0](28, `place ${i}`), r = start(t)
+  r.write('.mcp.json', servers({ [odd(1)]: { command: 'npx', args: ['x'], env: { A: token('a') } }, h: { url: 'https://mcp.example.dev/', headers: { [odd(2)]: token('b') } } }))
+  r.write('.claude/settings.json', json({ env: { [odd(3)]: token('c') } }))
+  const { findings } = await lookFor(t, r, [ID, 'permission-rules'])
+  assert.deepEqual(findings.map(f => f.rule).sort(), ['literal', 'setting', 'unpinned'])
+  for (const i of [1, 2, 3]) noLeak(odd(i), JSON.stringify(findings.map(f => [f, next(f)])))
+})
+
 test('a key that is percent-encoded in an address is one value', async t => {
   const r = start(t), value = `${made(24, 'enc')}+/9`
   r.write('.mcp.json', servers(http(`https://mcp.example.dev/mcp?api_key=${encodeURIComponent(value)}`)))
@@ -124,6 +155,23 @@ test('ignored files that cannot be listed: it is said, and nothing is removed', 
     const git = async (args, options) => { if (args.includes('--ignored')) throw Object.assign(new Error(), { code: 1 }); return ctx.repo.git(args, options) }
     const result = await CHECKS.find(c => c.id === id).run({ ...ctx, repo: { ...ctx.repo, git } })
     assert.deepEqual([result.targets, result.notChecked.map(n => n.reason)], [null, ['not-listed']], id)
+  }
+})
+
+test('a folder that cannot be opened: it is said, and what was found in it stays open; one in node_modules is nothing', { skip: process.getuid?.() === 0 }, async t => {
+  for (const ignored of ['secret/\n', '']) {
+    const r = makeRepo(t, { files: { '.gitignore': `node_modules/\n${ignored}` } }), at = home(t), folder = path.join(r.dir, 'secret')
+    r.write('secret/.mcp.json', servers({ s: { command: 'node', env: { MY_PASSWORD: password() } } }))
+    r.write('node_modules/x/a', 'a\n')
+    fs.chmodSync(path.join(r.dir, 'node_modules/x'), 0)
+    const scan = () => { const { status, json: out } = doctor(at.env, ['scan', 'security', '--quick', '--all', '--dir', r.dir]); assert.equal(status, 0); return [out.items.map(item => item.path), out.needs_you.map(n => n.reason)] }
+    assert.deepEqual(scan(), [['secret/.mcp.json'], []])
+    fs.chmodSync(folder, 0)
+    const [items, open] = scan()
+    assert.deepEqual([items, [...new Set(open)]], [['secret/.mcp.json'], ['not-listed']])
+    fs.chmodSync(folder, 0o755)
+    fs.rmSync(folder, { recursive: true })
+    assert.deepEqual(scan(), [[], []])
   }
 })
 
