@@ -108,6 +108,20 @@ test('a submodule that moved on is not hidden by the rest of its commit', async 
   names(await one(t, r, 'unpushed'), 'work')
 })
 
+test('a licence that two files share is no work, whatever stands above it in one of them or in both', async t => {
+  const licence = Array.from({ length: 16 }, (_, n) => `// licence ${n}\n`).join(''), code = name => Array.from({ length: 10 }, (_, n) => `${name}(${n})\n`).join('')
+  const ABOVE = { import: "import x from 'x'\n", package: 'package a.b;\n', 'a BOM': '\ufeff', xml: '<?xml version="1.0"?>\n', declare: '<?php\ndeclare(strict_types=1);\n' }
+  for (const [what, above] of Object.entries(ABOVE)) {
+    for (const [where, a, b] of [['the new one', '', above], ['the old one', above, ''], ['both', above, above]]) {
+      await t.test(`${what} in ${where}`, async t => {
+        const r = stack(t, { 'a.x': a + licence + code('mine') }, { 'a.x': null, 'b.x': b + licence + code('other') })
+        names(await one(t, r.away(), 'unpushed'), 'feature', 'a.x')
+      })
+    }
+    await t.test(`${what} was put above it in a rename`, async t => none(t, stack(t, { 'a.x': licence + code('mine') }, { 'a.x': null, 'b.x': above + licence + code('mine') }).away(), 'unpushed'))
+  }
+})
+
 test('a comment at the top that only the lower branch has is work like any other', async t => {
   const text = Array.from({ length: 30 }, (_, n) => `// how it works, part ${n}\n`).join(''), code = Array.from({ length: 10 }, (_, n) => `step(${n})\n`).join('')
   for (const [what, clean] of Object.entries({ 'lost in a rename': { 'a.js': null, 'b.js': code }, 'taken out of the file': { 'a.js': code } })) {

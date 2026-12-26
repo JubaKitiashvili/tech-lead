@@ -96,13 +96,13 @@ function rescues(all) {
   const git = folder => `git --git-dir=${folder} --work-tree=.`
   // A commit that no branch there has stands only in the log. The setting for the working folder can name one that is
   // gone, and then git stops, also for the log.
-  const run = (folder, name, others = `any other branch there, and commits that only ${git(folder)} log -g names`) => `save submodule commits: in the git folder run ${git(folder)} branch ${name} HEAD, then ${git(folder)} push origin ${name} (and ${others})`
+  const run = (folder, name, others = `any other branch there, and commits that only ${git(folder)} log -g --all names`) => `save submodule commits: in the git folder run ${git(folder)} branch ${name} HEAD, then ${git(folder)} push origin ${name} (and ${others})`
   if (!folders.length) return [`look at what is in ${all.length === 1 ? fileNamed(`${all[0].record}modules`, 50) : 'worktrees/*/modules'} of the git folder`]
   return [
     isWhole && folders.length === 1 && quoted(folders[0]) && run(quoted(folders[0]), 'rescue'),
     isWhole && folders.every(quoted) && `${run('<folder>', '<new name>')}, for ${folders.map(quoted).join(' and ')}`,
     `${run('<folder>', '<new name>')}, for each folder with a HEAD below worktrees/*/modules`,
-    `${run('<folder>', '<new name>', 'what else log -g names')}, for each folder with a HEAD below worktrees/*/modules`,
+    `${run('<folder>', '<new name>', 'what log -g --all names')}, for each HEAD below worktrees/*/modules`,
   ].filter(Boolean)
 }
 // The first of these that fits and that cleaning leaves as it is.
