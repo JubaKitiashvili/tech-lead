@@ -108,17 +108,24 @@ function directFindings(ctx, settings) {
   })
 }
 
+const ADDRESS = { url: 'fetch address', pushurl: 'push address' }
+
 function credentialFinding(ctx, { name, url, pushUrls }, settings) {
   const holds = address => parseRemote(address, ctx.resolveSshHost).credential
   const written = settings.filter(s => holds(s.url)), all = [...new Set([url, ...pushUrls, ...written.map(s => s.url)])].filter(holds)
   if (!all.length) return []
-  const steps = written.length
-    ? 'revoke it at its provider, set the address without it, and let gh or the key chain do the login'
+  // Which address: as written, or, where only a rule puts it in, as git uses it.
+  const isInUse = { url: holds(url), pushurl: pushUrls.some(address => address !== url && holds(address)) }, inKey = (list, key) => list.filter(s => s.key === key).length
+  const keys = Object.keys(ADDRESS).filter(key => (written.length ? inKey(written, key) : isInUse[key])), isSeveral = key => inKey(written, key) > 0 && inKey(settings, key) > 1
+  const which = keys.map(key => (isSeveral(key) ? `${inKey(written, key)} of the ${inKey(settings, key)} ${ADDRESS[key]}es` : `the ${ADDRESS[key]}`)).join(' and ')
+  const isOne = keys.length === 1 && inKey(written, keys[0]) < 2
+  const steps = keys.some(isSeveral) ? 'revoke it at its provider, open the settings with git config --edit, and take it out of the address there; git remote set-url cannot change one of several'
+    : written.length ? `revoke it at its provider, set ${which} without it, and let gh or the key chain do the login`
     : 'revoke it at its provider, and take it out of the insteadOf or pushInsteadOf rule in your git settings that puts it into the address'
   return [finding({
     check: 'remote-credential', group: 'security', rule: `remote ${name}`, target: REMOTES, count: all.length, cls: 'important', fix: 'revoke',
     evidence: all.map(address => ctx.hash(`remote ${address}`)),
-    text: `The address of the remote ${named(name)} holds a password or token, readable for every program that can read the git settings`,
+    text: `${which[0].toUpperCase()}${which.slice(1)} of the remote ${named(name)} ${isOne ? 'holds' : 'hold'} a password or token, readable for every program that can read the git settings`,
     fixFacts: { steps, ...cleanAddress(ctx, name, settings, written) },
   })]
 }
@@ -363,11 +370,11 @@ async function lookAt(ctx, ask, repository) {
     else if (findings.length) out.partial.push({ target, findings })
     out.collapsed.push(...collapsed.filter(entry => entry.count > 0))
   }
-  const { visibility, isFork, isArchived, isAdmin } = repository
+  const { visibility, isFork, isArchived } = repository
   await Promise.all([
     ...LISTS.map(list),
     // In a private repository the only one whom it would stop is the owner.
-    ...(visibility === 'public' && !isFork && !isArchived && isAdmin ? [defaultBranch(ctx, ask, repository, targetOf('branch'), out)] : []),
+    ...(visibility === 'public' && !isFork && !isArchived ? [defaultBranch(ctx, ask, repository, targetOf('branch'), out)] : []),
   ])
   if (off.length) {
     const names = LISTS.map(({ what }) => what).filter(what => off.includes(what))
@@ -376,7 +383,9 @@ async function lookAt(ctx, ask, repository) {
   return out
 }
 
-async function defaultBranch(ctx, ask, { name, branch }, target, { done, notChecked }) {
+async function defaultBranch(ctx, ask, { name, branch, isAdmin }, target, { done, notChecked }) {
+  // Only an admin can add a rule. The target is there all the same: an item that an admin's account found stays open.
+  if (!isAdmin) return
   const answer = typeof branch === 'string' && branch ? await ask(`repos/${name}/branches/${encodeURIComponent(branch)}`) : { problem: 'unreadable' }
   const isProtected = answer.json?.protected
   if (typeof isProtected !== 'boolean') {

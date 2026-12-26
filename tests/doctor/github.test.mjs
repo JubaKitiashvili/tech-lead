@@ -59,7 +59,7 @@ const LATER = [
   ['secrets', no(404, 'Secret scanning is disabled on this repository.'), {}, NEEDS, /switched off.*secret scanning$/], ['secrets', no(404, 'Secret scanning is disabled on this repository.'), GUEST, NOT, /secret scanning/], ['secrets', no(404, 'Secret scanning is disabled on this repository.'), PRIVATE, NOT, /secret scanning/],
   ['secrets', no(404, 'Not Found'), {}, NEEDS, /status 404/], ['secrets', no(404, 'Not Found'), PRIVATE, NOT, /secret scanning/], ['secrets', no(401, 'x'), PRIVATE, NEEDS, /login/], ['secrets', no(429, 'x'), PRIVATE, NEEDS, /limit/], ['secrets', no(500, 'x'), PRIVATE, NEEDS, /status 500/],
   ['code', no(404, 'no analysis found'), {}, NOT, /^code scanning: not in use for this repository on GitHub, or not shown to this account$/], ['code', no(403, 'Advanced Security must be enabled for this repository to use code scanning.'), PRIVATE, NOT, /code scanning/], ['code', no(404, 'Not Found'), {}, NEEDS, /status 404/], ['code', ok([null]), {}, NEEDS, /form/],
-  ['branch', no(404, 'Branch not found'), {}, NEEDS, /status 404/], ['branch', ok({}), {}, NEEDS, /form/], ['branch', no(500, 'x'), GUEST, null], ['branch', no(500, 'x'), PRIVATE, null],
+  ['branch', no(404, 'Branch not found'), {}, NEEDS, /status 404/], ['branch', ok({}), {}, NEEDS, /form/], ['branch', no(500, 'x'), PRIVATE, null], ['branch', no(500, 'x'), GUEST, null],
 ]
 
 // Whether the finding that an earlier scan had is still open after this answer.
@@ -258,6 +258,18 @@ test('the default branch: only of a public repository of the owner that is no fo
   assert.match((await s.run('github')).findings[0].text, /'rel\/\{owner\} 1'/)
 })
 
+test('the default branch: an account without admin rights cannot look, so the item stays and is not re-checked', async t => {
+  const s = setUp(t, { answers: withAnswer('branch', ok({ protected: false })) }), items = async () => (await s.run('github')).findings.map(f => [f.rule, f.stale, Boolean(f.lastSeen)])
+  assert.deepEqual(await items(), [['unprotected', false, false]])
+  for (const more of [GUEST, { permissions: undefined }]) {
+    s.answer(withAnswer('branch', ok({ protected: true }), more))
+    assert.deepEqual(await items(), [['unprotected', true, true]])
+  }
+  // That it is no longer public is a fact, and closes it.
+  s.answer(ALL_CLEAN(SLUG, { ...PRIVATE, ...GUEST }))
+  assert.deepEqual(await items(), [])
+})
+
 test('visibility from a full scan decides the class in a later quick scan', async t => {
   const key = token('pushed'), s = setUp(t, { files: { '.env': `API_TOKEN=${key}\n` } })
   s.r.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
@@ -406,10 +418,33 @@ test('a token only in a push URL is found', async t => {
   s.r.git('config', 'remote.origin.pushurl', `https://${key}@github.com/${SLUG}`)
   const { findings: [f], text, needs } = await s.run('remote-credential')
   assert.deepEqual([f.cls, next(f).kind, next(f).command, needs], ['important', 'owner', `git remote set-url --push origin https://github.com/${SLUG}.git`, []])
-  assert.match(f.text, /remote 'origin' holds a password or token, readable/)
+  assert.match(f.text, /^The push address of the remote 'origin' holds a password or token, readable/)
+  assert.match(next(f).text, /set the push address without it/)
   noLeak(key, text)
   s.r.shell(next(f).command)
   assert.deepEqual((await s.run('remote-credential')).findings, [])
+})
+
+test('the item says which address holds the login, also when there is no command', async t => {
+  const s = setUp(t), secret = made(24, 'pw'), clean = 'https://example.com/o/r', held = `https://me:${secret}@example.com/o/r`
+  const run = async () => { const { findings: [f], text } = await s.run('remote-credential'); noLeak(secret, text); return [f.text.split(' of the remote')[0], / holds /.test(f.text), next(f).text, next(f).command] }
+  const set = (key, ...urls) => { s.r.git('config', '--unset-all', `remote.origin.${key}`); for (const url of urls) s.r.git('config', '--add', `remote.origin.${key}`, url) }
+  s.r.git('config', 'remote.origin.pushurl', clean); set('url', held)
+  const [fetch, isOne, step, command] = await run()
+  assert.deepEqual([fetch, isOne, command], ['The fetch address', true, undefined])
+  assert.match(step, /set the fetch address without it/)
+  set('url', clean); set('pushurl', held)
+  assert.deepEqual((await run()).slice(0, 2), ['The push address', true])
+  set('url', held)
+  const both = await run()
+  assert.deepEqual(both.slice(0, 2), ['The fetch address and the push address', false])
+  assert.match(both[2], /set the fetch address and the push address without it/)
+  // git remote set-url refuses when there are several.
+  set('url', clean); set('pushurl', clean, held)
+  const several = await run()
+  assert.deepEqual(several.slice(0, 2), ['1 of the 2 push addresses', true])
+  assert.match(several[2], /git config --edit/)
+  assert.doesNotMatch(several[2], /set the/)
 })
 
 test('a login in a second address, in one of another host, and in an insteadOf rule', async t => {
@@ -432,6 +467,7 @@ test('a login in a second address, in one of another host, and in an insteadOf r
   const push = await run()
   assert.deepEqual([push?.count, next(push).command], [1, undefined])
   assert.match(next(push).text, /pushInsteadOf/)
+  assert.match(push.text, /^The push address of/)
 })
 
 test('a token in an address that a branch or the push default names itself, also without any remote', async t => {
