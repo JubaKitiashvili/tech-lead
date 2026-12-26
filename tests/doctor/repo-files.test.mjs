@@ -143,6 +143,16 @@ test('downloadsAndRuns: in doubt it counts, and only what is clearly read as dat
 test('downloadsAndRuns: a script file whose folder a command names is no download, unless that command reads one', () => {
   for (const file of ['"$(git rev-parse --show-toplevel)/scripts/a.js"', '"$(dirname "$0")/a.py"', '"$(dirname "${BASH_SOURCE[0]}")/a.sh" x', '"$(cd "$(dirname "$0")" && pwd)/a.sh"', '`dirname $0`/a.sh', '$(npm root -g)/a/b.js']) for (const run of ['node', 'python3', 'sudo bash']) assert.equal(downloadsAndRuns(`${FETCH} | ${run} ${file}`), false, `${run} ${file}`)
   for (const file of ['"$(git rev-parse --show-toplevel)"', '"$(mktemp)"', '"$(cat)/a.sh"', '$(dirname "$(cat)")/a.sh', '"$(head -1 /dev/stdin)/a.sh"', '"$(jq -r .a)/a.sh"', `"$(${FETCH})/a.sh"`, '"$(dirname a)/"', '<(cat)/a.sh', '`cat`/a.sh', '"$(dirname {})/a.sh"']) assert.equal(downloadsAndRuns(`${FETCH} | bash ${file}`), true, file)
+  // Every command inside has to be one that only names a folder, and the path may not lead back to the input.
+  const missed = [
+    '"$(sh)/a.sh"', '$(python3 -)/a.sh', '$(dd)/a.sh', '$(echo)/dev//stdin', '$(printf a)/a.sh', '$(cd a && sh)/a.sh', '$(pwd; dd)/a.sh', '$(pwd | dd)/a.sh', '$(pwd & dd)/a.sh', '$(dirname "$(dd)")/a.sh', '$(dirname `dd`)/a.sh', '`dirname \\`dd\\``/a.sh', '$(pwd)/$(dd)/a.sh', '$(git -c a.b=c rev-parse)/a.sh', '$(git show a)/a.sh', '$(npm run a)/a.sh', '$(A=1 dd)/a.sh', '$(dirname a (dd))/a.sh',
+    '$(cd / && pwd)/dev/stdin', '$(cd / && pwd)/dev//stdin', '$(cd / && pwd)/dev/./stdin', '$(cd / && pwd)//dev/a/../stdin', '$(cd / && pwd)/dev/fd/0', '$(cd /dev && pwd)/stdin', '$(cd /; cd dev; pwd)/stdin', '$(cd /dev/fd && pwd)/0', '$(dirname /proc/self/fd/0)/0', '$(cd / && pwd)/proc/self/fd/0', '$(cd / && pwd)/de?/stdin',
+  ].filter(file => !downloadsAndRuns(`${FETCH} | bash ${file}`))
+  const wrong = [
+    '"$(git rev-parse --show-toplevel)/tools/cut/run.py"', '"$(git rev-parse --show-toplevel)/dev/run.py"', '$(git rev-parse --show-toplevel)/scripts/read/sort/cat.js', '"$(git -C "$DIR" rev-parse --show-toplevel)/a.sh"', '"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/a.sh"', '"$(cd "$(dirname "$0")" >/dev/null 2>&1 && pwd -P)/a.sh"', '"$(cd "${BASH_SOURCE[0]%/*}" && pwd)/a.sh"',
+    '"$(dirname "$(readlink -f "$0")")/lib/a.sh"', '$(realpath .)/a.sh', '$(npm prefix)/bin/a.js', '"$(dirname "$0")/../$NAME.sh"',
+  ].filter(file => downloadsAndRuns(`${FETCH} | bash ${file}`))
+  assert.deepEqual({ missed, wrong }, { missed: [], wrong: [] })
 })
 
 // Nested brackets and quotes make the same characters be read many times. Compared with a harmless text of the same size and the same number of hooks.
