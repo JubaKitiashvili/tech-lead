@@ -29,7 +29,7 @@ scripts and their output (`doctor.mjs` included), the loop's work area under
 `~/.local/state/tech-lead/doctor/`, the checks, the tests and the evals. A
 higher minimum Claude Code version is a minor release, named in its entry.
 
-## 1.2.0 — 2026-12-26
+## 1.2.0 — 2026-12-27
 
 - **New: `/tech-lead:doctor`, a health check of the project you are in.** It
   reads the project without changing it and prints one short list, worst first,
