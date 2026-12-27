@@ -73,6 +73,38 @@ export async function checkRepo(ctx, r) {
     for (const d of dirs) assert.ok(manifest.skills.includes(`./skills/${d}`), `skills/${d} not in plugin.json`)
   })
 
+  await r.check('skills: every skill is named in CI, the README, the CHANGELOG promise and the routing graders', () => {
+    // Each of these is a list kept by hand. A skill that one of them forgets is not graded, not
+    // documented, not promised, or fires in a guard case without failing it.
+    const skills = manifest.skills.map(s => (s === './'
+      ? { name: manifest.name, folder: '.', command: `/${manifest.name}` }
+      : { name: path.basename(s), folder: s.slice(2), command: `/${manifest.name}:${path.basename(s)}` }))
+    const bad = []
+    const need = (place, isNamed) => { for (const s of skills) if (!isNamed(s)) bad.push(`${place}: ${s.command}`) }
+
+    const graded = (rd('.github/workflows/ci.yml').match(/for skill in ([^;\n]+);/) || ['', ''])[1].split(/\s+/)
+    need('.github/workflows/ci.yml, skill loop', s => graded.includes(s.folder))
+    const table = rd('README.md').split('\n## Commands\n')[1]?.split('\n## ')[0] ?? ''
+    need('README.md, commands table', s => table.split('\n').some(l => l.startsWith(`| \`${s.command} `) || l.startsWith(`| \`${s.command}\``)))
+    const promise = (rd('CHANGELOG.md').match(/^- the command and skill names:[^;]*;/m) || [''])[0]
+    need('CHANGELOG.md, protected names', s => promise.includes(`\`${s.command}\``))
+
+    // A grader is tried with the call it has to catch, so it may write its pattern in any way.
+    const catches = grader => {
+      const pattern = (rd(grader).match(/^input_match: '(.*)'$/m) || [])[1]
+      return s => pattern !== undefined && new RegExp(pattern).test(JSON.stringify({ skill: `${manifest.name}:${s.name}` }))
+    }
+    for (const c of fs.readdirSync(path.join(root, 'evals')).sort()) {
+      const [none, others, fired] = ['no-skill', 'no-other-skill', 'skill-fired'].map(g => `evals/${c}/graders/${g}.md`)
+      if (fs.existsSync(path.join(root, none))) need(none, catches(none))
+      if (!fs.existsSync(path.join(root, others))) continue
+      // The skill of the case itself has to fire, so there the grader must let it pass.
+      const isOwn = catches(fired), isCaught = catches(others)
+      need(others, s => isOwn(s) !== isCaught(s))
+    }
+    assert.deepEqual(bad, [])
+  })
+
   await r.check('names: agent frontmatter name matches its file name', () => {
     agentFiles.forEach((f, i) => assert.equal(agentNames[i], f.slice(0, -3), `agents/${f}`))
   })
@@ -221,6 +253,22 @@ export async function checkRepo(ctx, r) {
       }
     }
     assert.deepEqual([...new Set(bad)], [])
+  })
+
+  await r.check('doctor: only exec.mjs starts processes, and only four modules open files', () => {
+    // The doctor reads projects that may be hostile. Every other module goes through tool,
+    // readGit and readInside, which hold the protection. The quoted name of the module counts
+    // wherever it stands: import, export from, import(), require, getBuiltinModule, a comment.
+    const dir = path.join(root, 'scripts/lib/doctor')
+    const OPENS_FILES = ['exec.mjs', 'read.mjs', 'git-read.mjs', 'state.mjs']
+    const bad = []
+    for (const f of fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }).filter(f => /\.[cm]?js$/.test(f)) : []) {
+      for (const [, name] of rd(`scripts/lib/doctor/${f}`).matchAll(/['"`]((?:node:)?(?:child_process|fs(?:\/promises)?))['"`]/g)) {
+        const allowed = name.endsWith('child_process') ? ['exec.mjs'] : OPENS_FILES
+        if (!allowed.includes(f)) bad.push(`${f}: ${name}`)
+      }
+    }
+    assert.deepEqual(bad, [])
   })
 
   await r.check('runners: no doc tells the model to pass CronCreate a durable flag', () => {

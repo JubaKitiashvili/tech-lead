@@ -158,6 +158,28 @@ test('fails when a doc names a plugin script that does not exist', t => {
   assert.match(r.stdout, /skills\/loop\/SKILL\.md: scripts\/loop-nope\.mjs/)
 })
 
+test('fails and names the file when a doctor module starts processes or opens files itself, in any form', t => {
+  const dir = copyRepo(t)
+  const put = (f, text) => {
+    fs.mkdirSync(path.dirname(path.join(dir, 'scripts/lib/doctor', f)), { recursive: true })
+    fs.writeFileSync(path.join(dir, 'scripts/lib/doctor', f), text)
+  }
+  const bad = {
+    'a.mjs': "import { spawn } from 'node:child_process'\n",
+    'checks/b.mjs': 'export * from "fs"\n',
+    'c.mjs': "const fs = await import('node:fs/promises')\n",
+    'checks/exec.mjs': "import { spawn } from 'child_process'\n",
+    'remote.mjs': "import fs from 'node:fs'\n",
+    'state.mjs': "import fs from 'node:fs'\nimport cp from 'node:child_process'\n",
+  }
+  for (const [f, text] of Object.entries(bad)) put(f, text)
+  put('fine.mjs', "import { tool } from './exec.mjs'\nimport path from 'node:path'\n")
+  const r = runCheck(dir)
+  assert.equal(r.status, 1)
+  for (const line of ['a.mjs: node:child_process', 'checks/b.mjs: fs', 'c.mjs: node:fs/promises', 'checks/exec.mjs: child_process', 'state.mjs: node:child_process', 'remote.mjs: node:fs']) assert.ok(r.stdout.includes(line), line)
+  assert.doesNotMatch(r.stdout, /state\.mjs: node:fs|fine\.mjs/)
+})
+
 test('fails when README and the template disagree on the LOOP.md defaults', t => {
   const dir = copyRepo(t)
   mutate(dir, 'README.md', 'max_iterations_per_day: 8', 'max_iterations_per_day: 12')
@@ -1089,4 +1111,23 @@ test('check fails when CHANGELOG.md has no entry for the plugin.json version', t
   const r = runCheck(dir)
   assert.equal(r.status, 1)
   assert.match(r.stdout + r.stderr, /CHANGELOG\.md has an entry for the plugin\.json version/)
+})
+
+test('fails and names each place that forgets a skill of plugin.json', t => {
+  const dir = copyRepo(t)
+  mutate(dir, '.github/workflows/ci.yml', ' skills/doctor', '')
+  mutate(dir, 'README.md', '| `/tech-lead:doctor', '| `/tech-lead:physician')
+  mutate(dir, 'CHANGELOG.md', ', `/tech-lead:doctor`;', ';')
+  mutate(dir, 'evals/skip-debug/graders/no-skill.md', 'tech-lead:doctor', 'tech-lead:physician')
+  mutate(dir, 'evals/route-quick/graders/no-other-skill.md', 'tech-lead:doctor', 'tech-lead:physician')
+  // The case of the skill itself: a grader that forbids it there fails every good run.
+  mutate(dir, 'evals/route-doctor/graders/no-other-skill.md', '(?:tech-lead:)?(?:', '(?:tech-lead:)?(?:doctor|')
+  const r = runCheck(dir)
+  assert.equal(r.status, 1)
+  const block = (r.stdout.split('FAIL skills: every skill is named')[1] || '').split('\nok ')[0]
+  for (const place of ['.github/workflows/ci.yml, skill loop', 'README.md, commands table', 'CHANGELOG.md, protected names',
+    'evals/skip-debug/graders/no-skill.md', 'evals/route-quick/graders/no-other-skill.md', 'evals/route-doctor/graders/no-other-skill.md']) {
+    assert.ok(block.includes(`${place}: /tech-lead:doctor`), `${place} not named in ${block}`)
+  }
+  assert.doesNotMatch(block, /: \/tech-lead:(?!doctor)/)
 })

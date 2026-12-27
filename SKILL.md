@@ -169,8 +169,8 @@ On a Fable session `high` is the working level. If the same problem comes back
 twice there, change the approach, get the independent look, and for a coding
 problem offer the owner a move to Opus 5.6.
 
-**Skill effort.** `quick`, `loop` and `panel` run their invoking turn at
-`high`, `research` at `medium`. `/tech-lead` sets none: run it at `high` or
+**Skill effort.** `quick`, `loop`, `panel` and `doctor` run their invoking turn
+at `high`, `research` at `medium`. `/tech-lead` sets none: run it at `high` or
 above.
 
 **Pin effort on delegates.** Pass `effort` with every call to an agent whose
@@ -396,8 +396,7 @@ are verifying a load-bearing claim.
 - **`/tech-lead:panel`**: a standalone high-stakes decision panel.
 - **`/tech-lead:research`**: multi-lane research with a fact-check.
 - **`/tech-lead:media`**: Gemini reads video, audio, screenshots or a PDF.
-- **`references/`**: `briefing-template.md`, `panel-protocol.md`,
-  `codex-review.md`, `plan-graph.md`, `fanout.md` (fan-out results).
+- **`/tech-lead:doctor`**: a health check of the project: secrets, work at risk.
 - **`references/model-facts.md`**: the outside facts the rules rest on, each
   with its source and date. `node scripts/facts-check.mjs stale` lists the
   rows that are due.

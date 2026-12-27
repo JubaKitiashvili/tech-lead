@@ -10,7 +10,7 @@ its context or usage:
 - Workflow scripts turn panels, fan-outs, research, and loop triage into
   typed contracts that code enforces.
 
-**Version 1.1.1.** Checked against Claude Code 2.1.358 on the Anthropic API.
+**Version 1.2.0.** Checked against Claude Code 2.1.358 on the Anthropic API.
 
 ## Contents
 
@@ -53,6 +53,7 @@ its context or usage:
 | `/tech-lead:panel <decision>` | Runs one decision through the two-seat panel | One choice that is expensive to reverse: datastore, data model, public API, migration, security design, or a major dependency |
 | `/tech-lead:research <subject>` | Runs multi-lane research, then fact-checks every lane against primary sources | Vetting a library, tool, model, repo, or dataset before you adopt it |
 | `/tech-lead:media <url-or-path>` | Read-only multimodal observation via Gemini (`agy` subscription): watches video + audio, compares screenshots, or reads heavy PDFs into a typed JSON report | YouTube tech talks/demos, UI bug screen recordings, audio meetings, before/after or Figma-vs-build visual diffs |
+| `/tech-lead:doctor [security\|work]` | Scans the current project without changing it and prints one short ranked list with the next step for each item | A health check: secrets saved where they should not be, risky files, vulnerable packages, and work that exists only on this computer |
 | `/tech-lead:loop [project-path]` | Runs one iteration of a backlog executor, driven by a `.tech-lead/` spine | Working through a project backlog unattended, with brakes and human gates. It keeps working and gets fixes, but no new features; for a simple unattended run use Claude Code's `/goal` |
 
 The skill descriptions trigger on the task type too, so a request such as "add
@@ -87,6 +88,11 @@ slash command. For stricter always-on routing, see
   - argent, for quick's on-device check of React Native UI;
   - `agy` (Google Antigravity CLI, signed in on a Google AI subscription),
     plus `yt-dlp` and `ffmpeg` with `ffprobe`, for `/tech-lead:media`;
+  - `gitleaks` 8.30.1 or later (`brew install gitleaks`, or from its
+    [releases](https://github.com/gitleaks/gitleaks/releases)), for the secrets that
+    `/tech-lead:doctor` looks for in files and old versions. The doctor itself
+    needs git 2.40 or newer, and uses `gh` for what GitHub knows. Without
+    `gitleaks` or `gh` its report says what was not checked;
   - the superpowers plugin, which the routing rule template refers to.
 
 ## Installation
@@ -321,6 +327,7 @@ is installed.
 /tech-lead:panel Should session state live in Postgres or Redis?
 /tech-lead:research Evaluate drizzle-orm before we adopt it for the billing service
 /tech-lead:media https://www.youtube.com/watch?v=... --clip 02:00-05:00 Extract the settings JSON and claims
+/tech-lead:doctor
 /tech-lead:loop ~/code/my-app
 ```
 
@@ -401,8 +408,8 @@ short:
   the approach, then bring in the Codex peer or a fresh-context
   deep-reasoner. After that you are offered two steps, in this order: one try
   at `/effort max` for that problem, then `/model fable` for a different view.
-- **Sub-skills set their own effort.** `quick`, `loop` and `panel` run the
-  invoking turn at `high`, and `research` at `medium`. After that turn the
+- **Sub-skills set their own effort.** `quick`, `loop`, `panel` and `doctor` run
+  the invoking turn at `high`, and `research` at `medium`. After that turn the
   session level returns. `CLAUDE_CODE_EFFORT_LEVEL` overrides it.
   `/tech-lead` sets none, so it plans at your session level: use `high` or
   above.
@@ -469,7 +476,7 @@ tech-lead uses its Workflow scripts when any of these holds:
 - you say yes when a skill offers a workflow run.
 
 Trigger phrases on their own ("orchestrate", "delegate this") pick the skill
-but do not opt in. `/tech-lead:quick` never uses Workflow.
+but do not opt in. `/tech-lead:quick` and `/tech-lead:doctor` never use Workflow.
 
 The plugin registers four workflows at session start:
 
@@ -691,6 +698,226 @@ your Google AI subscription — no `GEMINI_API_KEY` required.
   (seen on screen) from `verbal_only_claims` (spoken only) and
   `cannot_see_or_verify`. Claude checks local code for bug recordings and
   offers `/tech-lead:research` for external claims.
+
+### `/tech-lead:doctor`
+
+A health check of the project you are in: `/tech-lead:doctor`, or with
+`security` or `work` for one group. A program scans the project, Claude checks
+the urgent items, and you get one short list, worst first, with the next step
+for each. Then it stops, and you pick.
+
+- **Security:**
+  - secrets saved in Claude permission rules, MCP settings, env files that git
+    tracks, remote addresses, and variables that ship to the browser or the app;
+  - secrets in the files of the project and in every old version that git holds
+    (needs `gitleaks`);
+  - what the repository can start on your computer by itself, and GitHub Actions
+    workflows that text from outside can steer;
+  - Supabase tables that the migrations create without row-level security;
+  - packages with a known vulnerability, from the lockfiles of npm, pnpm and uv;
+  - what GitHub knows: open alerts, and a default branch without protection
+    (needs `gh`);
+  - sensitive files changed on this branch, and how long ago the last deep
+    security scan was.
+- **Work at risk:** no remote, commits and tags that were never pushed, old
+  uncommitted changes, stashes, left-over worktrees, and an unfinished
+  `/tech-lead` plan.
+- **How urgent a secret is depends on where it is.** A key with a known form is
+  urgent in a public repository, important in a private one, and can wait when
+  it never left this computer. In a public repository two kinds are only
+  important: a password that just its name gives away, and a key in a folder for
+  tests or docs. Claude checks only urgent items by itself, so look at these two
+  yourself. Whether a repository is public is asked through `gh`; without an
+  answer, such a key counts as important.
+- **One key is one item,** however many files and old versions hold it. Your
+  verdict counts for all of these places. The item comes back when a new file
+  holds the key, when another key joins it, or when the key gets into a public
+  repository.
+- **Vulnerable packages:** one that your project names itself is an item. All
+  that other packages bring in are one item for each lockfile and workspace
+  project, with the three worst by name; ask for the rest. It comes back when a
+  new advisory joins it. Malware is always an item of its own. The next step
+  names the command for the update. For Python the second one is `uv sync`, which
+  can also remove extras and groups that you installed by hand.
+- **It only reads.** The scan writes nothing into the project, runs none of its
+  code, starts no agent, and prints no secret: the report names its kind, the
+  variable and the line.
+- **What was not checked is said,** with what you can do about it. It is never
+  shown as fine.
+- **What leaves your computer:** names and versions of packages go to the npm
+  registry and, for Python, to [OSV](https://osv.dev). A name whose origin the
+  lockfile does not state is sent only after your yes. `gh` asks GitHub about
+  the GitHub repositories your remotes point to. No file content is sent by the
+  scan; the report itself is part of your Claude session. When you ask for a
+  check without the network, all of this is left out.
+- **What it remembers** is in `~/.local/state/tech-lead/doctor/`
+  (`TECH_LEAD_STATE` moves it): what was found, where, and your verdicts, never
+  a secret.
+- **After you pick,** small edits happen in the session, and the rest goes to
+  the skill that fits: `/tech-lead:quick`, `/tech-lead`, `/security-review`, or
+  the Claude Security plugin, which it asks about first because it runs many
+  agents. An item closes when a new scan no longer finds it, or when you say
+  why it does not count.
+
+It does not look for vulnerabilities in your code, and it does not check your
+Claude Code setup: `/security-review`, Claude Security and the built-in
+`/doctor` do that.
+
+#### Known limits
+
+A clean report means that none of the checks found anything, not that nothing
+is there. Where the doctor knows that it could not look, it says so: in a "not
+checked" line each time, or once per project when you can do nothing about it.
+**The limits marked "silent" show nothing at all.**
+
+**Secrets**
+
+- Texts over 512 KB and in UTF-16 are not searched. One line gives their
+  number. Other binary files are skipped (silent).
+- Not searched, silent: commit messages, files that git ignores (except Claude
+  settings, `.mcp.json`, and variables with a public prefix in env files), and
+  versions that no branch, tag, stash or reflog holds any more.
+- Keys with a known form are found in old versions too. A password without one is
+  found there in env files, and else only in a few places, such as an address or a
+  `name` with its `value` behind it. A `password: ...` in a deleted settings file
+  is not (silent).
+- git names one path for each old text. When a deleted file had an exact copy
+  elsewhere, or was moved there first, you see only one of the two places, and
+  the key is rated by that one. If it is a folder for tests or docs, a key that
+  would be urgent is only important, or just counted in one line. If it is an
+  installed package, the key is only counted. If a deleted env file had a copy
+  under another name, its passwords may not be found (silent).
+- After you dismissed a key, the item stays away when another file held the key
+  for a while and was deleted before the next scan, as long as the first file
+  still has it (silent).
+- Secrets in installed packages that git tracks, such as `node_modules`, are
+  counted in one line, a real key too.
+- A private key wrapped in base64 or written with `\u` escapes is not found, nor
+  is a value that stands before its name in a list of names and values (silent).
+- An app password of Google (four groups of four letters) is recognised only
+  next to a name that says password. About 3 in 100 are missed (silent), and a
+  few groups of ordinary words are taken for one.
+- A password that reads as plain words is not named: it cannot be told from a
+  sample text (silent). A password of letters alone, without a digit or a sign
+  such as `#` or `$`, is taken for words: below 20 characters it is not
+  reported, not even in a tracked `.env`, and a longer one only when it looks
+  random.
+- A password behind a short option of a command in a permission rule, such as
+  `mysql -p...`, `docker login -p ...` or `redis-cli -a ...`, is not named (silent).
+- A private key that is locked with a passphrase is not named (silent).
+- In a folder for tests, fixtures, examples or docs, a private key and a password
+  that just its name gives away are counted in one line and are not items.
+- Only the first 1,000 places in one text, and about 20,000 in one search, are
+  judged. When there were more, a "not checked" line says so.
+- Whether a key was pushed is known only from this clone. git forgets its own
+  notes after 30 to 90 days, and a branch that was pushed without `-u` and then
+  deleted on the remote leaves no trace. Such a key is still an item, but it is
+  rated as if it had never left your computer. After `git remote set-url`, the
+  old records count for the new address.
+
+**Work at risk**
+
+- Nothing is fetched. "On no remote" means as of the last fetch, and the item
+  says how old that is, or that it is not known.
+- Silent: changes, branches, stashes and plans younger than 7 days, files that
+  git ignores, deletions, a file that was added and removed again on the same
+  unpushed branch, and commits that only a reflog holds.
+- Two versions that differ only in white space or in the executable bit count as
+  the same work (silent).
+- In stacked branches, a lower branch counts as carried on when the merged one
+  above it keeps about half of its lines, or rewrote them itself. What was
+  dropped is then not named (silent). A wrong clock on another computer, or two
+  files that begin with the same licence and imports, can mislead this rule.
+- At most 25 branches get the slow comparison with a remote that has moved on.
+  The others are named in a "not checked" line.
+- An ssh name that leads back to this computer counts as another place (silent).
+- The comparison with a remote (`git cherry`) does not look at line numbers. The
+  same change at another place of a file counts as pushed (silent).
+- A version of a file that only a tag in the middle of a branch keeps is not
+  named by itself (silent).
+- Submodules of other worktrees are not looked into (silent).
+
+**What the repository runs by itself, and what a branch changes**
+
+- A hook that downloads a program and runs it is raised as important in its
+  usual forms, such as `curl ... | sh`. A disguised one is not: a loop or a
+  group in braces piped into a shell, a shell behind `ssh` or `doas`, wildcards
+  in the command's name, or a file that is saved first and started afterwards.
+  You still see that hook, counted in the line "This repository can run ... by
+  itself", but nothing says that it downloads. Read hooks you did not write.
+- Only files that git tracks are looked at here (silent).
+- GitHub workflows are read one file at a time. Silent: what a composite action
+  or a called workflow does, a checkout of a stranger's code under the trigger
+  `issue_comment`, and text from outside that goes through a step's output or a
+  matrix. A command that takes a stranger's code is found in its usual forms
+  (`gh pr checkout`, `gh repo clone`, and git with the commit, the branch or the
+  repository of the pull request, also through `env:` or a variable of the same
+  script). Silent are the others: `git checkout $GITHUB_HEAD_REF`; a commit that
+  comes from another step (its output, `$GITHUB_ENV`), a matrix, `read`, or the
+  answer of a command such as `gh pr view` or `jq`; variables of PowerShell and
+  cmd; `git remote add` and `git submodule add` with the address of the
+  stranger's repository, or an address put together from a login; a download with
+  `curl` or `gh api`; a patch from `gh pr diff`; an artifact of another run; and a
+  script in the repository that does any of this.
+- Supabase tables are read from the migration files, never from the database,
+  and the item says so. Silent: tables in other schemas than `public`, and
+  tables that a function creates.
+- Sensitive files are recognised by their names, and only when a commit of this
+  branch changed them. The item is about what is committed, and says when some of
+  these files have uncommitted changes. A review that you confirmed holds until a
+  commit changes one of these files or another such file, and a renamed branch is
+  asked about once more.
+- An item about a remote, a branch review or a GitHub setting follows its name. So
+  it is not noticed when a remote was renamed, or when only the mode of a file was
+  changed (silent).
+
+**Packages and GitHub**
+
+- Only the lockfiles of npm, pnpm and uv are read. Others, and dependencies
+  without a lockfile, are named once as not checked.
+- npm says little about prereleases, and the report says so once. Packages that
+  only development uses are counted in one line, except malware.
+- When a package in the item of those that others bring in can no longer be asked
+  about, because it now comes from another registry, the whole item stays open
+  with its old text, also when the rest is fixed. A "not checked" line says so.
+- A private registry that is set only in npm's built-in `npmrc`, inside npm's
+  own folder, is not seen (silent). If you have one, do not say yes when the
+  doctor asks to send names of unknown origin. The names of packages whose
+  address in the lockfile is at npmjs are sent without a question, also when npm
+  takes them from that registry.
+- Alerts are read for one repository on GitHub: `origin`, or the only one there
+  is. Other hosts are not asked, which is said once.
+- Some kinds of leaked secret GitHub lists only when asked by name. The doctor
+  has a fixed list of them, so a kind that GitHub adds later is missed (silent).
+- When GitHub names the `package.json` of a workspace and the doctor the
+  lockfile above it, one vulnerability can appear twice.
+
+**Systems and large repositories**
+
+- After you pick an item, the skill uses ordinary git in the project. A filter, a
+  hook or an `fsmonitor` that the project's own git configuration sets runs then,
+  as with any git command.
+- The scan trusts the programs that `PATH` names outside the project. `node`
+  itself is started by `PATH`, so a project folder in front of it could start
+  another `node`.
+- Tested on macOS, and on Ubuntu 24.04 with git 2.43. A repository is refused
+  with a message, and nothing in it is scanned, when git is older than 2.40, or
+  older than 2.45 and the repository is a partial clone.
+- A quick scan ends after 10 seconds and a full one after 60. What was not
+  finished is a "not checked" line, for example how many old versions were
+  searched, and earlier items stay open.
+- A very long history can need several hundred megabytes of memory for a short
+  time.
+- In a shallow clone only the downloaded history is searched, which is said once.
+- A git folder with more than 50,000 folders, or one that takes over 3 seconds to
+  look through, is refused in the same way, and so is one with links to other
+  places.
+- In a repository with a split index, git itself renews the date of its
+  `sharedindex` file when anything reads it. The content stays the same.
+
+Measured on 117 real repositories: a quick scan usually took 0.8 s, nine of ten
+took less than 4 s, and the longest 8 s. A full scan usually took 3 s, nine of
+ten less than 24 s, and the longest 36 s. No repository was changed.
 
 ## Loop mode
 
@@ -1246,7 +1473,7 @@ See [Items in `STATE.md`](#items-in-statemd) for the format.
 
    ```sh
    pip install skillevaluator==1.5.0
-   for skill in . skills/quick skills/loop skills/panel skills/research skills/media; do
+   for skill in . skills/quick skills/loop skills/panel skills/research skills/media skills/doctor; do
      skillevaluator quality-check "$skill" --min-score 90 -r cli -o /tmp/skill-reports
    done
    ```
@@ -1291,6 +1518,7 @@ skills/
   panel/               /tech-lead:panel
   research/            /tech-lead:research
   media/               /tech-lead:media
+  doctor/              /tech-lead:doctor, the health check of a project
   loop/                /tech-lead:loop, plus references/ (bootstrap, spine templates, clone contract,
                        recovery actions, pick rules, level 3, high-stakes, failure path)
 workflows/
@@ -1317,6 +1545,7 @@ scripts/
   loop-*.mjs             helpers the loop runs (text neutralizer, start point, Codex job, firing lock, recovery planner, clone)
   reflex-bundle.mjs      recovery bundles: save the clone's work, then reset it
   codex-review.mjs       one read-only Codex review with a time limit
+  doctor.mjs             the scan behind /tech-lead:doctor; its checks are in lib/doctor/
   gemini-media.mjs       runs agy, yt-dlp and ffmpeg for /tech-lead:media
   loop-review.mjs        your review of loop work: fetch and retire (your terminal only; no skill runs it)
 tests/                   unit tests (node --test "tests/**/*.test.mjs")

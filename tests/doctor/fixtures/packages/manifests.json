@@ -1,0 +1,18 @@
+{
+  "npm": {
+    "package.json": "{ \"name\": \"demo-shop\", \"version\": \"1.0.0\", \"private\": true, \"workspaces\": [\"apps/*\"],\n  \"dependencies\": { \"express\": \"4.17.1\", \"lodash\": \"4.17.15\", \"score\": \"npm:underscore@1.12.0\", \"local-lib\": \"file:libs/local\", \"jquery\": \"3.0.0-rc1\" },\n  \"devDependencies\": { \"mkdirp\": \"0.5.1\", \"typescript\": \"5.4.5\" } }\n",
+    "apps/api/package.json": "{ \"name\": \"demo-api\", \"version\": \"1.0.0\", \"dependencies\": { \"express\": \"^4.17.0\", \"jsonwebtoken\": \"8.5.1\" } }\n",
+    "apps/web/package.json": "{ \"name\": \"demo-web\", \"version\": \"1.0.0\", \"dependencies\": { \"axios\": \"0.21.0\", \"lodash\": \"4.17.20\", \"demo-api\": \"1.0.0\" }, \"devDependencies\": { \"minimist\": \"1.2.0\" } }\n",
+    "libs/local/package.json": "{ \"name\": \"local-lib\", \"version\": \"1.0.0\", \"dependencies\": { \"ms\": \"2.0.0\" } }\n"
+  },
+  "uv": {
+    "pyproject.toml": "[project]\nname = \"demo-service\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12\"\ndependencies = [\"httpcore>=1\", \"Click\", \"demo-member\"]\n[project.optional-dependencies]\nweb = [\"httpcore[asyncio] <2, >=1\"]\n[dependency-groups]\ndev = [\"h11\", {include-group = \"lint\"}]\nlint = [\"colorama>=0.4\"]\n[tool.uv.workspace]\nmembers = [\"member\"]\n[tool.uv.sources]\ndemo-member = { workspace = true }\n",
+    "member/pyproject.toml": "[project]\nname = \"demo-member\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12\"\ndependencies = [\"cachetools\"]\n"
+  },
+  "pnpm": {
+    "package.json": "{\n  \"name\": \"demo-shop\",\n  \"private\": true,\n  \"dependencies\": {\n    \"lodash\": \"4.17.15\",\n    \"minimist\": \"1.2.0\",\n    \"score\": \"npm:underscore@1.12.0\"\n  },\n  \"devDependencies\": {\n    \"mkdirp\": \"0.5.1\"\n  }\n}\n",
+    "apps/web/package.json": "{\n  \"name\": \"demo-web\",\n  \"dependencies\": {\n    \"demo-ui\": \"workspace:*\",\n    \"react\": \"catalog:\",\n    \"use-sync-external-store\": \"^1.2.0\"\n  },\n  \"devDependencies\": {\n    \"minimist\": \"1.2.0\"\n  }\n}\n",
+    "libs/ui/package.json": "{\n  \"name\": \"demo-ui\"\n}\n",
+    "pnpm-workspace.yaml": "packages:\n  - 'apps/*'\n  - 'libs/*'\ncatalog:\n  react: ^18.2.0\noverrides:\n  loose-envify: 1.4.0\n"
+  }
+}
