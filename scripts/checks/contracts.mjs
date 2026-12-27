@@ -7,20 +7,28 @@
 import assert from 'node:assert/strict'
 import { PROBES, emptyProbeResult } from '../lib/workflow-probes.mjs'
 
-// Shape of a documented JSON example versus a JSON schema: the same keys at every
-// level, and the same enum values where the doc writes `a|b|c`.
+const kindOf = v => (v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v)
+
+// Shape of a documented JSON example versus a JSON schema: the same type and the same keys
+// at every level, and the same enum values where the doc writes `a|b|c`. A doc string with
+// a `<placeholder>` stands for any string.
 export function shapeDiff(doc, schema, at = '$') {
   const out = []
-  if (schema.type === 'object') {
-    const dk = Object.keys(doc || {}).sort(), sk = Object.keys(schema.properties || {}).sort()
+  const kind = kindOf(doc), want = schema.type === 'integer' ? 'number' : schema.type
+  if (kind !== want) return [`${at}: doc shows ${kind}, schema type ${schema.type ?? 'none'}`]
+  if (kind === 'object') {
+    const dk = Object.keys(doc).sort(), sk = Object.keys(schema.properties || {}).sort()
     for (const k of sk) if (!dk.includes(k)) out.push(`${at}.${k}: in schema, missing from doc`)
     for (const k of dk) if (!sk.includes(k)) out.push(`${at}.${k}: in doc, missing from schema`)
     for (const k of sk) if (dk.includes(k)) out.push(...shapeDiff(doc[k], schema.properties[k], `${at}.${k}`))
-  } else if (schema.type === 'array' && Array.isArray(doc) && doc.length && schema.items) {
-    out.push(...shapeDiff(doc[0], schema.items, `${at}[]`))
-  } else if (schema.enum && typeof doc === 'string' && doc.includes('|') && !doc.includes('<')) {
-    const d = doc.split('|').map(s => s.trim()).sort(), s = [...schema.enum].sort()
-    if (JSON.stringify(d) !== JSON.stringify(s)) out.push(`${at}: doc enum ${d.join('|')} != schema enum ${s.join('|')}`)
+  } else if (kind === 'array') {
+    if (!doc.length) out.push(`${at}: doc shows no example item`)
+    else if (!schema.items) out.push(`${at}: schema does not describe the items`)
+    else for (const item of doc) out.push(...shapeDiff(item, schema.items, `${at}[]`))
+  } else if (kind === 'string' && !doc.includes('<') && (schema.enum || doc.includes('|'))) {
+    const d = doc.split('|').map(s => s.trim()).sort(), s = [...(schema.enum || [])].sort()
+    if (!schema.enum) out.push(`${at}: doc enum ${d.join('|')}, schema has no enum`)
+    else if (JSON.stringify(d) !== JSON.stringify(s)) out.push(`${at}: doc enum ${d.join('|')} != schema enum ${s.join('|')}`)
   }
   return out
 }

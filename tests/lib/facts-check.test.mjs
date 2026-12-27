@@ -56,7 +56,8 @@ test('as a process: list, stale with a fixed day, and usage errors', () => {
   const none = run(['stale', '--today', '2026-11-12'])
   assert.equal(none.code, 0)
   assert.deepEqual(none.out.stale, [])
-  const all = run(['stale', '--days', '0', '--today', '2027-06-01'])
+  // A day far after any the table can hold, so that re-reading a row never breaks this.
+  const all = run(['stale', '--days', '0', '--today', '9999-12-31'])
   assert.equal(all.out.stale.length, all.out.total)
   for (const bad of [[], ['nope'], ['stale', '--days', 'x'], ['stale', '--today', '2026-13-01']]) assert.equal(run(bad).code, 2)
 })

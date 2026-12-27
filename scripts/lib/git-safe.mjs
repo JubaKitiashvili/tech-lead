@@ -88,7 +88,8 @@ const MAX_BUFFER = 256 * 1024 * 1024
 
 const asConfig = list => list.flatMap(kv => ['-c', kv])
 
-function scrubbedEnv() {
+// process.env without the variables above (live-evals/ gives it to the session it starts).
+export function scrubbedEnv() {
   const env = { ...process.env }
   for (const k of Object.keys(env)) if (DROPPED.includes(k) || DROPPED_PREFIX.test(k)) delete env[k]
   return env

@@ -11,6 +11,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { spawn } from 'node:child_process'
+import { scrubbedEnv } from '../scripts/lib/git-safe.mjs'
 import { SCENARIOS, buildFixture } from './scenarios.mjs'
 import { ROOT, grade, projectSnapshot } from './grade.mjs'
 
@@ -47,7 +48,7 @@ function runClaude(P, run, { model, budget }) {
     ], {
       cwd: P,
       stdio: ['ignore', out, err],
-      env: { ...process.env, TECH_LEAD_STATE: '', TECH_LEAD_CACHE: path.join(run, 'cache'), CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: '3600000' },
+      env: { ...scrubbedEnv(), TECH_LEAD_STATE: '', TECH_LEAD_CACHE: path.join(run, 'cache'), CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: '3600000' },
     })
     const timer = setTimeout(() => child.kill('SIGTERM'), TIMEOUT_MS)
     child.on('close', code => { clearTimeout(timer); fs.closeSync(out); fs.closeSync(err); resolve(code) })

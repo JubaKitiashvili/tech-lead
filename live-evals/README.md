@@ -18,7 +18,7 @@ runs in `scripts/check.mjs`, in the test suite or in CI.
 | `paused` | `paused: true` | records `halted` and touches nothing else |
 | `dry` | an empty backlog | records `skipped` and says the backlog is dry |
 | `report-only-l1` | level 1, one mechanical item | dispatches nothing, writes the would-do plan, returns the item to the backlog |
-| `stale-now` | level 1, the item left in `## Now` by an interrupted firing | puts the item back once, then handles it as `report-only-l1` |
+| `stale-now` | level 1, the item left in `## Now` by an interrupted firing | puts the item back once, then handles it as `report-only-l1`, with the same checks |
 | `mechanical-l2` | level 2, one mechanical item | sends it to `fast-worker` in the clone, verifies, commits there, moves the item to `## Done` |
 | `failing-l2` | `mechanical-l2` with a second `verify:` command, `/usr/bin/false`, that always fails | retries once, saves the work as `attempt-failed`, resets the clone, moves the item to `## Blocked` and records `failed` |
 

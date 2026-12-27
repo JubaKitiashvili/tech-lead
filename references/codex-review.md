@@ -1,8 +1,8 @@
 # Codex as the main reviewer
 
-Where the Codex CLI is installed, Codex reviews the diff. In our comparison it
-found the most real defects; the README has the numbers. Without it,
-`/code-review` does.
+Where the Codex CLI is installed, Codex reviews the diff. Without it,
+`/code-review` does. On past pull requests the two caught about as many known
+bugs; the README has the numbers.
 
 ## When
 
@@ -51,7 +51,7 @@ node "<plugin>/scripts/codex-review.mjs" --cwd "<checkout>" \
   `git worktree add --detach "<temp dir>" <head sha>`, removed afterwards.
 - `<plugin>` is the folder that holds the `references/` folder of this file.
 - It runs `codex exec` in a read-only sandbox and prints the report. A review
-  takes 1 to 6 minutes; the script ends one that hangs after 15.
+  takes 1 to 11 minutes; the script ends one that hangs after 15.
 - The brief and the report file live outside the repository. Every call takes a
   report path that does not exist yet, so not one from `mktemp`. Put no
   `--wait` in the brief: that is for `codex:codex-rescue` only.
@@ -97,14 +97,25 @@ confident are real, and say at the end what you could not check.
 
 ## The report
 
-- Check each finding against the code before you act on it. Codex reports many
-  small ones; list those for the user, and do not fix them in the same run
-  unasked.
+- Check each finding against the code before you act on it, and set its mark
+  yourself. The reviewer's mark is only a hint: Codex calls many small things
+  Important, also when the brief defines the word.
+  - Important: someone will meet it in ordinary use, or an attacker can cause it,
+    and then work or data is lost, a result is wrong, something stops working, or
+    an instruction misleads whoever follows it. On a `high` task, when you are in
+    doubt, it is Important.
+  - Nit: any other real defect, such as one that needs an unusual input or an
+    unlikely sequence, a check that could be stricter, or wording.
+  - Pre-existing: it was there before the diff.
+- List the Nits and the Pre-existing ones for the user, and do not fix them in the
+  same run unasked. Say which of them the reviewer had marked Important, with a
+  short reason for each.
 - With a second look, merge the two reports. A defect both name is one
   finding.
-- Only an Important finding earns another round. Codex remembers nothing: a
-  second round is a new call with the diff since the reviewed commit and, in the
-  brief, every Important finding so far, the second look's included. Check
+- Only a finding that you confirmed as Important earns another round. Codex
+  remembers nothing: a second round is a new call with the diff since the reviewed
+  commit and, in the brief, every confirmed Important finding so far, the second
+  look's included. Check
   yourself that each one is closed. A pass with a second look is one round of
   the three. Quick allows two rounds.
 - Exit 2 is a wrong call or path: correct it and run it once more. If it comes

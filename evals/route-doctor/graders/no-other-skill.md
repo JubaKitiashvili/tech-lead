@@ -1,7 +1,7 @@
 ---
 type: tool_used
 tool: Skill
-input_match: '"skill"\s*:\s*"(?:tech-lead:)?(?:tech-lead|quick|panel|research|loop|media)"'
+input_match: '"skill"\s*:\s*"(?:(?:tech-lead:)?(?:tech-lead|quick|panel|research|media)|tech-lead:loop)"'
 min: 0
 max: 0
 arm: both

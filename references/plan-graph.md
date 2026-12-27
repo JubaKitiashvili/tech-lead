@@ -52,7 +52,7 @@ Per task:
 | `executor` | `main`, `fast-worker`, `deep-reasoner`, `codex`, `explore`, `general-purpose`, `panel` or `research`. |
 | `model` | Left out for `main`. Required on every delegate: `opus`, `sonnet`, `haiku` or `codex`. Never `fable`. `fast-worker` is `sonnet`, `deep-reasoner` is `opus`. |
 | `effort` | Optional: `low` to `max`. Not `xhigh` or `max` on `sonnet`. For `codex`: `none` or `minimal` to `xhigh`, not `max`. |
-| `stakes` | `normal` (default) or `high`. A `high` task cannot go to `fast-worker`. |
+| `stakes` | `normal` (default) or `high`. A `high` task cannot go to `fast-worker`, and on `general-purpose` it needs `opus`. |
 | `files` | Repo-relative paths the task may change; a path ending in `/` is a directory. Required for `fast-worker`. Two tasks whose files overlap never run together. |
 | `depends_on` | Ids that must be `done` first. No cycles. |
 | `verify` | The command or check that proves the task. Required for `fast-worker`. |

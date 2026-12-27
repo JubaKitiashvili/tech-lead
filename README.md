@@ -218,8 +218,9 @@ The Codex plugin's README lists its account and Node.js requirements.
 With the Codex CLI installed, Codex is the main reviewer. It reads the diff of
 every high-stakes task, the final diff of a run, and the commit of
 `/tech-lead:quick`. On a high-stakes task Claude Code's `/code-review` reads the
-diff once too, as a second look. One Codex review takes 1 to 6 minutes, and an
-Important finding brings another. Codex sends the diff and the files it reads
+diff once too, as a second look. One Codex review takes 1 to 11 minutes.
+Claude checks each finding against the code, and one that it confirms as
+Important brings another review. Codex sends the diff and the files it reads
 to the provider in your Codex configuration, OpenAI by default. To keep a
 project's code away from it, say so in that project's `CLAUDE.md`:
 `/code-review` then does the review.
@@ -271,7 +272,15 @@ What to expect and check:
   `/code-review` found two important problems in the instructions that neither
   GPT model reported, and none of the three that Astra found in the
   code and the hand-offs. That is why a high-stakes task gets both.
-- Astra reports many minor findings too. Its reports need sorting.
+- Neither reviewer is clearly better at finding bugs. On 2026-12-27 both read 20
+  earlier pull requests of this plugin, three times each: ten had known bugs, ten
+  had none that we know of. Astra caught 8 of the 12 known bugs and `/code-review`
+  9; Astra caught none that `/code-review` missed.
+- Astra marks many small things Important. On the ten pull requests without a known
+  bug, 4 of 59 such marks were really important when a judge checked them against
+  the code (`/code-review`: 7 of 34); nearly all the others were true but small. A
+  brief that defines the word changed little (2026-12-28), so Claude sets the
+  mark itself.
 - An old Codex CLI rejects a newer model on a ChatGPT account. Codex CLI
   0.180.0 works with `gpt-6.3-astra`; 0.159.1 answered `model_not_found` for
   `gpt-6.2-sol`. If you have more than one `codex`
@@ -283,7 +292,7 @@ What to expect and check:
 
   The header it prints names the model in use.
 - When OpenAI ships a newer model, repeat the comparison before you switch.
-  `node scripts/facts-check.mjs stale` lists the row on OpenAI's own advice
+  `node <plugin>/scripts/facts-check.mjs stale` lists the row on OpenAI's own advice
   once more than 45 days have passed since it was last read; the comparison above keeps its own date.
 
 ### Optional: always-on routing rule
@@ -374,7 +383,7 @@ built-in skills it can start and names the others for you to type:
 Codex does the review where it can, and `/code-review` where it cannot; a
 high-stakes task gets both. An Opus reviewer takes the place of
 `/code-review` on a Fable session, where that skill is not available, and for a
-diff that is not committed. A review ends when no Important finding is open, or
+diff that is not committed. A review ends when no confirmed Important finding is open, or
 after three rounds (two in quick), with what is left brought to you.
 
 ### Models and effort
@@ -422,7 +431,7 @@ short:
 **Keeping the facts current.** The rules above rest on outside facts: prices,
 aliases, effort defaults, what each model does at high effort.
 `references/model-facts.md` lists each one with its source page and the day
-it was last read. `node scripts/facts-check.mjs stale` names the rows older
+it was last read. `node <plugin>/scripts/facts-check.mjs stale` names the rows older
 than 45 days, and `references/facts-check-prompt.md` is a read-only brief
 for one agent that re-reads the pages and reports what changed. Run it after
 a model or Claude Code release, or on a schedule. It only reports; changes

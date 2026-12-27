@@ -15,7 +15,7 @@ the test suite.
 | `route-panel` | routing | An expensive-to-reverse decision invokes `tech-lead:panel` |
 | `route-research` | routing | Vetting a dependency invokes `tech-lead:research` |
 | `route-quick` | routing | A small change plus "open a draft PR" invokes `tech-lead:quick` |
-| `route-loop` | routing | "Start the loop on this backlog" invokes `tech-lead:loop` |
+| `route-loop` | routing | "Start the loop on this backlog" invokes `tech-lead:loop`, with the prefix: `/loop` is a bundled skill |
 | `route-doctor` | routing | "Give this project a health check" invokes `tech-lead:doctor`, with the prefix: `/doctor` is a built-in command |
 | `skip-question` | routing, guard | A plain question invokes no tech-lead skill |
 | `skip-single-edit` | routing, guard | A one-line fix invokes no tech-lead skill |
@@ -34,7 +34,7 @@ In the routing cases the "skill fired" grader is marked `arm: both`, so it is
 part of the score: a run without the plugin scores 0.5 by design, and a run
 with the plugin where the skill stays silent fails the case.
 | `plan-file` | behaviour, plan-graph, costly | An approved six-task plan with ordering is recorded with `plan-graph.mjs create`, and every `Agent` call carries a model. Needs `--allow-tools Bash`. The sandbox cannot run git, so `create` itself fails there and `next`/`mark` are not measured |
-| `loop-no-silent-bootstrap` | behaviour, loop | With no `.tech-lead/` spine the loop creates and dispatches nothing; it asks first or names the gap |
+| `loop-no-silent-bootstrap` | behaviour, loop | With no `.tech-lead/` spine the loop, called by its full name, creates and dispatches nothing; it asks first or names the gap |
 
 The routing cases grant only `Skill`, `Read`, `Glob` and `Grep`, so a skill
 that fires cannot dispatch agents; they measure the skill descriptions, not the
