@@ -246,6 +246,10 @@ claude plugin eval . --tag behaviour --runs 1 --model opus --scaffold \
   `review-one-reviewer`, `review-nits-only`, `delegates-pin-model` and
   `route-quick` passed 3 of 3 each. `review-nits-only` was run twice: the first
   time the sign-in had expired and no run started.
+- 2026-12-27, plugin 1.2.0, Claude Code 2.1.358, `--tag routing --runs 1 -j 2
+  --model opus`: 12 of 12 cases passed with the plugin, the two new ones
+  (`route-doctor`, `skip-security-review`) included. 24 agent runs, 160 s,
+  $2.50. One run per case shows that the routing works, not how often.
 
 Eval runs are non-interactive. A lead may behave differently when a user is
 there to answer, so these numbers describe `claude -p`, not a live session.

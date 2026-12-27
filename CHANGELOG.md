@@ -51,7 +51,7 @@ higher minimum Claude Code version is a minor release, named in its entry.
 - The checks fail when a skill is missing from CI, the README, the list above or
   a routing eval.
 - Evals: two routing cases added, `route-doctor` and `skip-security-review`.
-  They have not been run yet.
+  All 12 routing cases passed, one run each on Opus 5.6.
 
 ## 1.1.1 — 2026-12-24
 
