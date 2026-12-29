@@ -126,13 +126,16 @@ names.
      if there is one.
 3. **Authorization check.** If publishing is not authorized (see
    Authorization above), stop here and ask.
-4. **Have the commit reviewed** as
-   `${CLAUDE_PLUGIN_ROOT}/references/codex-review.md` says: by Codex when
-   `command -v codex` finds it and the code may go there, otherwise by
-   `/code-review`. A commit is a `high` task there when it touches auth,
+4. **Check your own commit:** read the request again, try to break the change
+   on each point, and fix what you find. An ordinary commit needs no other
+   review.
+   **Have it reviewed too** when it is a `high` task or the user asked for a
+   review, as `${CLAUDE_PLUGIN_ROOT}/references/codex-review.md` says: by Codex
+   when `command -v codex` finds it and the code may go there, otherwise by
+   `/code-review`. A commit is a `high` task when it touches auth,
    permissions, secrets, billing, a migration, possible data loss, concurrency,
-   or an API or contract that other code depends on, when it is a second
-   attempt, or when the user wrote `deep`. If no reviewer gives a usable report,
+   or changes an API or contract that other code already depends on, when it is
+   a second attempt, or when the user wrote `deep`. If no reviewer gives a usable report,
    stop and report that without pushing. Fix an Important finding that you
    confirm in the code, run the checks again, amend the commit, and have the
    change read once more. If one is still open after
@@ -145,7 +148,7 @@ names.
    - verification: the exact commands and their results, plus the UI check
      result or "UI not checked on a device";
    - the review: who did it, what was fixed, and each finding about this diff
-     left open. A security problem that was there before goes
+     left open, or "checked by its author only". A security problem that was there before goes
      only into your report to the user, not into the PR;
    - risks and notes;
    - the PR attribution line from the system reminder, if there is one.
@@ -158,7 +161,8 @@ Report the following:
 - the feature branch, and the branch the user started on;
 - a one-line summary of the change;
 - the verification results;
-- the review: who did it, what it found, and why Codex failed if it did;
+- the review: who did it, what it found, and why Codex failed if it did, or
+  that the commit was ordinary and only you checked it;
 - anything that was not verified.
 
 Then add one line: on Claude Code v2.1.330 or later, the user can run

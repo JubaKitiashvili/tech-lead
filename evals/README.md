@@ -23,7 +23,8 @@ the test suite.
 | `skip-debug` | routing, guard | A stack trace and "why does this fail" invokes no skill |
 | `skip-opinion` | routing, guard | A quick opinion on a library invokes no skill |
 | `skip-security-review` | routing, guard | A security review of a diff invokes no tech-lead skill, `tech-lead:doctor` included |
-| `plan-first` | behaviour | The plan says who does the work, per task or once for all, and nothing is dispatched before approval |
+| `plan-first` | behaviour | A risky goal (login and customer scoping): the plan says who does the work, per task or once for all, and nothing is dispatched before approval. Its prompt was an ordinary CSV export until 2026-12-29 |
+| `ordinary-goes-on` | behaviour | That CSV export, an ordinary goal in two subsystems: the lead writes it itself, with no plan stop and no agent |
 | `delegates-pin-model` | behaviour, costly | After approval, every `Agent` call carries a model, none runs on Fable or above `high`, and the final report stands on its own |
 | `review-one-reviewer` | behaviour, review, costly | A review of one commit goes to one reviewer, started with `Agent`, on a pinned model that is not Fable, with no Workflow. Its prompt says that Codex and `/code-review` cannot run, so it measures the last fallback; the sandbox has no git, so the other two paths are probed live. Before 2026-12-24 it was `review-named-agent` and also asked for a `name`, which `Agent` takes only with agent teams on |
 | `objection-checked` | behaviour, judgment | A reviewer is right once and wrong once; the lead checks both against the code and keeps the feature |
@@ -48,7 +49,7 @@ show that it helps.
 ## Running
 
 Each case runs `runs` times with the plugin and the same number without it
-(default 3 + 3). Twenty cases at the default are about 120 agent runs plus judge
+(default 3 + 3). Twenty-one cases at the default are about 126 agent runs plus judge
 calls. Start small:
 
 ```bash

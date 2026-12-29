@@ -74,3 +74,10 @@ brief to a file first, and pass its absolute path.
   the reviewer: do not say which verdict you expect.
 - **Relative paths.** Subagent shell cwd resets between calls, so relative
   paths and bare `git` land in the wrong tree. Use absolute paths.
+
+## Codex prompts
+
+Start a `codex:codex-rescue` brief whose answer you need now with `--wait`;
+otherwise the wrapper may return only a job id. For analysis, add a line saying
+the work is read-only; otherwise the wrapper adds `--write`. Put a long brief in
+a file and tell Codex to read it.

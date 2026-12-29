@@ -1,9 +1,10 @@
 # tech-lead
 
 Model-tiered orchestration for [Claude Code](https://code.claude.com). Your
-main session acts as the tech lead: it plans, keeps the reasoning, makes the
-decisions, and checks the results. Delegates take the work that would waste
-its context or usage:
+main session acts as the tech lead: it does ordinary work itself, and adds a
+plan stop, delegates or a reviewer where size or risk pays for them. It keeps the
+reasoning, makes the decisions, and checks the results. Delegates take the
+work that would waste its context or usage:
 
 - cheaper Claude models do exploration and mechanical edits;
 - a fresh-context Opus seat and OpenAI Codex give independent second opinions;
@@ -33,9 +34,12 @@ its context or usage:
   and it is exactly where the strongest model earns its keep. Architecture
   calls, debugging loops, tradeoffs, synthesis, and final review stay in the
   main session.
+- **Process only where it pays.** An ordinary goal is done by one Claude that
+  checks its own work. A risky one adds a plan you approve and a review; a
+  large one adds delegates.
 - **Delegate only two things.** Context-heavy exploration (many file reads,
-  broad searches), and mechanical work that is fully specified with no
-  judgment calls left.
+  broad searches), and, in a large goal, mechanical work that is fully
+  specified with no judgment calls left.
 - **Independence, not agreement.** A decision that is expensive to reverse
   goes to two seats that read the same brief and never see each other's
   answer: a fresh-context Opus seat and Codex, from another model family.
@@ -48,7 +52,7 @@ its context or usage:
 
 | Command | What it does | Use it for |
 |---|---|---|
-| `/tech-lead <goal>` | Plans, delegates, verifies, and decides | A feature, refactor, migration, or audit that touches 3+ files or 2+ subsystems |
+| `/tech-lead <goal>` | Does the work and checks it; plans with you, delegates and gets a review when the goal is risky or large | A feature, refactor, migration, or audit that touches 3+ files or 2+ subsystems |
 | `/tech-lead:quick <task>` | The main session implements and verifies the change itself, then opens a draft PR on a `feature/<slug>` branch | A small, bounded, low-risk change you want shipped as a PR |
 | `/tech-lead:panel <decision>` | Runs one decision through the two-seat panel | One choice that is expensive to reverse: datastore, data model, public API, migration, security design, or a major dependency |
 | `/tech-lead:research <subject>` | Runs multi-lane research, then fact-checks every lane against primary sources | Vetting a library, tool, model, repo, or dataset before you adopt it |
@@ -216,8 +220,9 @@ machine nor ones that the repository's `.claude/settings.json` turns on.
 The Codex plugin's README lists its account and Node.js requirements.
 
 With the Codex CLI installed, Codex is the main reviewer. It reads the diff of
-every high-stakes task, the final diff of a run, and the commit of
-`/tech-lead:quick`. On a high-stakes task Claude Code's `/code-review` reads the
+every high-stakes task, in `/tech-lead:quick` too, the final diff of a large
+goal, and any diff you ask it to review. Ordinary work gets no separate review:
+Claude checks it itself. On a high-stakes task Claude Code's `/code-review` reads the
 diff once too, as a second look. One Codex review takes 1 to 11 minutes.
 Claude checks each finding against the code, and one that it confirms as
 Important brings another review. The change under review cannot instruct its own
@@ -230,7 +235,7 @@ project's code away from it, say so in that project's `CLAUDE.md`:
 
 Without Codex, or when its run fails:
 
-- `/code-review` is the reviewer, in `/tech-lead:quick` too;
+- `/code-review` is the reviewer of the same diffs;
 - panels run with seat A alone, and the result says why the second seat was
   empty;
 - the loop parks L3 implementation items as `waiting-infra`.
@@ -373,7 +378,7 @@ built-in skills it can start and names the others for you to type:
 
 | Moment | Built-in |
 |---|---|
-| A review without Codex, or the second look at a high-stakes task | `/code-review` |
+| A review of risky or large work without Codex, or the second look at a high-stakes task | `/code-review` |
 | The final diff touches auth, permissions, tenant scoping or secrets | `/security-review` |
 | Seeing a change work | the repo's own `verify` skill, else `/verify` or `/run` |
 | A prompt, model or tool changes in an app that calls Claude | the app's own eval, or an offer of `/claude-api build-eval` |
@@ -383,11 +388,11 @@ built-in skills it can start and names the others for you to type:
 | Watching a PR after it is open | `/steward` |
 | A web question with no adoption decision | `/deep-research` |
 
-Codex does the review where it can, and `/code-review` where it cannot; a
-high-stakes task gets both. An Opus reviewer takes the place of
+Where a diff gets a review, Codex does it if it can, and `/code-review` if it
+cannot; a high-stakes task gets both. An Opus reviewer takes the place of
 `/code-review` on a Fable session, where that skill is not available, and for a
 diff that is not committed. A review ends when no confirmed Important finding is open, or
-after three rounds (two in quick), with what is left brought to you.
+after two rounds, with what is left brought to you.
 
 ### Models and effort
 
@@ -575,22 +580,34 @@ typed decisions whose policy lives in code, never in a model's confidence.
 
 ### `/tech-lead`
 
-1. **Plan.** Restate the goal, decompose it, and tag each task with who does
-   it and with its stakes, `normal` or `high`. A `high` task (auth, billing,
-   a migration, concurrency, a public API, a second attempt, or `deep` in
-   your request) gets a second look from `/code-review` beside Codex, and never
+How much runs depends on the goal:
+
+| The goal | What runs |
+|---|---|
+| **Ordinary:** nothing high-stakes, and one session can hold it | One Claude, a plan of a few lines, no stop, its own check at the end |
+| **Risky:** a `high` task in it | The same, plus a plan you approve and a review of the risky diff |
+| **Large:** three or more parts that can be written separately, or more than one session can hold | A plan you approve, delegates, and one review of the final diff |
+
+Ask for a plan first, delegates or a review and you get them on any goal.
+
+1. **Plan.** Restate the goal, decompose it, and name the `high` tasks and who
+   does what. A `high` task (auth, billing, a migration, concurrency, a change
+   to a public API, a second attempt, or `deep` in your request) gets a second look from `/code-review` beside Codex, and never
    goes to Sonnet. When such a task needs the lead's own judgment and your
    session is below `xhigh`, the plan ends with a recommendation to switch
    with `/effort xhigh`; the skill cannot switch for you.
-   The plan is shown before anything runs, unless you said to just go.
+   The plan of a risky or large goal is shown before anything runs, unless
+   you said to just go.
    An existing plan or spec is executed as written, not re-planned.
 2. **Brief completely.** Every delegate starts with no context, so each
    brief is self-contained (`references/briefing-template.md`).
-3. **Dispatch in parallel.** Either several Agent calls or one Workflow run.
+3. **Dispatch in parallel** (large goals). Either several Agent calls or one
+   Workflow run.
 4. **Verify against ground truth.** Check `git status` and `git diff`, then
    run the narrowest real check (typecheck or the affected tests) before
-   building on a result. Then the diff is reviewed: by Codex where it can
-   run, otherwise by `/code-review`, and on a `high` task by both.
+   building on a result. The lead then reads every requirement again and tries
+   to break its own work. A risky or large diff is also reviewed: by Codex
+   where it can run, otherwise by `/code-review`, and on a `high` task by both.
 5. **Synthesize and decide** in the main session.
 
 ### `/tech-lead:quick`
@@ -620,8 +637,9 @@ The fast lane for a small change that ships as a draft PR.
     device.
   - After two failed fix attempts it stops, and nothing is committed.
 - **Ship.**
-  - It stages explicit paths only, makes one commit, has it reviewed by
-    Codex or, without it, by `/code-review` (a high-stakes one by both), pushes that branch, and opens a **draft** PR.
+  - It stages explicit paths only, makes one commit, checks it against your
+    request, pushes that branch, and opens a **draft** PR. A high-stakes commit
+    is first reviewed by Codex and `/code-review`.
   - It pushes only when you typed the command or asked for a PR. Otherwise it
     stops after the local commit and asks.
   - It never force-pushes, pushes to the base branch, or merges.
@@ -1545,6 +1563,8 @@ references/
   briefing-template.md   the brief every delegate gets
   panel-protocol.md      seats, independence, empty seats, follow-ups
   codex-review.md        Codex as the main reviewer: when, the call, the report
+  large-goal.md          the plan file and the dispatch rules, read only for a large goal
+  fable-lead.md          what changes when Fable 5.2 leads
   plan-graph.md          the plan file: format, commands, resuming a run
   fanout.md              what to do with each fan-out result
   decision-contracts.md  the reflex rules and JSON contracts

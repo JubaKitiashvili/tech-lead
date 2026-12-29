@@ -54,14 +54,21 @@ a run. Re-check when the next Fable model ships.
 cost post (Sep 25, written before Sonnet 5.5) says to keep code edits, even
 mechanical multi-file ones, on Opus 5.5 at `low`, and to move only lookups
 down to Sonnet or Haiku. The Sonnet 5.5 material (Sep 28) places well-scoped
-coding that has a check on Sonnet 5.5. This plugin's choice: small edits stay
-with the lead, also when they are fully specified, because a brief and a
-report cost more than the edit; larger spec-complete edits that have a verify
-step go to `fast-worker` on Sonnet; edits tangled with judgment calls stay in
-the main session (on a Fable session, see Core principle). A `high` task does not go to Sonnet because of risk, not
-because of its coding score: in 103 replays that Anthropic chose for past
-misbehaviour, Sonnet 5.6 took a destructive action in 32% and Opus 5.6 in
-16%. These are not base rates.
+coding that has a check on Sonnet 5.5. This plugin's choice since 2026-12-29: the lead writes everything
+unless the goal is large, because a brief and a report cost more than the edit;
+in a large goal spec-complete parts that have a verify step go to
+`fast-worker` on Sonnet. On a Fable session, see `fable-lead.md`.
+A `high` task does not go to Sonnet because of risk, not because of its coding
+score: in 103 replays that Anthropic chose for past misbehaviour, Sonnet 5.6
+took a destructive action in 32% and Opus 5.6 in 16%. These are not base rates.
+
+**How much process.** On 2026-12-29 Opus 5.6 without this plugin did six
+feature tasks on small Node codebases (650 to 814 words of requirements, 25
+hidden tests each), once per task: 25 of 25 every time, for $1.66 to $2.41 and
+in 6 to 11 minutes. Nothing was left there for a plan stop, a delegate or a
+reviewer to improve. In three earlier runs of this plugin on another task, two
+or three rounds of a Claude reviewer beside Codex took 24 to 32 minutes. So
+process now starts at risk or size. This says nothing about large goals.
 
 **Effort before tier.** Anthropic: "Tuning effort is often a better lever
 than switching models." Levels are calibrated per model, so do not carry a
@@ -281,7 +288,7 @@ a guide. Four findings match this plugin's design:
 
 Read on 2026-11-11: Anthropic's guide
 (https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-fable-5-2).
-These findings are behind the Fable rules in `SKILL.md`.
+These findings are behind the rules in `fable-lead.md`.
 
 - **It applies rules as written.** "If your system prompt has approval rules,
   name the exact actions they cover, because the model applies them as

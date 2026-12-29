@@ -1,3 +1,4 @@
-Add CSV export of the orders list to this project. The API server needs a
-new `GET /orders/export` endpoint that returns CSV, the web client needs an
-"Export" button on the orders page that downloads it, and both need tests.
+Add login to this project. The API server must answer the orders routes only
+to a caller that sends a valid API key, and each key sees the orders of its own
+customer only. The web client sends the key and shows a message when it is
+refused. Both need tests.
