@@ -362,8 +362,8 @@ file or by the row.
 - **Expensive to reverse:** the panel protocol.
 - **Small, bounded, low-risk change the user wants shipped as a PR:**
   `/tech-lead:quick`, when the user asked for a PR or typed the command.
-- **The goal is not large and the user did not ask for delegates, or an edit
-  takes a few tool calls:** write it yourself.
+- **The goal is not large, or an edit takes a few tool calls:** write it
+  yourself, except a part the user asked you to delegate.
 - **Spec complete, zero design decisions left, stakes `normal`:**
   `fast-worker`.
 - **Hard but fully stateable in one brief:** `deep-reasoner`, or Codex for

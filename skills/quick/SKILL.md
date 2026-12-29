@@ -116,12 +116,13 @@ names.
 
 ## 5 · Ship
 
-1. Review `git diff` yourself. This is ground truth: only the intended files
-   should have changed. Read the request again, try to break the change on each
-   point, fix what you find, and run the checks of step 4 again after a fix. An
-   ordinary change needs no other review.
-2. Stage the intended paths explicitly with `git add <paths>`, including new
-   files. Then commit:
+1. Stage the intended paths explicitly with `git add <paths>`, including new
+   files. Then review `git diff --cached` and `git status` yourself. This is
+   ground truth: only the intended files should have changed. Read the request
+   again, try to break the change on each point, fix what you find, run the
+   checks of section 4 again after a fix, and stage it. An ordinary change
+   needs no other review.
+2. Commit:
    - message: `feat|fix|chore|refactor(<scope>): …`, with a body saying what
      changed and why;
    - end the message with the commit attribution from the system reminder,
@@ -180,4 +181,4 @@ yourself, and leave the line out when the PR was not pushed.
 | Pushing because the skill "looked like" a PR request | Push only on `/tech-lead:quick` or an explicit request for a PR. |
 | Pushing with a failing check "to show progress" | Nothing red is committed or pushed. Stop after two fix attempts. |
 | Booting a simulator to verify UI | Only use a device that is already running. Otherwise, say so in the PR. |
-| `git add -A` | Stage only the intended paths, after reading `git diff`. |
+| `git add -A` | Stage only the intended paths, then read `git diff --cached`. |

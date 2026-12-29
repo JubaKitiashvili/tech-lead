@@ -14,8 +14,8 @@ refusal or an invalid plan (read `problems` or `reason`), 2 is an error.
 
 ## When to write one
 
-In a large goal, or one whose delegates the user asked for: after the user
-approved the plan and before the first dispatch, when the plan has five or more
+In a large goal, or one whose delegates the user asked for: once the plan
+is settled (approved, where it needs approval) and before the first dispatch, when the plan has five or more
 tasks, or when any delegated task waits for another. A smaller plan stays in the message and the task list. If `create` is refused
 or fails, tell the user the reason in one line and keep the plan in the
 message.
@@ -40,8 +40,8 @@ node <T>/scripts/plan-graph.mjs create <P> --json '{
 }'
 ```
 
-The example is short to show the fields; a goal of this size needs neither
-delegates nor a plan file.
+The example is short to show the fields; for a goal of this size the lead
+normally writes the code itself.
 
 The draft goes inline in `--json`, in single quotes, so the command needs no
 file and no redirection. If the draft itself contains a single quote, write it

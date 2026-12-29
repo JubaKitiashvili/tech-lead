@@ -637,8 +637,8 @@ The fast lane for a small change that ships as a draft PR.
     device.
   - After two failed fix attempts it stops, and nothing is committed.
 - **Ship.**
-  - It stages explicit paths only, makes one commit, checks it against your
-    request, pushes that branch, and opens a **draft** PR. A high-stakes commit
+  - It stages explicit paths only, checks the staged change against your
+    request, makes one commit, pushes that branch, and opens a **draft** PR. A high-stakes commit
     is first reviewed by Codex and `/code-review`.
   - It pushes only when you typed the command or asked for a PR. Otherwise it
     stops after the local commit and asks.
@@ -1563,7 +1563,7 @@ references/
   briefing-template.md   the brief every delegate gets
   panel-protocol.md      seats, independence, empty seats, follow-ups
   codex-review.md        Codex as the main reviewer: when, the call, the report
-  large-goal.md          the plan file and the dispatch rules, read only for a large goal
+  large-goal.md          the plan file and the dispatch rules, read when work is delegated
   fable-lead.md          what changes when Fable 5.2 leads
   plan-graph.md          the plan file: format, commands, resuming a run
   fanout.md              what to do with each fan-out result
