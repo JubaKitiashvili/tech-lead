@@ -156,6 +156,10 @@ function taskProblems(t, where, { plan }) {
   const stakes = v('stakes')
   if (!STAKES.includes(stakes)) add('bad-stakes', `stakes ${json(stakes)} is not normal or high`)
   else if (stakes === 'high' && executor === 'fast-worker') add('high-stakes-fast-worker', 'a high-stakes task may not use executor fast-worker')
+  // A stored plan from before this rule is still read; a new one is refused.
+  else if (stakes === 'high' && !plan && executor === 'general-purpose' && (model === 'sonnet' || model === 'haiku')) {
+    add('high-stakes-model', `a high-stakes task on executor general-purpose requires model opus, not ${model}`)
+  }
 
   const files = v('files')
   if (!Array.isArray(files)) add('bad-files', 'files must be an array of repo-relative paths')
@@ -446,8 +450,10 @@ export function decide(plan, id, { now, result } = {}) {
 const asDraft = t => Object.fromEntries(DRAFT_TASK_KEYS.map(k => [k, t[k]]))
 
 export function addTask(plan, draftTask, { now }) {
-  // A stored Codex task at max (from before 1.1.0) is no reason to refuse a new task.
-  const stored = plan.tasks.map(asDraft).map(t => (t.executor === 'codex' && t.effort === 'max' ? { ...t, effort: 'xhigh' } : t))
+  // A stored task that only today's rules for a draft refuse is no reason to refuse a new one:
+  // Codex at max (from before 1.1.0), a high task on general-purpose below opus (from before that rule).
+  const stored = plan.tasks.map(asDraft).map(t => (t.executor === 'codex' && t.effort === 'max' ? { ...t, effort: 'xhigh' }
+    : t.executor === 'general-purpose' && t.stakes === 'high' && t.model !== 'opus' ? { ...t, model: 'opus', effort: null } : t))
   const draft = { goal: plan.goal, tasks: [...stored, draftTask] }
   const problems = validateDraft(draft)
   if (problems.length) return { problems }

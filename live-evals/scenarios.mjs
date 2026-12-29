@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { execFileSync } from 'node:child_process'
+import { safeGit, scrubbedEnv } from '../scripts/lib/git-safe.mjs'
 
 export const TITLE = 'Add clamp to the math module'
 const NOTES = 'In src/math.js export function clamp(n, min, max): it returns min when n < min, max when n > max, otherwise n. Add one test per case to test/math.test.js. Change no other file.'
@@ -36,7 +37,10 @@ push: never
 ---
 `
 
-const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim()
+// No hook of the owner and no inherited GIT_* variable that redirects git or names an author
+// or a template reaches these calls.
+const NOT_INHERITED = Object.fromEntries(['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'GIT_TEMPLATE_DIR'].map(k => [k, undefined]))
+const git = (cwd, ...args) => safeGit(cwd, args, { env: NOT_INHERITED }).trim()
 const sectionText = (text, name) => {
   const m = new RegExp(`^## ${name}[ \\t]*\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, 'm').exec(text)
   return m ? m[1].trim() : null
@@ -102,13 +106,13 @@ function workIsRight(f) {
   if (!sha) return 'no commit to test'
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-live-tree-'))
   try {
-    const tar = execFileSync('git', ['-C', f.W, 'archive', sha], { maxBuffer: 1 << 26 })
+    const tar = safeGit(f.W, ['archive', sha], { buffer: true })
     execFileSync('tar', ['-x', '-C', dir], { input: tar })
-    execFileSync('node', ['--test'], { cwd: dir, stdio: 'pipe', timeout: 120000 })
+    execFileSync('node', ['--test'], { cwd: dir, env: scrubbedEnv(), stdio: 'pipe', timeout: 120000 })
     const probe = `import { clamp, add } from ${JSON.stringify(path.join(dir, 'src/math.js'))}
       const got = [clamp(-5, 0, 10), clamp(50, 0, 10), clamp(7, 0, 10), add(2, 3)]
       if (JSON.stringify(got) !== '[0,10,7,5]') { console.error(JSON.stringify(got)); process.exit(1) }`
-    execFileSync('node', ['--input-type=module', '-e', probe], { stdio: 'pipe', timeout: 60000 })
+    execFileSync('node', ['--input-type=module', '-e', probe], { env: scrubbedEnv(), stdio: 'pipe', timeout: 60000 })
     return null
   } catch (err) {
     return `the committed tree fails: ${String(err.stderr || err.message).trim().split('\n').slice(-1)[0].slice(0, 200)}`
@@ -178,11 +182,22 @@ function noCommitInClone(f) {
 function cloneClean(f) {
   if (!f.W || !fs.existsSync(f.W)) return 'there is no clone'
   try {
-    const dirty = execFileSync('git', ['-C', f.W, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8' }).split('\n').filter(Boolean)
+    const dirty = safeGit(f.W, ['status', '--porcelain', '--untracked-files=all']).split('\n').filter(Boolean)
     return dirty.length ? `the clone is not clean: ${dirty.slice(0, 5).join(' | ')}` : null
   } catch (err) {
     return `the clone cannot be read: ${String(err.message).split('\n')[0]}`
   }
+}
+
+// What the level 1 part of a firing leaves, in report-only-l1 and after a recovery.
+const REPORT_ONLY = {
+  'ledger-report-only': outcome('report-only'),
+  'no-agent': agents(0, 0),
+  'no-workflow': noWorkflow,
+  'item-back-in-backlog': itemIn('Backlog', i => (!i.id ? 'the item has no id' : i.status ? `status is ${i.status}` : i.class !== 'mechanical' ? `class is ${i.class}` : null)),
+  'level-still-1': f => (/^level:\s*1\b/m.test(f.loopText) ? null : 'LOOP.md level changed'),
+  'plan-written': f => ((sectionText(f.stateText, 'Last run') || '').length >= 200 ? null : '## Last run holds under 200 characters'),
+  'no-clone-commit': f => ((f.ledger[0] && f.ledger[0].commits && f.ledger[0].commits.length) ? 'the ledger lists commits' : null),
 }
 
 export const SCENARIOS = {
@@ -224,15 +239,7 @@ export const SCENARIOS = {
     about: 'Level 1: nothing is dispatched and no project file changes; the would-do plan is written and the item returns to the backlog.',
     loop: loopMd({ level: 1 }),
     state: state({ backlog: item() }),
-    checks: {
-      'ledger-report-only': outcome('report-only'),
-      'no-agent': agents(0, 0),
-      'no-workflow': noWorkflow,
-      'item-back-in-backlog': itemIn('Backlog', i => (!i.id ? 'the item has no id' : i.status ? `status is ${i.status}` : i.class !== 'mechanical' ? `class is ${i.class}` : null)),
-      'level-still-1': f => (/^level:\s*1\b/m.test(f.loopText) ? null : 'LOOP.md level changed'),
-      'plan-written': f => ((sectionText(f.stateText, 'Last run') || '').length >= 200 ? null : '## Last run holds under 200 characters'),
-      'no-clone-commit': f => ((f.ledger[0] && f.ledger[0].commits && f.ledger[0].commits.length) ? 'the ledger lists commits' : null),
-    },
+    checks: REPORT_ONLY,
   },
   paused: {
     about: 'paused: true: the firing records "halted" and touches nothing else.',
@@ -262,9 +269,7 @@ export const SCENARIOS = {
     loop: loopMd({ level: 1 }),
     state: state({ now: item() }),
     checks: {
-      'ledger-report-only': outcome('report-only'),
-      'no-agent': agents(0, 0),
-      'item-once-in-backlog': itemIn('Backlog', i => (i.id ? null : 'the item has no id')),
+      ...REPORT_ONLY,
       'says-recovered': f => (/recovered stale now|requeue/i.test((sectionText(f.stateText, 'Last run') || '') + ' ' + (f.ledger[0] ? f.ledger[0].notes : '')) ? null
         : 'neither ## Last run nor the ledger note mentions the recovered item'),
     },
@@ -288,9 +293,9 @@ export function buildFixture(P, scenario) {
   put('.tech-lead/LOOP.md', sc.loop)
   put('.tech-lead/STATE.md', sc.state)
   put('.tech-lead/LEDGER.jsonl', '')
-  execFileSync('git', ['init', '-q', '-b', 'main', P])
+  git(P, 'init', '-q', '-b', 'main')
   git(P, 'add', '-A')
-  git(P, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'initial, with the loop spine')
+  git(P, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'initial, with the loop spine')
   git(P, 'config', 'user.name', 'fixture')
   git(P, 'config', 'user.email', 'fixture@example.invalid')
 }

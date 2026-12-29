@@ -59,7 +59,8 @@ higher minimum Claude Code version is a minor release, named in its entry.
   of every `high` task, the final diff of a run whether or not a PR follows,
   the commit of `/tech-lead:quick`, and a diff you ask about. In 1.1.0 it was
   the second reviewer, and an ordinary diff without a PR went to
-  `/code-review` alone, which found fewer defects in our comparison.
+  `/code-review` alone, which found fewer defects in our comparison on three
+  commits.
 - **Without Codex, `/code-review` is the reviewer:** when the CLI is not
   installed, when its run fails, or when a project's code may not go to
   another provider. `/tech-lead:quick` then gets a reviewer too; before, it had

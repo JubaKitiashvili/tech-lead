@@ -274,8 +274,8 @@ review, with or without Codex: it has the range, the call and the exceptions.
 - **A review covers the commit it read.** The same reviewer gets the diff
   since that SHA with its earlier findings. Do not report code as reviewed
   that no reviewer saw.
-- **When to stop.** Ask for each finding to be marked Important, Nit or
-  Pre-existing. Only a fix for an Important one earns another round; list the
+- **When to stop.** Check each finding against the code and mark it yourself, as
+  that file says. Only a fix for an Important one earns another round; list the
   rest for the user. After three rounds bring what is open to the user; an
   Important finding on a `high` task is never dropped. A finding you overrule
   goes into the final report with your reason.
@@ -398,8 +398,9 @@ are verifying a load-bearing claim.
 - **`/tech-lead:media`**: Gemini reads video, audio, screenshots or a PDF.
 - **`/tech-lead:doctor`**: a health check of the project: secrets, work at risk.
 - **`references/model-facts.md`**: the outside facts the rules rest on, each
-  with its source and date. `node scripts/facts-check.mjs stale` lists the
-  rows that are due.
+  with its source and date.
+  `node ${CLAUDE_PLUGIN_ROOT}/scripts/facts-check.mjs stale` lists the rows
+  that are due.
 - **`/tech-lead:loop`**: one iteration of the backlog executor, with
   `references/decision-contracts.md` for its automated decisions. Frozen; for
   a simple unattended run use `/goal`.

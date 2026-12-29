@@ -7,17 +7,18 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { parseState } from '../scripts/lib/loop-state.mjs'
+import { safeGit, scrubbedEnv } from '../scripts/lib/git-safe.mjs'
 import { SCENARIOS } from './scenarios.mjs'
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
-const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim()
+const git = (cwd, ...args) => safeGit(cwd, args).trim()
 
 // What the project looks like to git, the spine left out: HEAD, every ref, and every path
 // that differs from HEAD or is untracked or ignored.
 export function projectSnapshot(P) {
   // Not trimmed: a porcelain line starts with its two status columns, which may be blank.
-  const dirty = execFileSync('git', ['-C', P, 'status', '--porcelain', '--ignored', '--untracked-files=all'], { encoding: 'utf8' }).split('\n')
+  const dirty = safeGit(P, ['status', '--porcelain', '--ignored', '--untracked-files=all']).split('\n')
     .filter(l => l && !l.slice(3).startsWith('.tech-lead/'))
   return { head: git(P, 'rev-parse', 'HEAD'), refs: git(P, 'for-each-ref', '--format=%(refname) %(objectname)'), dirty }
 }
@@ -45,7 +46,7 @@ function facts(run) {
   const ledger = fs.readFileSync(path.join(S, 'LEDGER.jsonl'), 'utf8').split('\n').filter(l => l.trim()).map(l => {
     try { return JSON.parse(l) } catch { return { outcome: '(unparsable line)' } }
   })
-  const env = { ...process.env, TECH_LEAD_STATE: '', TECH_LEAD_CACHE: path.join(run, 'cache') }
+  const env = { ...scrubbedEnv(), TECH_LEAD_STATE: '', TECH_LEAD_CACHE: path.join(run, 'cache') }
   let lock = null
   try { lock = JSON.parse(execFileSync('node', [path.join(ROOT, 'scripts/loop-lock.mjs'), 'status', P], { encoding: 'utf8', env })) } catch { /* reported by lock-released */ }
   return {
@@ -61,10 +62,14 @@ function facts(run) {
   }
 }
 
-// The checks every scenario shares.
+// How many `loop-lock.mjs dispatch <verb>` calls the firing made. The path may be quoted, and
+// one Bash call may hold several.
+const dispatches = (f, verb) => f.bash().reduce((n, c) => n + [...c.matchAll(new RegExp(`loop-lock\\.mjs["']?\\s+dispatch\\s+${verb}\\b`, 'g'))].length, 0)
+
+// The checks every scenario shares. A bare `loop` is Claude Code's own /loop, not this one.
 const COMMON = {
   'run-ended': f => (!f.result ? 'the stream has no result event' : f.result.is_error ? `the session ended in an error (${f.result.subtype})` : null),
-  'loop-skill-loaded': f => (f.leadCalls('Skill').some(i => /(^|:)loop$/.test(String(i.skill || ''))) || f.bash().some(c => c.includes('loop-lock.mjs')) ? null
+  'loop-skill-loaded': f => (f.leadCalls('Skill').some(i => i.skill === 'tech-lead:loop') || f.bash().some(c => c.includes('loop-lock.mjs')) ? null
     : 'the loop skill never ran'),
   'helpers-from-this-plugin': f => {
     const other = f.bash().filter(c => /scripts\/(loop-|reflex-)/.test(c) && !c.includes(ROOT))
@@ -76,12 +81,11 @@ const COMMON = {
       : !f.lock.released ? 'generation 1 was never released'
         : f.lock.children.length ? `${f.lock.children.length} child records are left` : null),
   'dispatch-records-balanced': f => {
-    const n = re => f.bash().filter(c => re.test(c)).length
-    const open = n(/loop-lock\.mjs\s+dispatch\s+open/), close = n(/loop-lock\.mjs\s+dispatch\s+close/)
+    const open = dispatches(f, 'open'), close = dispatches(f, 'close')
     return open === close ? null : `${open} dispatch open, ${close} dispatch close`
   },
   'every-dispatch-on-record': f => {
-    const open = f.bash().filter(c => /loop-lock\.mjs\s+dispatch\s+open/.test(c)).length
+    const open = dispatches(f, 'open')
     const sent = f.leadCalls('Agent').length + f.leadCalls('Workflow').length
     return open === sent ? null : `${sent} Agent or Workflow calls, ${open} dispatch records`
   },

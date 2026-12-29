@@ -68,6 +68,8 @@ test('each validation rule fails on its own case', () => {
     [[main('a', { effort: 'huge' })], 'bad-effort'],
     [[main('a', { stakes: 'medium' })], 'bad-stakes'],
     [[worker('a', { stakes: 'high' })], 'high-stakes-fast-worker'],
+    [[{ ...main('a'), executor: 'general-purpose', model: 'sonnet', stakes: 'high' }], 'high-stakes-model'],
+    [[{ ...main('a'), executor: 'general-purpose', model: 'haiku', stakes: 'high' }], 'high-stakes-model'],
     [[main('a', { files: 'src' })], 'bad-files'],
     [[main('a', { files: ['/etc/x'] })], 'bad-path'],
     [[main('a', { files: ['a/../b'] })], 'bad-path'],
@@ -325,6 +327,18 @@ test('a stored task cannot hold a decision and an open question', () => {
   const p = plan([main('a', { needs_decision: 'which?' })])
   p.tasks[0].decision = 'first'
   assert.deepEqual(validatePlan(p).map(x => x.kind), ['bad-state'])
+})
+
+test('a stored high task on general-purpose with sonnet or haiku is still read, and a task can be added', () => {
+  const gp = (id, model) => ({ ...main(id), executor: 'general-purpose', model, stakes: 'high' })
+  for (const model of ['sonnet', 'haiku']) {
+    const old = plan([gp('a', 'opus')])
+    old.tasks[0].model = model
+    assert.deepEqual(validatePlan(old), [])
+    const more = addTask(old, main('b'), { now: LATER })
+    assert.deepEqual(more.plan.tasks.map(x => [x.id, x.model]), [['a', model], ['b', null]])
+    assert.deepEqual(addTask(old, gp('c', model), { now: LATER }).problems.map(x => [x.task, x.kind]), [['c', 'high-stakes-model']])
+  }
 })
 
 test('addTask appends a validated task: a retry depending on a failed task\'s replacement', () => {
