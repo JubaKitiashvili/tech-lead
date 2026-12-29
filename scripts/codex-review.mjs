@@ -5,7 +5,8 @@
 // The whole process group is ended, not only the process started here: the npm launcher of Codex
 // can leave its worker behind. A command that Codex itself put in another group is not reached.
 import { spawn } from 'node:child_process'
-import { closeSync, existsSync, openSync, readFileSync, statSync } from 'node:fs'
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, realpathSync, rmdirSync, statSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 
 const KILL_AFTER_MS = 3000
@@ -24,6 +25,10 @@ if (!(limit >= 1 && limit <= 7200)) done(2, 'the time limit must be 1 to 7200 se
 const cwd = path.resolve(opts.cwd)
 const out = path.resolve(opts.out)
 if (!existsSync(cwd) || !statSync(cwd).isDirectory()) done(2, `not a folder: ${cwd}`)
+// Where Codex will start (see below): a temporary folder that is not itself inside a repository.
+const inRepo = dir => existsSync(path.join(dir, '.git')) || (path.dirname(dir) !== dir && inRepo(path.dirname(dir)))
+const temp = [os.tmpdir(), '/tmp'].filter(d => existsSync(d)).map(d => realpathSync(d)).find(d => !inRepo(d))
+if (!temp) done(2, `the temporary folder is inside a repository: ${os.tmpdir()}`)
 let brief
 try { brief = readFileSync(opts.brief, 'utf8') } catch (e) { done(2, `cannot read the brief: ${e.message}`) }
 if (!brief.trim()) done(2, 'the brief is empty')
@@ -33,9 +38,21 @@ try { closeSync(openSync(out, 'wx')) } catch (e) {
   done(2, e.code === 'EEXIST' ? `the report file already exists: ${out}` : `cannot write the report file: ${e.message}`)
 }
 
+// The checkout holds the change under review, so it may not steer the reviewer. Codex takes AGENTS.md,
+// .codex/ settings and skills from the folder it starts in: it starts in an empty one, and the brief
+// says where the checkout is. Marking the checkout untrusted instead makes Codex refuse even
+// `git diff` (codex-cli 0.180.0). The user's own settings and global AGENTS.md still count.
+const empty = mkdtempSync(path.join(temp, 'codex-review-'))
+process.on('exit', () => { try { rmdirSync(empty) } catch { /* not empty, or gone */ } })
+brief = `The folder to review in is ${JSON.stringify(cwd)}.
+Your own working directory is empty on purpose: run every command in that folder.
+
+${brief}`
+
 const group = process.platform !== 'win32'
+// Nobody can approve anything here, so a command either runs in the read-only sandbox or fails.
 // No `cwd` here: with a relative folder in PATH the checkout could then supply its own `codex`.
-const child = spawn('codex', ['exec', '-s', 'read-only', '--skip-git-repo-check', '-C', cwd, '-o', out, '-'],
+const child = spawn('codex', ['exec', '-s', 'read-only', '--skip-git-repo-check', '-c', 'approval_policy="never"', '-C', empty, '-o', out, '-'],
   { detached: group, stdio: ['pipe', 'ignore', 'pipe'] })
 let tail = ''
 child.stderr.on('data', d => { tail = (tail + d).slice(-1500) })

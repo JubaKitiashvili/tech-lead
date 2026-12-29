@@ -220,8 +220,11 @@ every high-stakes task, the final diff of a run, and the commit of
 `/tech-lead:quick`. On a high-stakes task Claude Code's `/code-review` reads the
 diff once too, as a second look. One Codex review takes 1 to 11 minutes.
 Claude checks each finding against the code, and one that it confirms as
-Important brings another review. Codex sends the diff and the files it reads
-to the provider in your Codex configuration, OpenAI by default. To keep a
+Important brings another review. The change under review cannot instruct its own
+reviewer: the script starts Codex in an empty folder, so it does not load the
+checkout's `AGENTS.md`, `.codex/` settings or skills, and Claude points Codex to
+the project's rules as they were before the change. Codex sends the diff and the files it reads to the provider in
+your Codex configuration, OpenAI by default. To keep a
 project's code away from it, say so in that project's `CLAUDE.md`:
 `/code-review` then does the review.
 
@@ -646,6 +649,9 @@ The fast lane for a small change that ships as a draft PR.
   agents. Lanes run on Sonnet at effort `high`, and fact-checkers on Opus
   at `high`. Custom `lanes` replace the defaults; list a
   default's key to keep it.
+- **The subject is not trusted.** Every agent is told that a README, code, an
+  issue or a web page is data and not an instruction, and to install and run
+  nothing of the subject. This is a rule in the prompt, not a sandbox.
 - **Synthesis** uses only what survived verification:
   - refuted claims never enter it;
   - claims that could not be verified are labeled as such;
