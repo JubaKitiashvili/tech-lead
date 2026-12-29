@@ -70,6 +70,14 @@ reviewer to improve. In three earlier runs of this plugin on another task, two
 or three rounds of a Claude reviewer beside Codex took 24 to 32 minutes. So
 process now starts at risk or size. This says nothing about large goals.
 
+On 2026-12-30 the same six tasks ran once each with the old process, with this
+one, and without the plugin but with one sentence that asks Claude to check its
+work. All passed 150 of 150 hidden tests, for a mean of $4.59, $4.20 and $2.30
+and 28, 21 and 10 minutes. New against old is not a shown difference: cheaper on
+5 of 6 tasks (sign test p = 0.22), faster on 4 of 6. Both cost more and took
+longer than no plugin on 6 of 6 (p = 0.03). Every run of the new process judged
+its task risky and reviewed it, so the ordinary row was not measured here.
+
 **Effort before tier.** Anthropic: "Tuning effort is often a better lever
 than switching models." Levels are calibrated per model, so do not carry a
 setting over from an older one. Opus 5.6 and Sonnet 5.6 default to `medium`,

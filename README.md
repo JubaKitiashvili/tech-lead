@@ -48,6 +48,33 @@ work that would waste its context or usage:
   Workflow scripts validate every report against a JSON schema and compute
   verdicts in code.
 
+### What it costs, measured
+
+On 2026-12-30 we ran six feature tasks on small Node codebases, once per task
+and version, all on Opus 5.6. Hidden tests, 25 per task, checked the result.
+
+| Version | Hidden tests passed | Mean cost | Mean time |
+|---|---|---|---|
+| Claude Code without this plugin, told to check its own work before it ends | 150 of 150 | $2.30 | 10 min |
+| `/tech-lead`, with process only at risk or size | 150 of 150 | $4.20 | 21 min |
+| `/tech-lead` before that change | 150 of 150 | $4.59 | 28 min |
+
+- **On tasks like these the plugin showed no gain in quality**, and it cost
+  more and took longer than Claude without it on all six.
+- **The simpler process is not shown to be cheaper or faster than the old
+  one.** It cost less on five tasks of six and was faster on four, which can
+  be chance.
+- **The extra cost is the review.** All six tasks touch money, access or
+  stored data, so the plugin treated each as risky and had it reviewed, by
+  `/code-review`, on most tasks together with Codex. Up to the first review it
+  had spent about what Claude without the plugin spent on the whole task.
+- **What this does not show:** the cost on ordinary goals, which get no
+  review; anything about large goals; and problems that the hidden tests do not
+  look for. Codex ran on a ChatGPT plan and is not in the dollars.
+
+For a small feature with clear requirements, plain Claude Code with a request
+to check its own work is the cheaper choice.
+
 ## Commands
 
 | Command | What it does | Use it for |
