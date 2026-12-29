@@ -27,12 +27,12 @@ Pick the row before you start, and say in one line which one it is.
 
 | The goal | What runs |
 |---|---|
-| **Ordinary:** no `high` task (see Stakes), and one session can hold it | You alone. A plan of a few lines, no stop, no delegate that writes, no separate reviewer: you check your own work as Review says. |
-| **Risky:** at least one task is `high` | You write it. Stop after the plan, and the diff of the `high` tasks gets a review. |
-| **Large:** three or more parts that can be written without each other's context, or more than one session can hold | Stop after the plan, delegates, the plan file where it applies, and one review of the final diff. |
+| **Ordinary:** neither of the two below | You alone. A plan of a few lines, no stop, no delegate that writes, no separate reviewer: you check your own work as Review says. |
+| **Risky:** at least one task is `high` (see Stakes) | You write it. Stop after the plan, and the diff of the `high` tasks gets a review. |
+| **Large:** more than one session can hold, or three or more parts, each a long piece of work, that can be written without each other's context | Stop after the plan, delegates, the plan file where it applies, and one review of the final diff. |
 
-- A goal can be risky and large: then both rows apply. Many files or two
-  subsystems do not make a goal large by themselves.
+- A goal can be risky and large: then both rows apply. Many files, two
+  subsystems or several small parts do not make a goal large.
 - `Explore` may do a wide search on any row.
 - What the user asks for wins: a plan first, delegates, a workflow, a review.
 - If the work turns out riskier or larger than it looked, say so and move to
@@ -190,8 +190,9 @@ measured there on this plugin's tasks.
      before the plan is fine. Skip the stop when the user said to just go, or
      when an approved plan or spec already exists: execute that one, do not
      re-plan it. On an ordinary goal go on without a stop.
-   - **Large goal:** read `references/large-goal.md` before the first dispatch.
-     It has the plan file and the dispatch rules.
+   - **A large goal, or delegates the user asked for:** read
+     `references/large-goal.md` before the first dispatch. It has the plan file
+     and the dispatch rules.
    - When a hook reports `[tech-lead] This project has an unfinished /tech-lead
      plan`, run the `status` command it gives before anything else.
 2. **Brief completely.** Subagents start with zero session context. Every
@@ -235,9 +236,9 @@ requirement again, try to break your code on each one, and fix what you find.
 On an ordinary goal that is the review.
 
 A separate reviewer reads three things: the diff of the `high` tasks, the final
-diff of a large goal, and any diff the user asks about. That is one review per
-run, after the work is done; review a `high` task earlier only when other work
-builds on it. Run the tests, the build and the linter first, and commit your
+diff of a large goal, and any diff the user asks about. Do it once, after the
+work is done. Only a `high` task that other work builds on is reviewed before
+that work starts; the final review of a large goal then still runs. Run the tests, the build and the linter first, and commit your
 own work. Read `references/codex-review.md` before the first review, with or
 without Codex: it has the range, the call and the exceptions.
 
@@ -361,8 +362,8 @@ file or by the row.
 - **Expensive to reverse:** the panel protocol.
 - **Small, bounded, low-risk change the user wants shipped as a PR:**
   `/tech-lead:quick`, when the user asked for a PR or typed the command.
-- **The goal is not large, or an edit takes a few tool calls:** write it
-  yourself.
+- **The goal is not large and the user did not ask for delegates, or an edit
+  takes a few tool calls:** write it yourself.
 - **Spec complete, zero design decisions left, stakes `normal`:**
   `fast-worker`.
 - **Hard but fully stateable in one brief:** `deep-reasoner`, or Codex for

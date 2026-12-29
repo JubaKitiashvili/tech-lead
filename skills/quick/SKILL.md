@@ -117,7 +117,9 @@ names.
 ## 5 · Ship
 
 1. Review `git diff` yourself. This is ground truth: only the intended files
-   should have changed.
+   should have changed. Read the request again, try to break the change on each
+   point, fix what you find, and run the checks of step 4 again after a fix. An
+   ordinary change needs no other review.
 2. Stage the intended paths explicitly with `git add <paths>`, including new
    files. Then commit:
    - message: `feat|fix|chore|refactor(<scope>): …`, with a body saying what
@@ -126,16 +128,14 @@ names.
      if there is one.
 3. **Authorization check.** If publishing is not authorized (see
    Authorization above), stop here and ask.
-4. **Check your own commit:** read the request again, try to break the change
-   on each point, and fix what you find. An ordinary commit needs no other
-   review.
-   **Have it reviewed too** when it is a `high` task or the user asked for a
+4. **Have the commit reviewed** when it is a `high` task or the user asked for a
    review, as `${CLAUDE_PLUGIN_ROOT}/references/codex-review.md` says: by Codex
    when `command -v codex` finds it and the code may go there, otherwise by
-   `/code-review`. A commit is a `high` task when it touches auth,
-   permissions, secrets, billing, a migration, possible data loss, concurrency,
-   or changes an API or contract that other code already depends on, when it is
-   a second attempt, or when the user wrote `deep`. If no reviewer gives a usable report,
+   `/code-review`. A commit is a `high` task when it touches auth, permissions,
+   tenant scoping, secrets, billing, payments, a schema or data migration,
+   possible data loss, or concurrency (locks, queues, caches, shared state),
+   when it changes a public API or a contract that other code already depends
+   on, when it is a second attempt, or when the user wrote `deep`. If no reviewer gives a usable report,
    stop and report that without pushing. Fix an Important finding that you
    confirm in the code, run the checks again, amend the commit, and have the
    change read once more. If one is still open after

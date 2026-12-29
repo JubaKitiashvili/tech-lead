@@ -52,7 +52,7 @@ work that would waste its context or usage:
 
 | Command | What it does | Use it for |
 |---|---|---|
-| `/tech-lead <goal>` | Does the work and checks it; plans with you, delegates and gets a review when the goal is risky or large | A feature, refactor, migration, or audit that touches 3+ files or 2+ subsystems |
+| `/tech-lead <goal>` | Does the work and checks it; a risky goal adds a plan you approve and a review, a large one also delegates | A feature, refactor, migration, or audit that touches 3+ files or 2+ subsystems |
 | `/tech-lead:quick <task>` | The main session implements and verifies the change itself, then opens a draft PR on a `feature/<slug>` branch | A small, bounded, low-risk change you want shipped as a PR |
 | `/tech-lead:panel <decision>` | Runs one decision through the two-seat panel | One choice that is expensive to reverse: datastore, data model, public API, migration, security design, or a major dependency |
 | `/tech-lead:research <subject>` | Runs multi-lane research, then fact-checks every lane against primary sources | Vetting a library, tool, model, repo, or dataset before you adopt it |
@@ -584,9 +584,9 @@ How much runs depends on the goal:
 
 | The goal | What runs |
 |---|---|
-| **Ordinary:** nothing high-stakes, and one session can hold it | One Claude, a plan of a few lines, no stop, its own check at the end |
+| **Ordinary:** neither of the two below | One Claude, a plan of a few lines, no stop, its own check at the end |
 | **Risky:** a `high` task in it | The same, plus a plan you approve and a review of the risky diff |
-| **Large:** three or more parts that can be written separately, or more than one session can hold | A plan you approve, delegates, and one review of the final diff |
+| **Large:** more than one session can hold, or three or more long parts that can be written separately | A plan you approve, delegates, and one review of the final diff |
 
 Ask for a plan first, delegates or a review and you get them on any goal.
 
