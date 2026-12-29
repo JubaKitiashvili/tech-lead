@@ -269,7 +269,7 @@ review, with or without Codex: it has the range, the call and the exceptions.
   asked for. Do not hand-write a review Workflow for one diff, also not for two
   reviewers.
 - **Brief it with the commit:** base and head SHA, and the plan's "Done
-  when". If the repo has a `REVIEW.md`, point to the base branch's copy
+  when". If the user's repo has a `REVIEW.md`, point to the base branch's copy
   (`git show <base>:REVIEW.md`). Do not say which verdict you expect.
 - **A review covers the commit it read.** The same reviewer gets the diff
   since that SHA with its earlier findings. Do not report code as reviewed
