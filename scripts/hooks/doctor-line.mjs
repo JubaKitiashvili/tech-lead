@@ -15,9 +15,6 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { nearby } from '../lib/doctor/git-read.mjs'
-import { isSilent, REFRESH_MS, reminder } from '../lib/doctor/remind.mjs'
-import { openMachine } from '../lib/doctor/state.mjs'
 
 const DOCTOR = fileURLToPath(new URL('../doctor.mjs', import.meta.url))
 
@@ -26,14 +23,17 @@ function lookAtAll(env) {
   spawn(process.execPath, [DOCTOR, 'refresh'], { cwd: '/', env, detached: true, stdio: 'ignore' }).on('error', () => {}).unref()
 }
 
-function main([flag, folder], env) {
-  if (isSilent(env)) return
+async function main([flag, folder], env) {
+  if (env.TECH_LEAD_DOCTOR === 'off' || env.EVAL_TECH_LEAD_DOCTOR === 'off' || env.CLAUDE_CODE_EVAL_CONFINED) return
   const isOrcaChat = Boolean(env.ORCA_STRUCTURED_SESSION)
   if (!isOrcaChat && env.CLAUDE_CODE_ENTRYPOINT?.startsWith('sdk')) return
   const now = Date.parse(env.TECH_LEAD_NOW ?? '') || Date.now(), isChat = flag === '--chat'
   const dir = isChat ? folder : JSON.parse(fs.readFileSync(0, 'utf8'))?.cwd
   if (typeof dir !== 'string' || !path.isAbsolute(dir)) return
+  // Loaded only now, so that a Node.js that is too old for them is no error at the start of a session.
+  const { REFRESH_MS, reminder } = await import('../lib/doctor/remind.mjs')
   if (!isChat && isOrcaChat) {
+    const [{ nearby }, { openMachine }] = await Promise.all([import('../lib/doctor/git-read.mjs'), import('../lib/doctor/state.mjs')])
     const machine = openMachine({ env, now, repo: nearby(dir) }), at = machine.note('refresh')
     if (!machine.isOff() && (!at || now - Date.parse(at) >= REFRESH_MS)) lookAtAll(env)
     return
@@ -43,4 +43,5 @@ function main([flag, folder], env) {
   if (isStale) lookAtAll(env)
 }
 
-try { main(process.argv.slice(2), process.env) } catch { /* see above */ }
+process.stdout.on('error', () => {})
+try { await main(process.argv.slice(2), process.env) } catch { /* see above */ }

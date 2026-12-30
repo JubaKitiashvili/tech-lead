@@ -28,11 +28,12 @@ function setUp(t, { date = '2026-12-23T10:00:00Z' } = {}) {
   r.commit('first', { date })
   const it = { env, home, state, r, now: START, found: [], cwd: r.dir }
   const check = fakeCheck('planted', async ctx => {
-    const target = { wt: ctx.repo.worktrees.find(w => w.path === ctx.repo.top).id, name: 'files' }
+    if (it.isBroken) throw new Error('broken')
+    const target = it.isMachine ? { wt: null, name: 'user', scope: 'machine' } : it.isRepoWide ? { wt: null, name: 'all' } : { wt: ctx.repo.worktrees.find(w => w.path === ctx.repo.top).id, name: 'files' }
     const findings = it.found.map(({ path: file, cls, evidence = [h(file)] }) => finding({ check: 'planted', group: 'security', rule: 'r', path: file, target, evidence, count: 1, text: `A thing in ${file}`, fix: 'review', seen: {}, cls }))
     return { done: [{ target, findings }], targets: [target] }
   })
-  it.run = async (...args) => (await cli(args, { ...env, TECH_LEAD_NOW: new Date(it.now).toISOString() }, { checks: [check], look: it.look })).out
+  it.run = async (...args) => (await cli(args, { ...it.env, TECH_LEAD_NOW: new Date(it.now).toISOString() }, { checks: [check], look: it.look })).out
   it.scan = (...args) => it.run('scan', '--dir', it.cwd, ...args)
   it.line = (dir = it.cwd) => reminder(dir, { env, now: it.now }).line
   it.pass = ms => { it.now += ms }
@@ -54,14 +55,14 @@ test('the place of a folder is the one that openRepo finds: main folder, below i
 
 test('a project without a full check is named once a week, and only while somebody works in it', async t => {
   const it = setUp(t)
-  assert.equal(it.line(), 'This project never had a full health check: /tech-lead:doctor')
+  assert.equal(it.line(), 'No full health check of this project is on record: /tech-lead:doctor')
   it.pass(6 * DAY)
   assert.equal(it.line(), null)
   it.pass(DAY)
-  assert.match(it.line(), /never had/)
+  assert.match(it.line(), /on record/)
   await it.scan('--quick') // not a full one
   it.pass(8 * DAY)
-  assert.match(it.line(), /never had/)
+  assert.match(it.line(), /on record/)
   await it.scan()
   it.pass(8 * DAY)
   assert.equal(it.line(), null)
@@ -77,17 +78,17 @@ test('an urgent item is named every eight hours, as something to look at until i
   const it = setUp(t)
   it.found = [{ path: 'a.txt', cls: 'urgent' }, { path: 'b.txt', cls: 'important' }]
   await it.scan('--quick')
-  assert.equal(it.line(), '1 possibly urgent item to look at in this project: /tech-lead:doctor')
+  assert.equal(it.line(), '1 possibly urgent item to look at: /tech-lead:doctor')
   it.pass(7 * HOUR)
   assert.equal(it.line(), null)
   it.pass(HOUR)
   const { id, rev } = await rowOf(it)
   await it.run('judge', '--dir', it.cwd, '--json', JSON.stringify([{ id, rev, as: 'confirmed', reason: 'verified' }]))
-  assert.equal(it.line(), '1 urgent item open in this project: /tech-lead:doctor')
+  assert.equal(it.line(), '1 urgent item open: /tech-lead:doctor')
   it.pass(8 * HOUR)
   it.found.push({ path: 'c.txt', cls: 'urgent' })
   await it.scan('--quick')
-  assert.equal(it.line(), '1 urgent item open in this project, 1 more to look at: /tech-lead:doctor')
+  assert.equal(it.line(), '1 urgent item open, 1 more to look at: /tech-lead:doctor')
   it.pass(8 * HOUR)
   it.found = []
   await it.scan('--quick')
@@ -105,7 +106,7 @@ test('snooze: hidden until its day, counted in the report, back afterwards with 
   const hidden = await it.scan('--all')
   assert.deepEqual([hidden.items, hidden.more.urgent, hidden.snoozed], [[], 0, 1])
   it.pass(3 * DAY)
-  assert.equal(it.line(), '1 urgent item open in this project: /tech-lead:doctor', 'also without a new scan')
+  assert.equal(it.line(), '1 urgent item open: /tech-lead:doctor', 'also without a new scan')
   const back = await it.scan('--all')
   assert.deepEqual([back.items[0].status, back.snoozed], ['confirmed', 0])
 })
@@ -117,6 +118,7 @@ test('snooze: a new value brings the item back at once; a verdict after the snoo
   await it.run('snooze', id, '300', '--dir', it.cwd)
   it.found[0].evidence = [h('a.txt'), h('new')]
   assert.equal((await rowOf(it)).status, 'open')
+  // The owner has seen it in the report above.
   await it.run('snooze', id, '300', '--dir', it.cwd)
   assert.equal(await rowOf(it), undefined)
   assert.equal((await it.run('accept', id, 'not-used', '--dir', it.cwd)).changed[0].status, 'dismissed')
@@ -147,7 +149,7 @@ test('off and on: this project, or all; from a folder below it too', async t => 
   await it.run('off', 'all')
   assert.deepEqual(reminder(it.cwd, { env: it.env, now: it.now }), { line: null, isStale: false })
   await it.run('on', 'all')
-  assert.match(it.line(), /never had/)
+  assert.match(it.line(), /on record/)
   assert.equal((await it.run('off', '--dir', tempDir(t))).reason, 'not-a-repo')
 })
 
@@ -177,6 +179,10 @@ test('another project with something urgent: named once a day, by name only', as
   it.pass(DAY)
   await it.run('off', '--dir', other.dir)
   assert.equal(it.line(), null)
+  await it.run('on', '--dir', other.dir)
+  await it.run('off', '--dir', it.cwd)
+  assert.equal(it.line(), null, 'off here means no line here')
+  await it.run('on', '--dir', it.cwd)
   await it.run('on', '--dir', other.dir)
   fs.rmSync(other.dir, { recursive: true })
   it.pass(3 * DAY)
@@ -238,6 +244,81 @@ test('a scan in the background does not use up what is told only once', async t 
   assert.equal((await scan()).not_available.length, 0)
 })
 
+test('accept and snooze refuse an item that has grown since the owner saw it', async t => {
+  const it = setUp(t)
+  it.found = [{ path: 'a.txt', cls: 'urgent' }]
+  await it.scan('--background')
+  const [{ id }] = [...(await it.scan()).items]
+  it.found[0].evidence = [h('a.txt'), h('second')]
+  await it.scan('--quick', '--background')
+  for (const args of [['accept', id], ['snooze', id, '3']]) assert.equal((await it.run(...args, '--dir', it.cwd)).reason, 'changed')
+  assert.equal((await rowOf(it)).status, 'open')
+  assert.equal((await it.run('accept', id, '--dir', it.cwd)).state, 'ok')
+})
+
+test('an accepted item that is snoozed too does not come back when the snooze ends', async t => {
+  const it = setUp(t)
+  it.found = [{ path: 'a.txt', cls: 'urgent' }]
+  const { id } = await rowOf(it)
+  await it.run('accept', id, '--dir', it.cwd)
+  await it.run('snooze', id, '1', '--dir', it.cwd)
+  it.pass(2 * DAY)
+  assert.doesNotMatch(it.line() ?? '', /urgent/)
+})
+
+test('a verdict counts for the reminder in every worktree', async t => {
+  const it = setUp(t), linked = beside(it.r, 'linked')
+  it.r.git('worktree', 'add', '-q', '-b', 'side', linked)
+  it.isRepoWide = true
+  it.found = [{ path: 'a.txt', cls: 'urgent' }]
+  await it.run('scan', '--dir', linked, '--quick')
+  const { id } = await rowOf(it)
+  assert.match(it.line(linked), /1 possibly urgent/)
+  await it.run('accept', id, '--dir', it.cwd)
+  it.pass(DAY)
+  assert.doesNotMatch(it.line(linked) ?? '', /urgent/)
+})
+
+test('what belongs to the whole computer is counted once, and a verdict on it counts everywhere', async t => {
+  const it = setUp(t), other = makeRepo(t)
+  it.isMachine = true
+  it.found = [{ path: '~/.claude.json', cls: 'urgent' }]
+  it.look = async () => true
+  await it.run('scan', '--dir', other.dir, '--quick')
+  const { id } = await rowOf(it), all = await it.run('all')
+  assert.deepEqual([all.this_computer.to_look, all.projects.map(p => p.to_look)], [1, [0, 0]])
+  assert.equal(it.line(), '1 possibly urgent item to look at: /tech-lead:doctor')
+  await it.run('accept', id, '--dir', it.cwd)
+  assert.equal((await it.run('all')).this_computer.to_look, 0)
+  it.pass(DAY)
+  assert.doesNotMatch(it.line(other.dir) ?? '', /urgent/)
+})
+
+test('a scan in which nothing came to an end is no look; `all` says when its numbers are old', async t => {
+  const it = setUp(t)
+  it.look = async () => false
+  await it.scan()
+  it.pass(2 * DAY)
+  it.isBroken = true
+  await it.scan()
+  const { projects: [row] } = await it.run('all')
+  assert.deepEqual([row.last_look, row.last_full, row.old], ['2026-12-24', '2026-12-24', true])
+})
+
+test('the look at other projects uses no program of a known project, wherever PATH leads', async t => {
+  const it = setUp(t), other = makeRepo(t), bin = path.join(it.cwd, 'tools')
+  fs.mkdirSync(bin)
+  fs.writeFileSync(path.join(it.home, '.claude.json'), JSON.stringify({ projects: { [it.cwd]: {}, [other.dir]: {} } }))
+  it.env.PATH = `${bin}:${it.env.PATH}`
+  it.env.NODE_OPTIONS = '--require ./x.js'
+  const envs = []
+  it.look = async (_, env) => { envs.push(env); return true }
+  await it.run('refresh')
+  await it.run('all')
+  assert.equal(envs.length, 4)
+  for (const env of envs) assert.deepEqual([env.PATH.split(':').includes(bin), env.PATH.length > 0, env.NODE_OPTIONS], [false, true, undefined])
+})
+
 // ---------------------------------------------------------------- the hook
 
 const hook = (env, input, args = []) => {
@@ -253,7 +334,7 @@ const refreshed = async state => {
 test('the hook: one line for the owner, then it starts the look and does not wait', async t => {
   const { env, state, r } = setUp(t, { date: new Date().toISOString() }), before = treeHash(r.dir)
   const { status, stdout, stderr } = hook(env, { cwd: r.dir, source: 'startup' })
-  assert.deepEqual([status, stderr, JSON.parse(stdout)], [0, '', { systemMessage: 'This project never had a full health check: /tech-lead:doctor' }])
+  assert.deepEqual([status, stderr, JSON.parse(stdout)], [0, '', { systemMessage: 'No full health check of this project is on record: /tech-lead:doctor' }])
   assert.equal(hook(env, { cwd: r.dir }).stdout, '')
   assert.ok(await refreshed(state))
   assert.equal(treeHash(r.dir), before)
@@ -263,7 +344,17 @@ test('in an Orca chat the hook says nothing and leaves the line to the mod', asy
   const { env, state, r } = setUp(t, { date: new Date().toISOString() }), chat = { ...env, ORCA_STRUCTURED_SESSION: '1' }
   assert.equal(hook(chat, { cwd: r.dir }).stdout, '')
   assert.ok(await refreshed(state))
-  assert.equal(hook(chat, '', ['--chat', r.dir]).stdout, 'This project never had a full health check: /tech-lead:doctor\n')
+  assert.equal(hook(chat, '', ['--chat', r.dir]).stdout, 'No full health check of this project is on record: /tech-lead:doctor\n')
+})
+
+test('a Node.js that cannot load the rest, and a reader that is gone, are no error', t => {
+  const { env, r } = setUp(t, { date: new Date().toISOString() }), dir = tempDir(t)
+  fs.mkdirSync(path.join(dir, 'hooks'))
+  fs.copyFileSync(LINE, path.join(dir, 'hooks/doctor-line.mjs')) // without its modules
+  const alone = spawnSync(process.execPath, [path.join(dir, 'hooks/doctor-line.mjs')], { input: JSON.stringify({ cwd: r.dir }), encoding: 'utf8', env })
+  assert.deepEqual([alone.status, alone.stdout, alone.stderr], [0, '', ''])
+  const closed = spawnSync('/bin/sh', ['-c', `{ "$0" "$1" --chat "$2"; echo "$?" >&2; } | true`, process.execPath, LINE, r.dir], { encoding: 'utf8', env })
+  assert.equal(closed.stderr, '0\n')
 })
 
 test('silent and exit 0: switched off, in an eval or an unattended run, with a bad input or a bad state', t => {

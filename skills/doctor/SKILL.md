@@ -352,7 +352,7 @@ says to run it again. Do not look through the project by hand instead.
 | `old-git`, `no-git` | git has to be updated or installed |
 | `bad-state-root` | The folder for the doctor's own records cannot be used; `detail` says why. `TECH_LEAD_STATE` can name another one, outside every project |
 | `corrupt-state`, `state-unreadable` | `detail` names the file. After a yes, move it aside, do not delete it: it can hold earlier verdicts. Then scan again |
-| `changed` | Only from `judge`: see step 2 |
+| `changed` | From `judge`: see step 2. From `snooze` and `accept`: see `other-commands.md` |
 | `bad-days` | `detail` has the limit. Give it to the user, who picks another number |
 | `usage`, `bad-judgement`, `bad-reason`, `unknown-id` | The call was wrong. Correct it and run it once more. An id that the user gave and that is unknown: say so, and that a new scan shows today's ids |
 | `timeout` | Try once more, then with one group |

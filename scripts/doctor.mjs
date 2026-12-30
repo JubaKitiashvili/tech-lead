@@ -45,7 +45,8 @@
 //        -> {state:'ok', changed:[{id, status, cls, until?, text}]}. Both are about the item as it was last saved; text says what that is
 //   off [all] [--dir <path>], on [all]   the reminder at the start of a session, for this repository or for all
 //        -> {state:'ok', reminder: 'on'|'off', where: 'project'|'all'}. off all also ends the daily look at all projects
-//   all  -> {state:'ok', projects, not_looked}: every known repository, worst first (lib/doctor/projects.mjs). Up to 50 s
+//        Refused as `changed` when it is not what stood in the last report: then something was found that the owner has not seen
+//   all  -> {state:'ok', this_computer, projects, not_looked}: every known repository, worst first (lib/doctor/projects.mjs). Up to 50 s
 //   refresh -> {state:'ok', looked, failed, left} or {state:'ok', busy: true}: the daily look, started by scripts/hooks/doctor-line.mjs
 // --dir is any folder of the project; without it, the working folder. The state is in
 // <TECH_LEAD_STATE, else ~/.local/state>/tech-lead/doctor. The clock is TECH_LEAD_NOW when set (a
@@ -60,7 +61,7 @@ import { CLASSES } from './lib/doctor/finding.mjs'
 import { nearby } from './lib/doctor/git-read.mjs'
 import { nextFor } from './lib/doctor/next.mjs'
 import { overview, refresh } from './lib/doctor/projects.mjs'
-import { summaryOf } from './lib/doctor/remind.mjs'
+import { MACHINE, summariesOf } from './lib/doctor/remind.mjs'
 import { codeOf, runChecks } from './lib/doctor/run.mjs'
 import { joinSameSecret, judgedTogether } from './lib/doctor/same-secret.mjs'
 import { cleanPath, cleanText } from './lib/doctor/secrets.mjs'
@@ -124,7 +125,8 @@ const COMMANDS = {
     const found = await runChecks(ctx, checks.filter(check => groups.includes(check.group) && (!opts.quick || check.when === 'quick')), { groups, alongside: title })
     for (const code of new Set(strays)) found.notChecked.push({ check: 'doctor', reason: 'error', kind: 'needs-you', text: `a check left an error behind (${code}), so something may be missing; scan again` })
     if (mistake) found.notChecked.push({ check: 'doctor', reason: 'error', kind: 'needs-you', text: `the title could not be made (${codeOf(mistake)}); the checks do not depend on it` })
-    const isAll = GROUPS.every(group => groups.includes(group))
+    // A scan in which no check came to an end has looked at nothing.
+    const isAll = found.checksRun > 0 && GROUPS.every(group => groups.includes(group))
     summarize({ repo, store }, now, { isQuick: isAll, isFull: isAll && !opts.quick })
     return opts.background ? { state: 'ok' } : report(found, { repo, store, stack, all: opts.all })
   },
@@ -163,15 +165,23 @@ const projectOf = (opts, env, now, checks, limitMs) => openProject(opts.dir ?? '
 
 // The saved item that the owner names by its id alone, with the findings that it stands for.
 function savedItem(store, id) {
-  const item = joinSameSecret(store.list({ dismissed: true }), { isAll: true }).find(f => f.id === id || f.members?.some(member => member.id === id))
+  const item = joinSameSecret(store.list({ dismissed: true }), { isAll: true }).find(f => f.id === id)
   if (!item) throw Object.assign(new Error('unknown id'), { code: 'UNKNOWN_ID', detail: 'no saved item of this project has this id' })
+  if (store.shownRev(id) !== item.rev) throw Object.assign(new Error('changed'), { code: 'CHANGED', detail: `${id} is not what the last report showed; scan again and look at it first` })
   return { cls: item.cls, text: item.text, members: (item.members ?? [item]).map(({ id: own, rev }) => ({ id: own, rev })) }
 }
 
 // For the reminder, which reads nothing else. A scan of one group alone says nothing about when the project was looked at.
 function summarize({ repo, store }, now, { isQuick = false, isFull = false } = {}) {
-  const wt = repo.worktrees.find(w => w.path === repo.top).id
-  store.summary.save(wt, summaryOf(store.list({ dismissed: true }), { repo, now, before: store.summary.read().get(wt), isQuick, isFull }), repo.worktrees.map(w => w.id))
+  const known = store.summary.read(), alive = repo.worktrees.map(w => w.id)
+  // Most of what is found belongs to all worktrees, so a verdict changes what the others have to say too.
+  for (const { id, path: top } of repo.worktrees) {
+    const isHere = top === repo.top
+    if (!isHere && !known.has(id)) continue
+    const { project, machine } = summariesOf(store.list({ dismissed: true, of: id }), { repo: { ...repo, top }, now, before: known.get(id), isQuick: isHere && isQuick, isFull: isHere && isFull })
+    store.summary.save(id, project, alive)
+    if (isHere) store.machineSummary.save(MACHINE, machine, [MACHINE])
+  }
 }
 
 function setReminder([where], { dir = '.' }, env, now, isOff) {
@@ -200,6 +210,7 @@ function report({ findings, collapsed, notChecked, offers, checksRun, snoozed, f
   const urgent = findings.filter(f => f.cls === 'urgent').length
   const shown = findings.slice(0, all ? undefined : Math.max(MAX_ITEMS, urgent)), rest = findings.slice(shown.length)
   const main = repo.worktrees.find(w => w.main)?.path ?? repo.top
+  store.show(shown.filter(f => f.rev))
   const said = kind => notChecked.filter(entry => entry.kind === kind).map(({ kind: _, ...entry }) => entry)
   return {
     state: 'ok',

@@ -836,7 +836,7 @@ Claude Code setup: `/security-review`, Claude Security and the built-in
 | `/tech-lead:doctor all` | One row for each project you use Claude Code in, worst first |
 | `/tech-lead:doctor snooze <id> <days>` | Hides an item for 1 to 365 days, an urgent one for at most 14 |
 | `/tech-lead:doctor accept <id>` | Closes an item: you know and accept it |
-| `/tech-lead:doctor off`, `on` | The reminder, for this project. With `all` for every project |
+| `/tech-lead:doctor off`, `on` | The reminder, in this project. With `all` everywhere |
 
 A snoozed or accepted item comes back when something new joins it, such as another
 key or another place.
@@ -848,8 +848,8 @@ costs no tokens: the line goes to you and not to Claude.
 
 | It says | When | At most |
 |---|---|---|
-| Urgent items are open in this project | Claude confirmed one, or the daily look found something to look at | Every 8 hours |
-| This project never had a full check, or had the last one over 30 days ago | You worked in it in the last 30 days | Every 7 days |
+| Urgent items are open here | Claude confirmed one, or the daily look found something to look at | Every 8 hours |
+| No full check of this project is on record, or the last one was over 30 days ago | You worked in it in the last 30 days | Every 7 days |
 | Something urgent in other projects, up to two by name | As in the first row | Every 24 hours |
 
 - **The daily look.** When the last one is a day old, the start of a session begins

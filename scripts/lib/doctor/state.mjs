@@ -29,15 +29,18 @@
 //   allow(what), allowed(what) -> boolean: the owner's yes, per repository. what: a fixed word
 //   assess(findings) -> Finding[] with cls, rev, status and final text, repeats taken out; also the
 //                            dismissed ones. For findings that are not saved
-//   list({checks?, tried?, done?, dismissed?}) -> Finding[]: the saved findings of this worktree, the repository
-//                            and the machine, assessed and ranked, without the dismissed ones, or with them. tried:
+//   list({checks?, tried?, done?, dismissed?, of?}) -> Finding[]: the saved findings of this worktree, the repository
+//                            and the machine, assessed and ranked, without the dismissed ones, or with them. of: the id of
+//                            another worktree, whose findings are wanted instead of this one's. tried:
 //                            check ids of this scan, done: the targets they finished; the other
 //                            findings of these checks are `stale`. lastSeen: when the finding was last
 //                            looked at (an ISO instant), absent when this store has saved it
 //   judge([{id, rev, as, reason}]) -> [{id, status, cls}]: all of them, or nothing is written
 //   snooze([{id, rev}], days) -> the same, with until: hides them for so many days, an urgent one for at most
 //                            MAX_URGENT_DAYS. The judgement before it stays and counts again afterwards
-//   summary                  from openNotes, for this repository
+//   summary, machineSummary  from openNotes, for this repository and for what belongs to the whole machine
+//   show([{id, rev}])        these items stand in a report that the owner sees
+//   shownRev(id) -> rev | undefined: with which rev it stood in the last one that had it
 // status: 'open', or the `as` of the newest judgement that covers the finding, or 'snoozed' (with until, an ISO
 //   instant, and was, the status without the snooze) while a snooze that is newer than it lasts. `list` gives the snoozed ones.
 //
@@ -66,6 +69,7 @@
 //     judged/<id>.<rev>.json         {id, evidence, values, cls, as, reason, at}
 //     judged/<id>.<rev>.later.json   the same for a snooze, with until
 //     summary/<worktree>.json        Summary; notes/<name>.json {at}; off (empty)
+//     reported.json                  {id: rev} of the items that the owner has seen
 //     visibility/<slug>.json         {value, at}
 //     shown/<what>, allowed/<what>   empty
 import crypto from 'node:crypto'
@@ -169,6 +173,7 @@ function namesIn(dir) {
 
 const isText = v => typeof v === 'string'
 const isInstant = v => isText(v) && !Number.isNaN(Date.parse(v))
+const isReported = r => Object.entries(r).every(([id, rev]) => /^(?:sec|work)-[0-9a-f]{8}$/.test(id) && /^[0-9a-f]{8}$/.test(rev))
 const isInfo = r => r.v === 1 && (r.common === null || isText(r.common)) && ['dev', 'ino', 'birthtimeMs'].every(name => typeof r[name] === 'number')
 const isTurn = r => isInstant(r?.started) && Number.isSafeInteger(r.turn)
 const isResult = r => isTurn(r) && isText(r.target?.name) && Number.isSafeInteger(r.fixed)
@@ -533,10 +538,10 @@ export function openState(repo, { env = process.env, now = Date.now(), wt, order
   }
   const outcome = (as, cls) => ({ status: as, cls: as === 'important' || as === 'convenient' ? as : cls })
 
-  function saved({ tried = [], done = [] } = {}) {
+  function saved({ tried = [], done = [], of = here } = {}) {
     const finished = new Set(done.map(targetKey))
     return [own, machine].flatMap(home => [...resultsIn(home)].flatMap(([check, { entries }]) => [...entries].flatMap(([key, { result }]) => {
-      if (!result || (result.target.wt !== null && result.target.wt !== here)) return []
+      if (!result || (result.target.wt !== null && result.target.wt !== of)) return []
       // Another check may have finished a target of the same name. The time does not tell: a fixed clock
       // gives two scans the same one.
       const isSeen = finished.has(key) && written.has(`${check} ${key}`)
@@ -595,10 +600,19 @@ export function openState(repo, { env = process.env, now = Date.now(), wt, order
     }
   }
 
+  const reported = path.join(own, 'reported.json')
+  const readReported = () => readRecord(reported, isReported) ?? {}
+  function show(items) {
+    if (!items.length) return
+    const ids = new Set(saved().map(f => f.id)), before = Object.entries(readReported()).filter(([id]) => ids.has(id))
+    replace(reported, Object.fromEntries([...before, ...items.map(({ id, rev }) => [id, rev])]))
+  }
+
   const word = what => { if (!WORD.test(what)) throw new TypeError('state: allow takes a fixed word'); return what }
   return {
     key, checkTarget, saveTarget, saveTargets, prune, visibility, list, judge, snooze,
-    summary: notesIn(places.root, own, time),
+    summary: notesIn(places.root, own, time), machineSummary: notesIn(places.root, machine, time),
+    show, shownRev: id => (Object.hasOwn(readReported(), id) ? readReported()[id] : undefined),
     assess: findings => weigh(findings).map(x => x.after),
     firstTime: what => mark(path.join(sub(own, 'shown', true), hash16(what))),
     allow: what => { mark(path.join(sub(own, 'allowed', true), word(what))) },

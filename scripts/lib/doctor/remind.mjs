@@ -2,10 +2,11 @@
 // The one line that the owner sees at the start of a session. It is read from what earlier scans saved:
 // no git, no network, nothing of the project except the names in its git folder. So it is quick.
 //
-// isSilent(env) -> boolean: the owner switched the doctor off here, or this is an eval
-// summaryOf(findings, {repo, now, before, isQuick, isFull}) -> Summary (state.mjs). findings: all that are saved,
+// summariesOf(findings, {repo, now, before, isQuick, isFull}) -> {project, machine}: each a Summary (state.mjs), of what
+//   belongs to the project and to the whole machine. findings: all that are saved,
 //   with the dismissed ones. before: the last Summary of this worktree. isQuick, isFull: what this scan was
 // countsOf(summary, now) -> {urgent, look, important, convenient}, with the snoozed ones whose time is over
+// machineCounts(machine, now) -> the same of what belongs to the whole machine. machine: from openMachine
 // overallOf(notes, now) -> {quickAt, fullAt, urgent, look, important, convenient} | null: of the worktree that needs the owner most,
 //   with the newest times of all
 // reminder(dir, {env, now}) -> {line: string | null, isStale}: what is due, and it counts as said now. isStale: the last
@@ -25,30 +26,40 @@ const CHECK_MS = 30 * DAY // how old a full check may be, and how recent the las
 const GONE_MS = 3 * DAY
 const KINDS = ['urgent', 'look', 'important', 'convenient']
 
-export const isSilent = env => env.TECH_LEAD_DOCTOR === 'off' || env.EVAL_TECH_LEAD_DOCTOR === 'off' || Boolean(env.CLAUDE_CODE_EVAL_CONFINED)
-
 const orNull = look => { try { return look() } catch { return null } }
 
 // ---------------------------------------------------------------- what is known
 
 const kindOf = f => (f.cls === 'urgent' && (f.was ?? f.status) !== 'confirmed' ? 'look' : f.cls)
 
-export function summaryOf(findings, { repo, now, before, isQuick, isFull }) {
+export function summariesOf(findings, { repo, now, before, isQuick, isFull }) {
+  const all = joinSameSecret(findings, { isAll: true }), main = repo.worktrees.find(w => w.main)?.path ?? repo.top, at = new Date(now).toISOString()
+  const named = { name: path.basename(cleanPath(main, Infinity)).slice(0, 200), top: cleanPath(repo.top, Infinity), quickAt: isQuick ? at : before?.quickAt ?? null, fullAt: isFull ? at : before?.fullAt ?? null }
+  const [machine, project] = [true, false].map(isMachine => ({ v: 1, ...named, ...countedOf(all.filter(f => (f.scope === 'machine') === isMachine)) }))
+  return { project, machine }
+}
+
+function countedOf(items) {
   const counts = Object.fromEntries(KINDS.map(kind => [kind, 0])), later = []
-  for (const f of joinSameSecret(findings, { isAll: true })) {
+  for (const f of items) {
     if (f.cls === 'collapsed') continue
-    const members = f.members ?? [f], asleep = members.filter(m => m.status === 'snoozed')
+    const members = f.members ?? [f], asleep = members.filter(m => m.status === 'snoozed' && m.was !== 'dismissed')
     if (!members.every(isHidden)) counts[kindOf(f)]++
     else if (asleep.length) later.push({ until: asleep.map(m => m.until).sort()[0], kind: KINDS.find(kind => asleep.some(m => kindOf(m) === kind)) ?? 'convenient' })
   }
-  const main = repo.worktrees.find(w => w.main)?.path ?? repo.top, at = new Date(now).toISOString()
-  return { v: 1, name: path.basename(cleanPath(main, Infinity)).slice(0, 200), top: cleanPath(repo.top, Infinity), quickAt: isQuick ? at : before?.quickAt ?? null, fullAt: isFull ? at : before?.fullAt ?? null, ...counts, later }
+  return { ...counts, later }
 }
 
 export function countsOf(summary, now) {
   const counts = Object.fromEntries(KINDS.map(kind => [kind, summary[kind]]))
   for (const { until, kind } of summary.later) if (Date.parse(until) <= now) counts[kind]++
   return counts
+}
+
+export const MACHINE = '00000000' // in place of the id of a worktree
+export function machineCounts(machine, now) {
+  const summary = machine.read().get(MACHINE)
+  return summary ? countsOf(summary, now) : Object.fromEntries(KINDS.map(kind => [kind, 0]))
 }
 
 const newest = times => times.filter(Boolean).sort().at(-1) ?? null
@@ -68,7 +79,10 @@ export function reminder(dir, { env = process.env, now = Date.now() } = {}) {
   if (machine.isOff()) return { line: null, isStale: false }
   const said = []
   if (place) {
-    const own = openNotes(place, { env, now }), what = own.isOff() ? null : ownLine(place, own, now, isOver)
+    const own = openNotes(place, { env, now })
+    // Who switched it off here wants no line here, about nothing.
+    if (own.isOff()) return { line: null, isStale: isOver(machine, 'refresh', REFRESH_MS) }
+    const what = ownLine(place, own, machine, now, isOver)
     if (what) {
       own.note(what.note, true)
       said.push(what.text)
@@ -85,18 +99,19 @@ export function reminder(dir, { env = process.env, now = Date.now() } = {}) {
   return { line: said.length ? said.join(' · ') : null, isStale: isOver(machine, 'refresh', REFRESH_MS) }
 }
 
-function ownLine(place, own, now, isOver) {
-  const known = own.read(), overall = overallOf(own, now), here = known.get(place.wt), { urgent, look } = here ? countsOf(here, now) : overall ?? { urgent: 0, look: 0 }
+function ownLine(place, own, machine, now, isOver) {
+  const overall = overallOf(own, now), here = own.read().get(place.wt), mine = here ? countsOf(here, now) : overall ?? { urgent: 0, look: 0 }, shared = machineCounts(machine, now)
+  const urgent = mine.urgent + shared.urgent, look = mine.look + shared.look
   if (urgent + look > 0) return isOver(own, 'urgent', URGENT_MS) ? { note: 'urgent', text: `${urgentText(urgent, look)}: /tech-lead:doctor` } : null
   const { fullAt } = overall ?? {}, isDue = !fullAt || now - Date.parse(fullAt) > CHECK_MS
   if (!isDue || now - place.lastWork > CHECK_MS || !isOver(own, 'due', DUE_MS)) return null
-  return { note: 'due', text: fullAt ? `The last full health check of this project was ${Math.floor((now - Date.parse(fullAt)) / DAY)} days ago: /tech-lead:doctor` : 'This project never had a full health check: /tech-lead:doctor' }
+  return { note: 'due', text: fullAt ? `The last full health check of this project was ${Math.floor((now - Date.parse(fullAt)) / DAY)} days ago: /tech-lead:doctor` : 'No full health check of this project is on record: /tech-lead:doctor' }
 }
 
 const items = (n, what) => `${n} ${what} item${n === 1 ? '' : 's'}`
 function urgentText(urgent, look) {
-  if (!urgent) return `${items(look, 'possibly urgent')} to look at in this project`
-  return `${items(urgent, 'urgent')} open in this project${look ? `, ${look} more to look at` : ''}`
+  if (!urgent) return `${items(look, 'possibly urgent')} to look at`
+  return `${items(urgent, 'urgent')} open${look ? `, ${look} more to look at` : ''}`
 }
 function othersLine(others) {
   const names = others.slice(0, 2).map(({ name }) => cleanText(name).slice(0, 60)), more = others.length - names.length
