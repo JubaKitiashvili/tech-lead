@@ -56,24 +56,24 @@ and version, all on Opus 5.6. Hidden tests, 25 per task, checked the result.
 | Version | Hidden tests passed | Mean cost | Mean time |
 |---|---|---|---|
 | Claude Code without this plugin, told to check its own work before it ends | 150 of 150 | $2.30 | 10 min |
-| `/tech-lead`, with process only at risk or size | 150 of 150 | $4.20 | 21 min |
-| `/tech-lead` before that change | 150 of 150 | $4.59 | 28 min |
+| **`/tech-lead` now:** process only at risk or size, one reviewer | 150 of 150 | $3.62 | 20 min |
+| `/tech-lead` with process only at risk or size, up to two reviewers | 150 of 150 | $4.20 | 21 min |
+| `/tech-lead` 1.2.0 with fixes, before both changes | 150 of 150 | $4.59 | 28 min |
 
-- **On tasks like these the plugin showed no gain in quality**, and it cost
+- **On tasks like these the plugin showed no gain in quality,** and it cost
   more and took longer than Claude without it on all six.
-- **The simpler process is not shown to be cheaper or faster than the old
-  one.** It cost less on five tasks of six and was faster on four, which can
-  be chance.
+- **It costs less than it did:** in dollars less than the old version on all
+  six tasks. That it is faster is not shown (five of six), nor that either of
+  the two changes alone saves anything.
 - **The extra cost comes once the review starts:** reading the diff, fixing
-  what was found and checking again. Up to the first review the plugin had
-  spent about what Claude without it spent on the whole task. It treated all
-  six tasks as risky, because they touch money, access or stored data, and had
-  each reviewed: by `/code-review` on six, and by Codex as well on four.
-- **Since these runs a risky diff gets one reviewer, not both.** The table
-  shows the version before that.
+  what was found and checking again. The plugin treated all six tasks as risky,
+  because they touch money, access or stored data, and had each reviewed.
+- **The dollars leave out Codex,** which ran on a ChatGPT plan. In the current
+  version Codex was the reviewer on three tasks and a Claude reviewer on the
+  other three, where Claude would not send the code to another provider unasked.
 - **What this does not show:** the cost on ordinary goals, which get no
   review; anything about large goals; and problems that the hidden tests do not
-  look for. Codex ran on a ChatGPT plan and is not in the dollars.
+  look for. The runs of the current version came some hours after the others.
 
 For work like these six tasks, plain Claude Code with a request to check its
 own work was the cheaper choice.
