@@ -56,7 +56,7 @@ and version, all on Opus 5.6. Hidden tests, 25 per task, checked the result.
 | Version | Hidden tests passed | Mean cost | Mean time |
 |---|---|---|---|
 | Claude Code without this plugin, told to check its own work before it ends | 150 of 150 | $2.30 | 10 min |
-| `/tech-lead`, with process only at risk or size, two reviewers | 150 of 150 | $4.20 | 21 min |
+| `/tech-lead`, with process only at risk or size | 150 of 150 | $4.20 | 21 min |
 | `/tech-lead` before that change | 150 of 150 | $4.59 | 28 min |
 
 - **On tasks like these the plugin showed no gain in quality**, and it cost
@@ -64,18 +64,19 @@ and version, all on Opus 5.6. Hidden tests, 25 per task, checked the result.
 - **The simpler process is not shown to be cheaper or faster than the old
   one.** It cost less on five tasks of six and was faster on four, which can
   be chance.
-- **The extra cost is the review.** All six tasks touch money, access or
-  stored data, so the plugin treated each as risky and had it reviewed, by
-  `/code-review`, on most tasks together with Codex. Up to the first review it
-  had spent about what Claude without the plugin spent on the whole task.
-- **Since these runs a risky diff gets one reviewer, not two.** The table shows
-  the version with two.
+- **The extra cost comes once the review starts:** reading the diff, fixing
+  what was found and checking again. Up to the first review the plugin had
+  spent about what Claude without it spent on the whole task. It treated all
+  six tasks as risky, because they touch money, access or stored data, and had
+  each reviewed: by `/code-review` on six, and by Codex as well on four.
+- **Since these runs a risky diff gets one reviewer, not both.** The table
+  shows the version before that.
 - **What this does not show:** the cost on ordinary goals, which get no
   review; anything about large goals; and problems that the hidden tests do not
   look for. Codex ran on a ChatGPT plan and is not in the dollars.
 
-For a small feature with clear requirements, plain Claude Code with a request
-to check its own work is the cheaper choice.
+For work like these six tasks, plain Claude Code with a request to check its
+own work was the cheaper choice.
 
 ## Commands
 
@@ -252,7 +253,9 @@ With the Codex CLI installed, Codex is the main reviewer. It reads the diff of
 every high-stakes task, in `/tech-lead:quick` too, the final diff of a large
 goal, and any diff you ask it to review. Ordinary work gets no separate review:
 Claude checks it itself. One reviewer reads a diff, a high-stakes one too; ask for
-both and Claude Code's `/code-review` reads it once as well. One Codex review
+both and Claude Code's `/code-review` reads it once as well. The one addition is
+`/security-review`, for a final diff that touches auth, permissions, tenant
+scoping or secrets. One Codex review
 takes 1 to 11 minutes.
 Claude checks each finding against the code, and one that it confirms as
 Important brings another review. The change under review cannot instruct its own

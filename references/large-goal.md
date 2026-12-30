@@ -5,8 +5,9 @@ process"), or when the user asked for delegates.
 
 ## The plan file
 
-When the approved plan has five or more tasks, or a delegated task waits for
-another, record it before the first dispatch:
+When the plan is settled (approved, where it needs approval) and has five or
+more tasks, or a delegated task waits for another, record it before the first
+dispatch:
 `node "<plugin>/scripts/plan-graph.mjs" create <project>`. `<plugin>` is the
 folder that holds the `references/` folder of this file, and `plan-graph.md`,
 next to this file, has the format. From then on the file is

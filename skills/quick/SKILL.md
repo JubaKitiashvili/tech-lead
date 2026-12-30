@@ -119,9 +119,10 @@ names.
 1. Stage the intended paths explicitly with `git add <paths>`, including new
    files. Then review `git diff --cached` and `git status` yourself. This is
    ground truth: only the intended files should have changed. Read the request
-   again, try to break the change on each point, fix what you find, run the
-   checks of section 4 again after a fix, and stage it. An ordinary change
-   needs no other review.
+   again, try to break the change on each point, and fix what you find. After a
+   fix, run the checks of section 4 again, stage it, and read
+   `git diff --cached` and `git status` once more before the commit. An
+   ordinary change needs no other review.
 2. Commit:
    - message: `feat|fix|chore|refactor(<scope>): …`, with a body saying what
      changed and why;

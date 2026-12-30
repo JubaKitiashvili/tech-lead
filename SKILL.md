@@ -144,7 +144,8 @@ token, and on coding Opus 5.6 scores higher for less. Re-check when the next
 Fable model ships.
 
 **Who writes the code.** You do. Only in a large goal do spec-complete parts
-that have a verify step go to `fast-worker`.
+that have a verify step go to `fast-worker`, and on any goal a part the user
+asked you to delegate.
 
 **Effort before tier.** Levels are calibrated per model. Opus 5.6 and Sonnet
 5.6 start at `medium`, also when a higher level was saved for 5.5: set it
@@ -246,7 +247,7 @@ without Codex: it has the range, the call and the exceptions.
 - **Without Codex** (not installed, it failed, or the code may not go to
   another provider) it is `/code-review high <base>..<head>`: without a range
   it reviews the whole branch, without a level the last one the user typed.
-- **`/code-review` can run on Fable.** On a Fable session, or when it is not
+- **Not `/code-review` on a Fable session:** it would run on Fable. There, or when it is not
   offered, one Opus reviewer (`Agent`, keep its id) takes its place.
 - **One reviewer,** on a `high` task too. Do not fan one diff out over several
   reviewers or lenses. The exceptions are `/security-review` for the areas named

@@ -11,7 +11,7 @@ bugs; the README has the numbers.
   commit gets none: the lead checks its own work. A diff Codex has already read
   needs no second reading.
 - Codex is the only reviewer, on a `high` task too. Only when the user asks for
-  both, or for a second reviewer, start `/code-review high <from sha>..<head
+  both, start `/code-review high <from sha>..<head
   sha>` at the same time, once, as the second look. The later rounds are
   Codex's alone.
 - Not in `/tech-lead:loop`, which is frozen.
