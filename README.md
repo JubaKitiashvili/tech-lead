@@ -87,7 +87,7 @@ own work was the cheaper choice.
 | `/tech-lead:panel <decision>` | Runs one decision through the two-seat panel | One choice that is expensive to reverse: datastore, data model, public API, migration, security design, or a major dependency |
 | `/tech-lead:research <subject>` | Runs multi-lane research, then fact-checks every lane against primary sources | Vetting a library, tool, model, repo, or dataset before you adopt it |
 | `/tech-lead:media <url-or-path>` | Read-only multimodal observation via Gemini (`agy` subscription): watches video + audio, compares screenshots, or reads heavy PDFs into a typed JSON report | YouTube tech talks/demos, UI bug screen recordings, audio meetings, before/after or Figma-vs-build visual diffs |
-| `/tech-lead:doctor [security\|work]` | Scans the current project without changing it and prints one short ranked list with the next step for each item | A health check: secrets saved where they should not be, risky files, vulnerable packages, and work that exists only on this computer |
+| `/tech-lead:doctor [security\|work\|all]` | Scans the current project without changing it and prints one short ranked list with the next step for each item | A health check: secrets saved where they should not be, risky files, vulnerable packages, and work that exists only on this computer |
 | `/tech-lead:loop [project-path]` | Runs one iteration of a backlog executor, driven by a `.tech-lead/` spine | Working through a project backlog unattended, with brakes and human gates. It keeps working and gets fixes, but no new features; for a simple unattended run use Claude Code's `/goal` |
 
 The skill descriptions trigger on the task type too, so a request such as "add
@@ -482,7 +482,8 @@ go through a pull request. Once per model release, also run Claude Code's own
 they look for wording and limits written for older models.
 
 **Model-switch notice.** The plugin has two hooks of its own
-(`hooks/hooks.json`). They speak only in a session where `/tech-lead` was
+(`hooks/hooks.json`) beside the reminder of the doctor
+([below](#the-reminder)). They speak only in a session where `/tech-lead` was
 started, and they keep working after you resume it. The first is
 `PostModelSwitch`. When the session model changes, an automatic
 fallback included, the lead gets a short notice with its next request: which
@@ -829,6 +830,41 @@ for each. Then it stops, and you pick.
 It does not look for vulnerabilities in your code, and it does not check your
 Claude Code setup: `/security-review`, Claude Security and the built-in
 `/doctor` do that.
+
+| Command | What it does |
+|---|---|
+| `/tech-lead:doctor all` | One row for each project you use Claude Code in, worst first |
+| `/tech-lead:doctor snooze <id> <days>` | Hides an item for 1 to 365 days, an urgent one for at most 14 |
+| `/tech-lead:doctor accept <id>` | Closes an item: you know and accept it |
+| `/tech-lead:doctor off`, `on` | The reminder, in this project. With `all` everywhere |
+
+A snoozed or accepted item comes back when something new joins it, such as another
+key or another place.
+
+#### The reminder
+
+When you start or resume a session, or clear it, the doctor can show you one line. It
+costs no tokens: the line goes to you and not to Claude.
+
+| It says | When | At most |
+|---|---|---|
+| Urgent items are open here | Claude confirmed one, or the daily look found something to look at | Every 8 hours |
+| No full check of this project is on record, or the last one was over 30 days ago | You worked in it in the last 30 days | Every 7 days |
+| Something urgent in other projects, up to two by name | As in the first row | Every 24 hours |
+
+- **The daily look.** When the last one is a day old, the start of a session begins
+  the next one in the background. It goes through every git repository in the project
+  lists of your Claude profiles (Orca's too), and reads their files and git with the
+  quick checks: no network, no model, nothing written into a project, none of their
+  code run. It has five minutes for all of them and starts with the one that waited
+  longest.
+- **Where it shows:** in a terminal by a `SessionStart` hook
+  (`scripts/hooks/doctor-line.mjs`). An Orca chat hides what a hook says, so there a
+  small module (`hooks/register.js`) shows it. A session that a program started, such
+  as `claude -p`, gets no line and starts no look.
+- **To switch it off:** the commands above, or `TECH_LEAD_DOCTOR=off` in the
+  environment for all of it. In an eval it is off; `EVAL_TECH_LEAD_DOCTOR=off` does the
+  same for a runner that passes only `EVAL_` variables on.
 
 #### Known limits
 
@@ -1607,7 +1643,8 @@ references/
 templates/
   rules-tech-lead.md     the optional always-on routing rule
   codex-config.toml      the recommended Codex model and effort
-hooks/hooks.json         the model-switch and resume notices
+hooks/hooks.json         the model-switch and resume notices, and the doctor's reminder
+hooks/register.js        shows that reminder in an Orca chat
 scripts/
   check.mjs              repository checks (node scripts/check.mjs)
   lib/, checks/          loader, stub Workflow runtime, the loop's shared helpers, and the check modules
@@ -1617,7 +1654,7 @@ scripts/
   doctor.mjs             the scan behind /tech-lead:doctor; its checks are in lib/doctor/
   gemini-media.mjs       runs agy, yt-dlp and ffmpeg for /tech-lead:media
   loop-review.mjs        your review of loop work: fetch and retire (your terminal only; no skill runs it)
-tests/                   unit tests (node --test "tests/**/*.test.mjs")
+tests/                   unit tests (node --test "tests/**/*.test.mjs"; claude plugin test . for hooks/register.js)
 evals/                   behaviour cases for `claude plugin eval` (real model calls; see evals/README.md)
 live-evals/              one real loop firing in a scratch repository, graded from disk (paid; see live-evals/README.md)
 .github/workflows/

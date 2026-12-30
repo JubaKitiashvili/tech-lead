@@ -5,12 +5,12 @@
 // joinSameSecret(findings, {order, isAll}?) -> findings, ranked
 //   findings  weighed ones, as `list` (with dismissed: true) and `assess` of state.mjs give them; those not saved have
 //             `partial` and no rev
-//   order     the ids of the checks; isAll: keep also what is dismissed
+//   order     the ids of the checks; isAll: keep also what is dismissed or snoozed
 //   Findings of secrets that share a value are one, also over a third one. It has the loudest class, the path, line, text and
 //   next step of the first current place, the count and the values of all, seen.places with the other places, and `members`,
 //   the findings that it stands for. lastSeen is that of the first place, whose text and next step are shown: one that was seen
 //   now comes before the others, but an old version never comes before a current file.
-//   It is dismissed only when each of them is.
+//   It is dismissed or snoozed only when each of them is one of the two.
 //   What is worth a collapsed line alone joins nothing and has no part in the rev. It is a place of an item that has all its values.
 // judgedTogether(findings, {id, rev}) -> [{id, rev}]: the saved findings that a judgement of a shown item is about. findings:
 //   all that are saved, dismissed ones too. An item that is not among them comes back as it is, for `judge` to refuse
@@ -19,16 +19,18 @@ import { count, fileNamed, some } from './checks/work-common.mjs'
 import { CLASSES, isHistory, NO_COPY, rank } from './finding.mjs'
 
 const MAX_PLACES = 20
+// What the owner has put away: an item is hidden when all its places are.
+export const isHidden = f => f.status === 'dismissed' || f.status === 'snoozed'
 
 export function joinSameSecret(findings, { order = [], isAll = false } = {}) {
-  const isDismissed = f => f.status === 'dismissed', taken = new Set(), out = []
+  const taken = new Set(), out = []
   for (const { loud, quiet } of groupsOf(findings)) {
     for (const f of loud) taken.add(f)
-    if (!isAll && loud.every(isDismissed)) continue
+    if (!isAll && loud.every(isHidden)) continue
     for (const f of quiet) taken.add(f)
     out.push(oneOf(loud, quiet, order))
   }
-  return rank([...out, ...findings.filter(f => !taken.has(f) && (isAll || !isDismissed(f)))])
+  return rank([...out, ...findings.filter(f => !taken.has(f) && (isAll || !isHidden(f)))])
 }
 
 export function judgedTogether(findings, { id, rev }) {
@@ -69,11 +71,11 @@ const placeOf = f => `${f.scope} ${isHistory(f)} ${f.pathId}`
 function oneOf(loud, quiet, order) {
   const place = new Map(order.map((check, i) => [check, i]))
   // Of a dismissed item that came back the reason comes first.
-  const keyOf = f => [Number(isHistory(f)), Number(Boolean(f.lastSeen)), Number(f.status === 'dismissed'), CLASSES.indexOf(f.cls), place.get(f.check) ?? order.length, f.path, f.line ?? 0, f.id]
+  const keyOf = f => [Number(isHistory(f)), Number(Boolean(f.lastSeen)), Number(isHidden(f)), CLASSES.indexOf(f.cls), place.get(f.check) ?? order.length, f.path, f.line ?? 0, f.id]
   const sorted = loud.map(f => ({ f, key: keyOf(f) })).sort((a, b) => a.key.reduce((found, x, i) => found || compared(x, b.key[i]), 0)).map(({ f }) => f)
   const [lead] = sorted, others = [...sorted.slice(1), ...quiet], text = textOf(lead, others)
   if (!others.length) return text === lead.text ? lead : { ...lead, text }
-  const open = sorted.filter(f => f.status !== 'dismissed'), saved = sorted.filter(f => !f.partial), values = new Map(sorted.flatMap(f => f.values.map(v => [v.hash, v])))
+  const open = sorted.filter(f => !isHidden(f)), saved = sorted.filter(f => !f.partial), values = new Map(sorted.flatMap(f => f.values.map(v => [v.hash, v])))
   const { partial: _, rev: __, stale: ___, lastSeen: ____, ...rest } = lead
   const isSeen = !lead.lastSeen, places = placesOf(lead, others)
   return {

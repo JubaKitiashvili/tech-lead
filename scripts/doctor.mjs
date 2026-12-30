@@ -9,12 +9,12 @@
 // was found does not change the exit code), 2 ({state:'error', error, detail}: usage, bad-now, timeout,
 // corrupt-state, state-unreadable, bad-judgement, io, internal) or 3 ({state:'refused', reason, detail}:
 // not-a-repo, not-owned, unsafe-config, old-git, no-git, bad-state-root; for judge also unknown-id,
-// changed, bad-reason). detail is a sentence, the path of a state file, or a code.
-//   scan [security|work]... [--dir <path>] [--quick] [--offline] [--all] [--allow-npm-names]
+// changed, bad-reason, bad-days). detail is a sentence, the path of a state file, or a code.
+//   scan [security|work]... [--dir <path>] [--quick] [--offline] [--all] [--allow-npm-names] [--background]
 //        -> {state:'ok', repo:{name, branch, stack:[name and version]}, checks_run, items, more:{urgent,
 //           important, convenient}, collapsed:[{text, count}], needs_you:[{check, reason, text, fix?}],
 //           not_available:[{check, reason, text}], stale:[{id, rev}], offers:[{skill, args, mode, text,
-//           command?}], deep_scan}
+//           command?}], deep_scan, snoozed}
 //        stack: [] also when the manifests could not be read in time
 //        items: every urgent one, and others up to ten in all; ranked. {id, rev, cls, status, check,
 //           rule, path, inexact?, line?, count, text, next:{kind, text, skill?, command?}, seen?, partial?, lastSeen?}.
@@ -29,7 +29,9 @@
 //        not_available: each only the first time in this repository
 //        --quick: only the checks that read files and git, 9 s instead of 55 s
 //        --offline: without the checks that need the network, which are then in needs_you
+//        snoozed: how many items the owner has put away for a time; they are not in items or more
 //        --all: every item
+//        --background: nobody reads the answer, which is only {state: 'ok'}; so nothing counts as told
 //        --allow-npm-names: from now on, for this repository, npm may be asked about package names
 //           whose origin the lockfile does not say
 //   judge [--dir <path>] --json '[{"id":"sec-1234abcd","rev":"9f01c2ab","as":"dismissed","reason":"test-data"}]'
@@ -38,7 +40,15 @@
 //           A new place that a scan could only look at in part brings it back in each scan, until one has saved that place
 //        as: confirmed, dismissed, important, convenient. reason: verified, test-data, placeholder,
 //           public-by-design, revoked, not-used, accepted-risk, wrong-match
-// --dir is any folder of the project; without it, the working folder. The state is in
+//   snooze <id> <days> [--dir <path>]   hides an item for 1 to 365 days, an urgent one for at most 14
+//   accept <id> [<reason>] [--dir <path>]   closes it as dismissed. reason: as above, without `verified`; default accepted-risk
+//        -> {state:'ok', changed:[{id, status, cls, until?, text}]}. Both are about the item as it was last saved; text says what that is
+//   off [all] [--dir <path>], on [all]   the reminder at the start of a session, for this repository or for all
+//        -> {state:'ok', reminder: 'on'|'off', where: 'project'|'all'}. off all also ends the daily look at all projects
+//        Refused as `changed` when it is not what stood in the last report: then something was found that the owner has not seen
+//   all  -> {state:'ok', this_computer, projects, not_looked}: every known repository, worst first (lib/doctor/projects.mjs). Up to 50 s
+//   refresh [--dir <path>] -> {state:'ok', looked, failed, left} or {state:'ok', busy: true}: the daily look, started by scripts/hooks/doctor-line.mjs
+// --dir is any folder of the project, for refresh the folder of the session; without it, the working folder. The state is in
 // <TECH_LEAD_STATE, else ~/.local/state>/tech-lead/doctor. The clock is TECH_LEAD_NOW when set (a
 // four-digit-year ISO-8601 UTC instant), else the real one; the time limits are always real time.
 import fs from 'node:fs'
@@ -48,16 +58,22 @@ import { CHECKS } from './lib/doctor/checks/index.mjs'
 import { openProject, openScan } from './lib/doctor/context.mjs'
 import { stopTools } from './lib/doctor/exec.mjs'
 import { CLASSES } from './lib/doctor/finding.mjs'
+import { nearby } from './lib/doctor/git-read.mjs'
 import { nextFor } from './lib/doctor/next.mjs'
+import { overview, refresh } from './lib/doctor/projects.mjs'
+import { MACHINE, summariesOf } from './lib/doctor/remind.mjs'
 import { codeOf, runChecks } from './lib/doctor/run.mjs'
-import { judgedTogether } from './lib/doctor/same-secret.mjs'
+import { joinSameSecret, judgedTogether } from './lib/doctor/same-secret.mjs'
 import { cleanPath, cleanText } from './lib/doctor/secrets.mjs'
 import { stackOf } from './lib/doctor/stack.mjs'
+import { openMachine, openNotes } from './lib/doctor/state.mjs'
 import { isIsoInstant } from './lib/plan-graph.mjs'
 
 const USAGE = 'usage: doctor.mjs scan [security|work]... [--dir <path>] [--quick] [--offline] [--all] [--allow-npm-names]' +
-  ' | judge [--dir <path>] --json <list of judgements>'
-const FLAGS = { scan: ['dir', 'quick', 'offline', 'all', 'allow-npm-names'], judge: ['dir', 'json'] }
+  ' | judge [--dir <path>] --json <list of judgements> | snooze <id> <days> | accept <id> [<reason>] | off [all] | on [all] | all'
+const FLAGS = { scan: ['dir', 'quick', 'offline', 'all', 'allow-npm-names', 'background'], judge: ['dir', 'json'], snooze: ['dir'], accept: ['dir'], off: ['dir'], on: ['dir'], all: [], refresh: ['dir'] }
+// How many words each may have beside its flags; those of scan are its groups.
+const WORDS = { snooze: [2, 2], accept: [1, 2], off: [0, 1], on: [0, 1] }
 const WITH_VALUE = new Set(['dir', 'json'])
 const GROUPS = ['security', 'work']
 const QUICK_MS = 9000
@@ -76,10 +92,11 @@ const usage = what => new Failed('usage', `${what}; ${USAGE}`)
 // What the arguments say is not repeated: one of them may hold a value.
 function parseArgs([command, ...rest]) {
   if (!Object.hasOwn(FLAGS, command ?? '')) throw usage('no such command')
-  const opts = {}, groups = []
+  const opts = {}, groups = [], words = [], [least, most] = WORDS[command] ?? [0, 0]
   for (let i = 0; i < rest.length; i++) {
     const flag = rest[i].startsWith('--') ? rest[i].slice(2) : null
     if (flag === null && command === 'scan' && GROUPS.includes(rest[i])) groups.push(rest[i])
+    else if (flag === null && words.length < most) words.push(rest[i])
     else if (flag === null) throw usage(`${command} got a word that it does not know`)
     else if (!FLAGS[command].includes(flag) || Object.hasOwn(opts, flag)) throw usage(`${command} got a flag that it does not know, or one twice`)
     else if (!WITH_VALUE.has(flag)) opts[flag] = true
@@ -87,7 +104,9 @@ function parseArgs([command, ...rest]) {
     else throw usage(`--${flag} needs a value`)
   }
   if (command === 'judge' && opts.json === undefined) throw usage('judge needs --json')
-  return { command, opts, groups: groups.length ? groups : GROUPS }
+  if (words.length < least) throw usage(`${command} needs more words`)
+  if ((command === 'off' || command === 'on') && words.length && words[0] !== 'all') throw usage(`${command} takes only the word all`)
+  return { command, opts, words, groups: groups.length ? groups : GROUPS }
 }
 
 function clock({ TECH_LEAD_NOW: now }) {
@@ -106,15 +125,72 @@ const COMMANDS = {
     const found = await runChecks(ctx, checks.filter(check => groups.includes(check.group) && (!opts.quick || check.when === 'quick')), { groups, alongside: title })
     for (const code of new Set(strays)) found.notChecked.push({ check: 'doctor', reason: 'error', kind: 'needs-you', text: `a check left an error behind (${code}), so something may be missing; scan again` })
     if (mistake) found.notChecked.push({ check: 'doctor', reason: 'error', kind: 'needs-you', text: `the title could not be made (${codeOf(mistake)}); the checks do not depend on it` })
-    return report(found, { repo, store, stack, all: opts.all })
+    // A scan in which no check came to an end has looked at nothing.
+    const isAll = found.checksRun > 0 && GROUPS.every(group => groups.includes(group))
+    summarize({ repo, store }, now, { isQuick: isAll, isFull: isAll && !opts.quick })
+    return opts.background ? { state: 'ok' } : report(found, { repo, store, stack, all: opts.all })
   },
 
   async judge({ opts }, env, now, { checks, limitMs = QUICK_MS }) {
-    const { store } = await openProject(opts.dir ?? '.', { env, now, deadline: Date.now() + limitMs, order: checks.map(check => check.id) })
+    const project = await projectOf(opts, env, now, checks, limitMs), { store } = project
     let entries
     try { entries = JSON.parse(opts.json) } catch { throw new Failed('bad-judgement', '--json is not JSON') }
-    return { state: 'ok', changed: judgeItems(store, entries) }
+    const changed = judgeItems(store, entries)
+    summarize(project, now)
+    return { state: 'ok', changed }
   },
+
+  async snooze({ opts, words: [id, days] }, env, now, { checks, limitMs = QUICK_MS }) {
+    const project = await projectOf(opts, env, now, checks, limitMs), item = savedItem(project.store, id)
+    const changed = project.store.snooze(item.members, /^\d{1,3}$/.test(days) ? Number(days) : NaN)
+    summarize(project, now)
+    return { state: 'ok', changed: [{ id, status: 'snoozed', cls: item.cls, until: changed[0].until, text: item.text }] }
+  },
+
+  async accept({ opts, words: [id, reason = 'accepted-risk'] }, env, now, { checks, limitMs = QUICK_MS }) {
+    if (reason === 'verified') throw Object.assign(new Error('bad reason'), { code: 'BAD_REASON', detail: 'verified is no reason to accept an item' })
+    const project = await projectOf(opts, env, now, checks, limitMs), item = savedItem(project.store, id)
+    project.store.judge(item.members.map(member => ({ ...member, as: 'dismissed', reason })))
+    summarize(project, now)
+    return { state: 'ok', changed: [{ id, status: 'dismissed', cls: item.cls, text: item.text }] }
+  },
+
+  off: async ({ opts, words }, env, now) => setReminder(words, opts, env, now, true),
+  on: async ({ opts, words }, env, now) => setReminder(words, opts, env, now, false),
+  all: async (_, env, now, { look }) => ({ state: 'ok', ...await overview({ env, now, dir: path.resolve('.'), look }) }),
+  refresh: async ({ opts }, env, now, { look }) => refresh({ env, now, dir: path.resolve(opts.dir ?? '.'), look }),
+}
+
+const projectOf = (opts, env, now, checks, limitMs) => openProject(opts.dir ?? '.', { env, now, deadline: Date.now() + limitMs, order: checks.map(check => check.id) })
+
+// The saved item that the owner names by its id alone, with the findings that it stands for.
+function savedItem(store, id) {
+  const item = joinSameSecret(store.list({ dismissed: true }), { isAll: true }).find(f => f.id === id || f.members?.some(member => member.id === id)) // the report may name another place first
+  if (!item) throw Object.assign(new Error('unknown id'), { code: 'UNKNOWN_ID', detail: 'no saved item of this project has this id' })
+  if (store.shownRev(id) !== item.rev) throw Object.assign(new Error('changed'), { code: 'CHANGED', detail: `${id} is not what the last report showed; scan again and look at it first` })
+  return { cls: item.cls, text: item.text, members: (item.members ?? [item]).map(({ id: own, rev }) => ({ id: own, rev })) }
+}
+
+// For the reminder, which reads nothing else. A scan of one group alone says nothing about when the project was looked at.
+function summarize({ repo, store }, now, { isQuick = false, isFull = false } = {}) {
+  const alive = repo.worktrees.map(w => w.id)
+  // Most of what is found belongs to all worktrees, so a verdict changes what the others have to say too.
+  for (const { id, path: top } of repo.worktrees) {
+    const isHere = top === repo.top
+    if (!isHere && !store.summary.read().has(id)) continue
+    const findings = store.list({ dismissed: true, of: id }), before = store.summary.read().get(id) // read late: another scan may be at it
+    const { project, machine } = summariesOf(findings, { repo: { ...repo, top }, now, before, isQuick: isHere && isQuick, isFull: isHere && isFull })
+    store.summary.save(id, project, alive)
+    if (isHere) store.machineSummary.save(MACHINE, machine, [MACHINE])
+  }
+}
+
+function setReminder([where], { dir = '.' }, env, now, isOff) {
+  const place = nearby(path.resolve(dir))
+  if (!where && !place) throw Object.assign(new Error('no repository'), { code: 'NOT_A_REPO' })
+  const notes = where ? openMachine({ env, now, repo: place }) : openNotes(place, { env, now })
+  notes.setOff(isOff)
+  return { state: 'ok', reminder: isOff ? 'off' : 'on', where: where ?? 'project' }
 }
 
 // An item can stand for a key in several places, each with a finding of its own: a judgement is about all of them.
@@ -131,10 +207,11 @@ function judgeItems(store, entries) {
 
 // ---------------------------------------------------------------- the report
 
-function report({ findings, collapsed, notChecked, offers, checksRun, facts }, { repo, store, stack, all }) {
+function report({ findings, collapsed, notChecked, offers, checksRun, snoozed, facts }, { repo, store, stack, all }) {
   const urgent = findings.filter(f => f.cls === 'urgent').length
   const shown = findings.slice(0, all ? undefined : Math.max(MAX_ITEMS, urgent)), rest = findings.slice(shown.length)
   const main = repo.worktrees.find(w => w.main)?.path ?? repo.top
+  store.show(shown.filter(f => f.rev))
   const said = kind => notChecked.filter(entry => entry.kind === kind).map(({ kind: _, ...entry }) => entry)
   return {
     state: 'ok',
@@ -149,6 +226,7 @@ function report({ findings, collapsed, notChecked, offers, checksRun, facts }, {
     stale: findings.filter(f => f.stale).map(({ id, rev }) => ({ id, rev })),
     offers,
     deep_scan: facts.deepScan ?? null,
+    snoozed,
   }
 }
 
@@ -166,7 +244,7 @@ const REFUSED = {
   UNSAFE_CONFIG: ['unsafe-config', 'a part of its git folder or its settings cannot be read, or could lead a scan out of this repository; it was not scanned'],
   OLD_GIT: ['old-git', 'reading a repository safely needs git 2.40, and 2.45 for a partial clone; update git'],
   NO_GIT: ['no-git', 'there is no git on PATH outside this project; install git'],
-  BAD_STATE_ROOT: ['bad-state-root'], UNKNOWN_ID: ['unknown-id'], CHANGED: ['changed'], BAD_REASON: ['bad-reason'],
+  BAD_STATE_ROOT: ['bad-state-root'], UNKNOWN_ID: ['unknown-id'], CHANGED: ['changed'], BAD_REASON: ['bad-reason'], BAD_DAYS: ['bad-days'],
 }
 const FAILED = {
   TIMEOUT: ['timeout', 'opening the repository took too long'], CORRUPT_STATE: ['corrupt-state'], STATE_UNREADABLE: ['state-unreadable'], BAD_JUDGEMENT: ['bad-judgement'],
@@ -190,11 +268,11 @@ function answerOf(e) {
 }
 
 // Runs one command line: {code, out}, never throws. checks, limitMs, strays (codes of errors that
-// nobody waited for) and titleOf are for this file and the tests; no argument reaches them.
-export async function cli(argv, env = process.env, { checks = CHECKS, limitMs, strays = [], titleOf = stackOf } = {}) {
+// nobody waited for), titleOf and look (projects.mjs) are for this file and the tests; no argument reaches them.
+export async function cli(argv, env = process.env, { checks = CHECKS, limitMs, strays = [], titleOf = stackOf, look } = {}) {
   try {
     const parsed = parseArgs(argv)
-    return { code: 0, out: await COMMANDS[parsed.command](parsed, env, clock(env), { checks, limitMs, strays, titleOf }) }
+    return { code: 0, out: await COMMANDS[parsed.command](parsed, env, clock(env), { checks, limitMs, strays, titleOf, look }) }
   } catch (e) {
     return answerOf(e)
   }

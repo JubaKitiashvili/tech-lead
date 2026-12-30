@@ -4,7 +4,7 @@
 // nothing of it is saved, so what it found earlier stays open.
 //
 // runChecks(ctx, checks, {groups, alongside}?) -> Promise<{findings, collapsed, notChecked, offers,
-//   checksRun, facts}>. alongside: a promise of other work with this ctx. After the
+//   checksRun, snoozed, facts}>. alongside: a promise of other work with this ctx. After the
 //   checks it gets one more second; if that is not enough, ctx ends, and the work with it.
 //   Its errors are the caller's. ctx: from openScan (context.mjs). checks: like CHECKS (checks/index.mjs). Throws only what
 //   the state throws, and a TypeError for a check that registry refuses.
@@ -17,6 +17,7 @@
 //   notChecked  [{check, reason, kind: 'needs-you'|'not-available', text, fix?}]. Of the runner:
 //               reason 'timeout', 'error', 'offline', 'file-names', and 'not-saved': the scan had no time left for it
 //   checksRun   how many came to an end
+//   snoozed     how many items the owner has put away for a time
 //   facts       ctx.facts
 //
 // CheckResult = {
@@ -41,7 +42,7 @@ import { count, fileNamed, some } from './checks/work-common.mjs'
 import { canonicalJson } from '../canonical.mjs'
 import { stopTools } from './exec.mjs'
 import { covers, FIXES, judgedValues } from './finding.mjs'
-import { joinSameSecret } from './same-secret.mjs'
+import { isHidden, joinSameSecret } from './same-secret.mjs'
 import { cleanSentence } from './secrets.mjs'
 
 const MAX_TEXT = 500
@@ -88,6 +89,7 @@ export async function runChecks(ctx, given, { groups, alongside } = {}) {
     notChecked: notChecked.map(({ check, reason, kind, text, fix }) => ({ check, reason, kind, text: line(text), ...(fix && { fix: line(fix) }) })),
     offers: results.flatMap(run => run.result.offers ?? []).map(offerOf),
     checksRun: results.length, facts,
+    snoozed: joinSameSecret(saved, { isAll: true }).filter(f => (f.members ?? [f]).every(isHidden) && (f.members ?? [f]).some(m => m.status === 'snoozed')).length,
   }
 }
 
@@ -193,7 +195,7 @@ function save(store, run, { done, unsaved, isOver }) {
 function onlyNew(unsaved, saved) {
   const out = [], byId = Map.groupBy(saved, s => s.id)
   for (const f of unsaved) {
-    if (f.status === 'dismissed') continue
+    if (isHidden(f)) continue
     const same = byId.get(f.id)?.find(s => covers({ evidence: s.evidence, values: judgedValues(s), cls: s.cls }, f))
     if (!same) {
       const { rev, ...rest } = f

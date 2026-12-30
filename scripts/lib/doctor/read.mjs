@@ -3,8 +3,9 @@
 // outside it, or a pipe that never answers, so every part of a path is looked at before
 // anything is opened. root is trusted and absolute; rel comes from the project.
 //
-// readInside(root, rel, {max = 1 MB, exact = false}) -> {ok: true, text, mtimeMs} | {ok: false,
+// readInside(root, rel, {max = 1 MB, exact = false, last}) -> {ok: true, text, mtimeMs} | {ok: false,
 //   why, utf16?}. Bytes that are not valid UTF-8 become U+FFFD in text; with exact they are 'binary'.
+//   last: read only that many bytes at the end of the file, whatever its size.
 //   utf16: true beside 'binary' when it begins like a text in UTF-16. isUtf16(bytes) -> the same question
 // readOwners(root, rel, {max, notIn}) -> the same for a file of the owner's own configuration, which may be a
 //   link, or lie behind one: programs that manage such files make them. It is followed once, to its end, and
@@ -55,7 +56,7 @@ function locate(root, rel) {
   }
 }
 
-export function readInside(root, rel, { max = MAX_BYTES, exact = false } = {}) {
+export function readInside(root, rel, { max = MAX_BYTES, exact = false, last } = {}) {
   const no = why => ({ ok: false, why })
   const at = locate(root, rel)
   if (at.why) return no(at.why)
@@ -67,8 +68,8 @@ export function readInside(root, rel, { max = MAX_BYTES, exact = false } = {}) {
     fd = fs.openSync(at.file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
     const st = fs.fstatSync(fd)
     if (!st.isFile()) return no('special')
-    if (st.size > max) return no('too-big')
-    const bytes = readUpTo(fd, st.size, max)
+    if (last === undefined && st.size > max) return no('too-big')
+    const bytes = last === undefined ? readUpTo(fd, st.size, max) : readEnd(fd, st.size, last)
     if (bytes === null) return no('too-big')
     if (isUtf16(bytes)) return { ...no('binary'), utf16: true }
     if (bytes.subarray(0, BINARY_LOOK).includes(0) || (exact && !isUtf8(bytes))) return no('binary')
@@ -118,6 +119,11 @@ function readUpTo(fd, size, max) {
     if (total > max) return null
     pieces.push(piece.subarray(0, n))
   }
+}
+
+function readEnd(fd, size, last) {
+  const piece = Buffer.alloc(Math.min(size, last))
+  return piece.subarray(0, fs.readSync(fd, piece, 0, piece.length, size - piece.length))
 }
 
 export function statInside(root, rel) {

@@ -1,5 +1,6 @@
 {
-  "description": "Notices for a session that runs /tech-lead: the session model changed, or a plan is unfinished after a compaction or a resume. Both stay silent in every other session.",
+  "description": "Notices for a session that runs /tech-lead: the session model changed, or a plan is unfinished after a compaction or a resume. Both stay silent in every other session. And the reminder of /tech-lead:doctor, one line for the owner.",
+  "modules": ["./register.js"],
   "hooks": {
     "PostModelSwitch": [
       {
@@ -13,6 +14,12 @@
         "matcher": "compact|resume",
         "hooks": [
           { "type": "command", "command": "command -v node >/dev/null 2>&1 || exit 0; node \"${CLAUDE_PLUGIN_ROOT}/scripts/hooks/resume.mjs\"", "timeout": 30 }
+        ]
+      },
+      {
+        "matcher": "startup|resume|clear",
+        "hooks": [
+          { "type": "command", "command": "command -v node >/dev/null 2>&1 || exit 0; node \"${CLAUDE_PLUGIN_ROOT}/scripts/hooks/doctor-line.mjs\"", "timeout": 5 }
         ]
       }
     ]

@@ -61,7 +61,7 @@ test('one JSON line, exit 0 with findings, 2 on bad usage and bad TECH_LEAD_NOW,
   await plant(r.dir, env, target => [plain('planted', target)])
   const ok = doctor(env, ['scan', 'security', '--dir', r.dir, '--offline'])
   assert.deepEqual([ok.status, ok.stderr, ok.json?.state, ok.json?.items.length], [0, '', 'ok', 1], ok.stdout)
-  assert.deepEqual(Object.keys(ok.json), ['state', 'repo', 'checks_run', 'items', 'more', 'collapsed', 'needs_you', 'not_available', 'stale', 'offers', 'deep_scan'])
+  assert.deepEqual(Object.keys(ok.json), ['state', 'repo', 'checks_run', 'items', 'more', 'collapsed', 'needs_you', 'not_available', 'stale', 'offers', 'deep_scan', 'snoozed'])
   assert.deepEqual(ok.json.repo, { name: 'repo', branch: 'main', stack: [] })
   // --dir defaults to the working folder.
   assert.equal(doctor(env, ['scan', 'security', '--quick'], { cwd: r.dir }).json?.items.length, 1)
