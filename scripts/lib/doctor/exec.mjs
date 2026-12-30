@@ -25,6 +25,8 @@
 //   missing: no such program outside the roots. It rejects when a program cannot be started,
 //   when input or onStdout throws (the group is killed first), and with code TOO_MUCH_OUTPUT
 //   when more than 64 MB would have to be kept. Nothing a child prints is logged.
+// runOwn(script, args, {timeoutMs}) -> Promise<boolean>: runs a script of this plugin with this node and the owner's whole
+//   environment, in '/', without its output. true when it ended with 0. At timeoutMs it is asked to stop, and killed 2 s later
 // stopTools(): kills every program that `tool` has started and that still runs, with its group. For
 //   the end of a scan, so that nothing outlives it, whatever a check left behind.
 // withTempFolder(fn, {roots = []}) -> Promise: calls fn(folder) with a new empty folder (0700) and removes it
@@ -164,6 +166,16 @@ export async function tool(cmd, args, { input, onStdout, buffer = false, env, cw
     work.catch(() => {})
     if (!finished) killGroup(child)
   }
+}
+
+export function runOwn(script, args, { env, timeoutMs }) {
+  return new Promise(resolve => {
+    const child = spawn(process.execPath, [script, ...args], { cwd: '/', env, stdio: 'ignore' })
+    const timers = [setTimeout(() => child.kill('SIGTERM'), timeoutMs), setTimeout(() => child.kill('SIGKILL'), timeoutMs + 2000)]
+    const end = isGood => { timers.forEach(clearTimeout); resolve(isGood) }
+    child.once('error', () => end(false))
+    child.once('exit', code => end(code === 0))
+  })
 }
 
 export function stopTools() {

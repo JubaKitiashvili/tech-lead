@@ -35,11 +35,25 @@
 //                            findings of these checks are `stale`. lastSeen: when the finding was last
 //                            looked at (an ISO instant), absent when this store has saved it
 //   judge([{id, rev, as, reason}]) -> [{id, status, cls}]: all of them, or nothing is written
-// status: 'open', or the `as` of the newest judgement that covers the finding.
+//   snooze([{id, rev}], days) -> the same, with until: hides them for so many days, an urgent one for at most
+//                            MAX_URGENT_DAYS. The judgement before it stays and counts again afterwards
+//   summary                  from openNotes, for this repository
+// status: 'open', or the `as` of the newest judgement that covers the finding, or 'snoozed' (with until, an ISO
+//   instant, and was, the status without the snooze) while a snooze that is newer than it lasts. `list` gives the snoozed ones.
+//
+// openNotes(repo, {env, now}) -> what the reminder reads and writes, without a git call. repo: {top, common, worktrees: [{path}]}
+//   save(wt, summary, alive)   Summary of one worktree; those of worktrees not in alive ([id]) are removed
+//   read() -> Map wt -> Summary = {v: 1, name, top, quickAt, fullAt, urgent, look, important, convenient, later: [{until, kind}]}.
+//                            urgent: confirmed ones, look: urgent ones that nobody has checked; later: the snoozed ones, kind is one of these four names
+//   note(name), note(name, true) -> ISO instant | null: when something was last said for this repository; true: say that it is now
+//   isOff(), setOff(boolean)   the reminder of this repository
+// openMachine({env, now, repo}) -> {note, isOff, setOff, repos() -> [{key, common, notes}], claim(ms) -> release() | null}: the same for the
+//   computer. repo: where we are, or null; the state may not lie in it. repos: the repositories that a scan has seen and that are still there.
+//   common is null when its path looks like a secret and was not saved; nobody knows if that one is still there. claim: null while another process holds it, for at most ms
 //
 // Errors have a code, and a detail that may be printed: BAD_STATE_ROOT (a sentence with the way out),
 // CORRUPT_STATE (the file, whose content is wrong; it is left as it is), STATE_UNREADABLE (the file or
-// folder), UNKNOWN_ID, CHANGED, BAD_REASON, BAD_JUDGEMENT.
+// folder), UNKNOWN_ID, CHANGED, BAD_REASON, BAD_DAYS, BAD_JUDGEMENT.
 //
 // <root>/tech-lead/doctor/   root: TECH_LEAD_STATE, else ~/.local/state; files 0600, folders 0700
 //   key                              32 random bytes
@@ -50,6 +64,8 @@
 //                                    [{started, turn, keys}]}. fixed: how many are gone. keys: of the targets
 //                                    that were clean. turn: grows with each write, for two of the same time
 //     judged/<id>.<rev>.json         {id, evidence, values, cls, as, reason, at}
+//     judged/<id>.<rev>.later.json   the same for a snooze, with until
+//     summary/<worktree>.json        Summary; notes/<name>.json {at}; off (empty)
 //     visibility/<slug>.json         {value, at}
 //     shown/<what>, allowed/<what>   empty
 import crypto from 'node:crypto'
@@ -68,13 +84,16 @@ const REASONS = ['verified', 'test-data', 'placeholder', 'public-by-design', 're
 const WORD = /^[a-z][a-z0-9-]*$/
 const KEY_BYTES = 32
 const MAX_SEEN = 20
+const DAY_MS = 24 * 60 * 60 * 1000
+export const MAX_URGENT_DAYS = 14
+export const MAX_DAYS = 365
 const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants
 
 const fail = (code, detail) => Object.assign(new Error(detail), { code, detail })
 const badRoot = detail => fail('BAD_STATE_ROOT', detail)
 const corrupt = file => fail('CORRUPT_STATE', file)
 const unreadable = file => fail('STATE_UNREADABLE', file)
-const hash16 = text => sha256Hex(text).slice(0, 16)
+export const hash16 = text => sha256Hex(text).slice(0, 16)
 const quoted = file => `'${file.replaceAll("'", "'\\''")}'`
 const orNull = (look, ...codes) => { try { return look() } catch (e) { if (codes.includes(e.code)) return null; throw e } }
 
@@ -155,7 +174,11 @@ const isTurn = r => isInstant(r?.started) && Number.isSafeInteger(r.turn)
 const isResult = r => isTurn(r) && isText(r.target?.name) && Number.isSafeInteger(r.fixed)
   && Array.isArray(r.findings) && r.findings.every(f => isText(f?.id) && Array.isArray(f.evidence) && f.target)
 const isResults = r => Array.isArray(r.results) && r.results.every(isResult) && Array.isArray(r.clean) && r.clean.every(m => isTurn(m) && Array.isArray(m.keys) && m.keys.every(isText))
-const isJudgement = r => isText(r.id) && Array.isArray(r.evidence) && Array.isArray(r.values) && CLASSES.includes(r.cls) && AS.includes(r.as) && isInstant(r.at)
+const isJudgement = r => isText(r.id) && Array.isArray(r.evidence) && Array.isArray(r.values) && CLASSES.includes(r.cls) && isInstant(r.at) && (r.as === 'snoozed' ? isInstant(r.until) : AS.includes(r.as))
+const KINDS = ['urgent', 'look', 'important', 'convenient']
+const isSummary = r => r.v === 1 && isText(r.name) && isText(r.top) && [r.quickAt, r.fullAt].every(at => at === null || isInstant(at)) && KINDS.every(kind => Number.isSafeInteger(r[kind]))
+  && Array.isArray(r.later) && r.later.every(x => isInstant(x?.until) && KINDS.includes(x.kind))
+const isNote = r => isInstant(r.at)
 const isVisibility = r => ['public', 'private'].includes(r.value) && isInstant(r.at)
 
 // ---------------------------------------------------------------- the root and the key
@@ -166,7 +189,7 @@ function openRoot(env, repo) {
   if (!path.isAbsolute(named)) throw badRoot(`the state folder is not an absolute path; ${way}`)
   // Looked at before anything is made, because nothing may be written into a project. A worktree
   // may also lie between the root and our folder.
-  const wanted = path.resolve(named), project = [repo.top, repo.common, ...repo.worktrees.map(w => w.path)]
+  const wanted = path.resolve(named), project = repo ? [repo.top, repo.common, ...repo.worktrees.map(w => w.path)] : []
   if (isInside(nearest(path.join(wanted, 'tech-lead', 'doctor'), way), project)) throw badRoot(`the state folder ${wanted} lies in the project; ${way}`)
   let root
   try {
@@ -286,7 +309,60 @@ const READ_ROUNDS = 200
 // No scan takes that long, also when the computer slept meanwhile, so none can still come with something older.
 const MARK_MS = 24 * 60 * 60 * 1000
 const isLater = (a, b) => Date.parse(a.started) - Date.parse(b.started) || a.turn - b.turn
-const JUDGEMENT = /^((?:sec|work)-[0-9a-f]{8})\.[0-9a-f]{8}\.json$/
+const JUDGEMENT = /^((?:sec|work)-[0-9a-f]{8})\.[0-9a-f]{8}(?:\.later)?\.json$/
+
+// ---------------------------------------------------------------- what the reminder knows
+
+const SUMMARY = /^([0-9a-f]{8})\.json$/
+
+function notesIn(root, home, time) {
+  const sub = (name, create) => folder(root, path.join(home, name), create)
+  const word = name => { if (!WORD.test(name)) throw new TypeError('state: a note has a fixed word'); return `${name}.json` }
+  return {
+    save(wt, summary, alive) {
+      if (!isSummary(summary)) throw new TypeError('state: summary')
+      const dir = sub('summary', true)
+      replace(path.join(dir, `${wt}.json`), summary)
+      for (const name of namesIn(dir)) if (SUMMARY.test(name) && !alive.includes(SUMMARY.exec(name)[1])) fs.rmSync(path.join(dir, name), { force: true })
+    },
+    read() {
+      const dir = sub('summary'), names = dir ? namesIn(dir).filter(name => SUMMARY.test(name)) : []
+      return new Map(names.map(name => [SUMMARY.exec(name)[1], readRecord(path.join(dir, name), isSummary)]).filter(([, summary]) => summary))
+    },
+    note(name, isNow = false) {
+      const file = path.join(sub('notes', true), word(name))
+      if (isNow) replace(file, { at: new Date(time).toISOString() })
+      return readRecord(file, isNote)?.at ?? null
+    },
+    isOff: () => !isGone(path.join(home, 'off')),
+    setOff(isOff) { if (isOff) mark(path.join(home, 'off')); else fs.rmSync(path.join(home, 'off'), { force: true }) },
+  }
+}
+
+export function openNotes(repo, { env = process.env, now = Date.now() } = {}) {
+  const places = openRoot(env, repo)
+  return notesIn(places.root, openFolder(places, repo.common, new Date(now).toISOString().slice(0, 10).replaceAll('-', '')), now)
+}
+
+export function openMachine({ env = process.env, now = Date.now(), repo = null } = {}) {
+  const { root, doctor } = openRoot(env, repo), home = folder(root, path.join(doctor, 'machine'), true)
+  return {
+    ...notesIn(root, home, now),
+    repos: () => namesIn(doctor).filter(name => FOLDER.test(name)).flatMap(key => {
+      try {
+        const dir = folder(root, path.join(doctor, key)), info = dir && readRecord(path.join(dir, 'info.json'), isInfo)
+        return info && (info.common === null || !hasLeft(info)) ? [{ key, common: info.common, notes: notesIn(root, dir, now) }] : []
+      } catch { return [] } // one that cannot be read does not hide the others; a scan of it says so
+    }),
+    // A process that ended without its release is forgotten after ms, by the real clock.
+    claim(ms) {
+      const file = path.join(home, 'refreshing')
+      const age = orNull(() => Date.now() - fs.lstatSync(file).mtimeMs, 'ENOENT')
+      if (age !== null && age > ms) fs.rmSync(file, { force: true })
+      return mark(file) ? () => fs.rmSync(file, { force: true }) : null
+    },
+  }
+}
 
 export function openState(repo, { env = process.env, now = Date.now(), wt, order = [], resolveSshHost } = {}) {
   const time = new Date(now).getTime()
@@ -449,8 +525,10 @@ export function openState(repo, { env = process.env, now = Date.now(), wt, order
       const facts = ['certain', 'look'].flatMap(certainty => (f.values ?? []).filter(v => v.certainty === certainty)).map(v => v.seen).filter(Boolean)
       // Only to look at: a finding is known again by its id, evidence and values, which hold all of them.
       if (facts.length) before.seen = { ...f.seen, values: facts.slice(0, MAX_SEEN), ...(facts.length > MAX_SEEN && { more: facts.length - MAX_SEEN }) }
-      const judged = judgements.get(f.id).find(j => j.home === homeOf(f.scope) && covers(j, before))
-      return { before, after: { ...before, ...outcome(judged?.as ?? 'open', before.cls) }, last: judgements.get(f.id)[0]?.at }
+      const mine = judgements.get(f.id).filter(j => j.home === homeOf(f.scope) && covers(j, before)), judged = mine.find(j => j.as !== 'snoozed')
+      // Only the newest word counts: who judges an item after its snooze has looked at it.
+      const later = mine[0]?.as === 'snoozed' && Date.parse(mine[0].until) > time ? mine[0] : null
+      return { before, after: { ...before, ...outcome(judged?.as ?? 'open', before.cls), ...(later && { status: 'snoozed', until: later.until, was: judged?.as ?? 'open' }) }, last: judgements.get(f.id)[0]?.at }
     })
   }
   const outcome = (as, cls) => ({ status: as, cls: as === 'important' || as === 'convenient' ? as : cls })
@@ -479,28 +557,48 @@ export function openState(repo, { env = process.env, now = Date.now(), wt, order
       if (!AS.includes(entry.as)) throw bad(`as is one of ${AS.join(', ')}`)
       if (!REASONS.includes(entry.reason)) throw fail('BAD_REASON', `reason is one of ${REASONS.join(', ')}`)
     }
+    return matched(entries).map(({ matches, as, reason }) => {
+      write(matches, '', { as, reason })
+      return { id: matches[0].before.id, ...outcome(as, matches[0].before.cls) }
+    })
+  }
+
+  function snooze(entries, days) {
+    if (!Number.isSafeInteger(days) || days < 1 || days > MAX_DAYS) throw fail('BAD_DAYS', `days is a whole number from 1 to ${MAX_DAYS}`)
+    const found = matched(entries)
+    if (days > MAX_URGENT_DAYS && found.some(({ matches }) => matches.some(x => x.after.cls === 'urgent'))) throw fail('BAD_DAYS', `an urgent item can be snoozed for at most ${MAX_URGENT_DAYS} days`)
+    const until = new Date(time + days * DAY_MS).toISOString()
+    return found.map(({ matches }) => {
+      write(matches, '.later', { as: 'snoozed', until })
+      return { id: matches[0].before.id, status: 'snoozed', cls: matches[0].after.cls, until }
+    })
+  }
+
+  // [{matches, ...entry}]: the saved findings that each entry is about. It throws before anything is written.
+  function matched(entries) {
     const byId = Map.groupBy(weigh(saved()), x => x.before.id)
-    const found = entries.map(({ id, rev: wanted, as, reason }) => {
+    return entries.map(({ id, rev: wanted, ...entry }) => {
       if (!byId.has(id)) throw fail('UNKNOWN_ID', `${id} is not among the saved findings`)
       // More than one when the project and the machine hold the same thing at the same path.
       const matches = byId.get(id).filter(x => x.before.rev === wanted)
       if (!matches.length) throw fail('CHANGED', `${id} has changed since it was shown; scan again`)
-      return { matches, as, reason }
+      return { ...entry, matches }
     })
-    return found.map(({ matches, as, reason }) => {
-      const [{ before, last }] = matches, { id, evidence, cls, rev: of } = before
-      // Later than every judgement of this id, also when the clock was set back or stands still.
-      const at = new Date(Math.max(time, last ? Date.parse(last) + 1 : 0)).toISOString()
-      for (const home of new Set(matches.map(x => homeOf(x.before.scope)))) {
-        replace(path.join(sub(home, 'judged', true), `${id}.${of}.json`), { id, evidence, values: judgedValues(before), cls, as, reason, at })
-      }
-      return { id, ...outcome(as, cls) }
-    })
+  }
+
+  function write(matches, ending, what) {
+    const [{ before, last }] = matches, { id, evidence, cls } = before
+    // Later than every judgement of this id, also when the clock was set back or stands still.
+    const at = new Date(Math.max(time, last ? Date.parse(last) + 1 : 0)).toISOString()
+    for (const home of new Set(matches.map(x => homeOf(x.before.scope)))) {
+      replace(path.join(sub(home, 'judged', true), `${id}.${before.rev}${ending}.json`), { id, evidence, values: judgedValues(before), cls, ...what, at })
+    }
   }
 
   const word = what => { if (!WORD.test(what)) throw new TypeError('state: allow takes a fixed word'); return what }
   return {
-    key, checkTarget, saveTarget, saveTargets, prune, visibility, list, judge,
+    key, checkTarget, saveTarget, saveTargets, prune, visibility, list, judge, snooze,
+    summary: notesIn(places.root, own, time),
     assess: findings => weigh(findings).map(x => x.after),
     firstTime: what => mark(path.join(sub(own, 'shown', true), hash16(what))),
     allow: what => { mark(path.join(sub(own, 'allowed', true), word(what))) },

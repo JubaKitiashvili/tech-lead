@@ -52,6 +52,10 @@
 //   does not prove that a commit is at url. holds is the same folder of refs, or null when one below it
 //   does not even prove that a commit is at some place outside this computer. ownRefs is the same folder, or null when
 //   more than a fetch from this remote and a push to it can write there.
+// nearby(dir) -> {top, common, wt, worktrees, lastWork} | null: the same repository without a git call, for what must be quick
+//   and shows nothing of the project. wt is the id of the worktree that dir lies in, worktrees names only that one, and
+//   lastWork is when its HEAD last moved (milliseconds, 0 when nothing says so). null also when openRepo would throw UNSAFE_CONFIG
+//   for what these few files say; it checks far less than openRepo does
 import { isUtf8 } from 'node:buffer'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -557,6 +561,20 @@ export async function openRepo(dir, { env, deadline, maxFolders } = {}) {
   }
 }
 
+export function nearby(dir) {
+  try {
+    const here = realPath(dir), [top] = here ? holdersOf(here) : [], gitDir = top && gitDirAt(top)
+    if (!gitDir || !statOf(path.join(gitDir, 'HEAD'))) return null
+    const log = readInside(gitDir, 'logs/HEAD', { last: 4096 })
+    const lastWork = Number(/> (\d{1,12}) [+-]\d{4}(?:\t|$)/.exec(log.ok ? log.text.trimEnd().split('\n').at(-1) : '')?.[1] ?? 0) * 1000
+    return { top, common: commonOf(gitDir), wt: worktreeId(top), worktrees: [{ path: top }], lastWork }
+  } catch (e) {
+    if (e.code === 'UNSAFE_CONFIG') return null
+    throw e
+  }
+}
+
+const worktreeId = folder => crypto.createHash('sha256').update(folder).digest('hex').slice(0, 8)
 const shortBranch = ref => ref && ref.replace(/^refs\/heads\//, '')
 
 // placeOf, with the codes of openRepo.
@@ -634,7 +652,7 @@ function parseWorktrees(text, { common, top, gitDir, settings }) {
     if (!facts.has('branch') && !facts.has('detached')) throw fail('UNSAFE_CONFIG', 'a branch cannot be read', 'broken-ref')
     out.push({
       path: shown,
-      id: crypto.createHash('sha256').update(shown).digest('hex').slice(0, 8),
+      id: worktreeId(shown),
       head: head && !/^0+$/.test(head) ? head : null,
       branch: shortBranch(facts.get('branch') ?? null),
       detached: facts.has('detached'),

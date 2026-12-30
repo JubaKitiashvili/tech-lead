@@ -1,0 +1,99 @@
+// scripts/lib/doctor/projects.mjs
+// All repositories of this computer that the owner works on with Claude Code: the background look at them, and the
+// list of `all`. Each is scanned by a process of its own, so that one that hangs or fails holds up no other.
+//
+// repo: where we are, or null; the state may not lie in it.
+// knownProjects({env, now, repo}) -> [{dir, common, notes?}]: one for each repository, from the project lists of all Claude
+//   profiles and from what the doctor has seen before. dir: its main working folder, or one that is known. notes: from openMachine
+// refresh({env, now, repo, budgetMs, look}) -> Promise<{state: 'ok', looked, failed, left} | {state: 'ok', busy: true}>: a quick look at each, the
+//   oldest first, one after another. busy: another process is at it
+// overview({env, now, repo, limitMs, look}) -> Promise<{projects: [Row], not_looked}>: first a quick look at those whose last one is over a day old.
+//   Row = {name, path?, urgent, to_look, important, convenient, last_look, last_full, reminder?: 'off'}, worst first; the times are days.
+//   not_looked: how many are known by name only, because no scan of them came to an end
+// look(dir, env) -> Promise<boolean>: for the tests
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { runOwn } from './exec.mjs'
+import { nearby } from './git-read.mjs'
+import { listInside, readOwners } from './read.mjs'
+import { overallOf, REFRESH_MS } from './remind.mjs'
+import { cleanPath } from './secrets.mjs'
+import { hash16, openMachine } from './state.mjs'
+
+const DOCTOR = fileURLToPath(new URL('../../doctor.mjs', import.meta.url))
+const LOOK_MS = 15000
+const BUDGET_MS = 5 * 60 * 1000
+const AT_ONCE = 3
+const MAX_FILE = 64 * 1024 * 1024
+const PROFILES = ['Library', 'Application Support', 'orca', 'claude-profiles']
+
+const orNull = look => { try { return look() } catch { return null } }
+
+function listed(env) {
+  const home = env.HOME || os.homedir(), profiles = path.join(home, ...PROFILES)
+  const dirs = [home, env.CLAUDE_CONFIG_DIR, ...(listInside(profiles).names ?? []).map(name => path.join(profiles, name, 'home'))].filter(Boolean)
+  return dirs.flatMap(dir => {
+    const { ok, text } = readOwners(dir, '.claude.json', { max: MAX_FILE })
+    return (ok && orNull(() => Object.keys(JSON.parse(text).projects))) || []
+  }).filter(dir => path.isAbsolute(dir))
+}
+
+export function knownProjects({ env, now, repo }) {
+  const byCommon = new Map(), seen = openMachine({ env, now, repo }).repos(), notesOf = new Map(seen.map(({ key, notes }) => [key, notes]))
+  const add = place => {
+    if (!place) return
+    // The main working folder stands above its `.git`; a repository without one is known by a worktree.
+    const main = path.basename(place.common) === '.git' ? nearby(path.dirname(place.common)) : null
+    const dir = main?.common === place.common ? main.top : place.top, old = byCommon.get(place.common)
+    byCommon.set(place.common, { common: place.common, dir: old?.dir ?? dir, notes: notesOf.get(hash16(place.common)) })
+  }
+  for (const { common, notes } of seen) {
+    if (!common) continue // the project lists may still name it
+    const tops = orNull(() => [...notes.read().values()].map(summary => summary.top)) ?? []
+    add([path.dirname(common), ...tops].map(dir => nearby(dir)).find(place => place?.common === common))
+  }
+  for (const dir of new Set(listed(env))) add(nearby(dir))
+  return [...byCommon.values()]
+}
+
+// Nobody reads the answer of this scan, so it does not count as told (--background).
+const lookAt = (dir, env) => runOwn(DOCTOR, ['scan', '--quick', '--offline', '--background', '--dir', dir], { env, timeoutMs: LOOK_MS })
+
+const lastLook = (project, now) => { const at = project.notes && orNull(() => overallOf(project.notes, now))?.quickAt; return at ? Date.parse(at) : 0 }
+const oldestFirst = (projects, now) => projects.map(project => ({ project, at: lastLook(project, now) })).sort((a, b) => a.at - b.at)
+
+export async function refresh({ env, now, repo, budgetMs = BUDGET_MS, look = lookAt }) {
+  const machine = openMachine({ env, now, repo }), release = machine.claim(budgetMs + 2 * LOOK_MS)
+  if (!release) return { state: 'ok', busy: true }
+  try {
+    // Before the work, so that a refresh that always fails is not begun with every session.
+    machine.note('refresh', true)
+    const end = Date.now() + budgetMs, todo = oldestFirst(knownProjects({ env, now, repo }), now)
+    let looked = 0, failed = 0
+    for (const { project } of todo) {
+      if (Date.now() >= end) break
+      if (await look(project.dir, env)) looked++
+      else failed++
+    }
+    return { state: 'ok', looked, failed, left: todo.length - looked - failed }
+  } finally { release() }
+}
+
+export async function overview({ env, now, repo, limitMs = 50000, look = lookAt }) {
+  const end = Date.now() + limitMs - LOOK_MS, todo = oldestFirst(knownProjects({ env, now, repo }), now).filter(({ at }) => now - at > REFRESH_MS)
+  const worker = async () => { while (todo.length && Date.now() < end) await look(todo.shift().project.dir, env) }
+  await Promise.all(Array.from({ length: AT_ONCE }, worker))
+
+  const day = at => at?.slice(0, 10) ?? null, rows = []
+  let notLooked = 0
+  for (const { dir, notes } of knownProjects({ env, now, repo })) {
+    const all = notes && orNull(() => overallOf(notes, now))
+    if (!all?.quickAt) { notLooked++; continue }
+    const { name, urgent, look: toLook, important, convenient, quickAt, fullAt } = all
+    rows.push({ name, ...(cleanPath(dir) === dir && { path: dir }), urgent, to_look: toLook, important, convenient, last_look: day(quickAt), last_full: day(fullAt), ...(notes.isOff() && { reminder: 'off' }) })
+  }
+  const order = ['urgent', 'to_look', 'important', 'convenient']
+  rows.sort((a, b) => order.reduce((found, kind) => found || b[kind] - a[kind], 0) || (a.name < b.name ? -1 : 1))
+  return { projects: rows, not_looked: notLooked }
+}

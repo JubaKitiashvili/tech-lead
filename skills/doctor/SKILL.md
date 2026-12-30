@@ -1,7 +1,7 @@
 ---
 name: doctor
 description: This skill should be used when the user invokes "/tech-lead:doctor", or asks for a health check of the current project ("give this project a check-up", "is anything risky lying around in this repo"), for secrets saved where they should not be ("did I leave a key somewhere in this repo"), or for work that exists only on this machine ("what would I lose if this disk died"). It reads the project without changing it and prints one short ranked list with the next step for each item. Not for a security review of a diff or a branch (security-review), an error or a failing test, a question about a library, or a check of the Claude Code setup itself (the built-in /doctor).
-argument-hint: "[security|work]"
+argument-hint: "[security|work|all|snooze <id> <days>|accept <id>|off|on]"
 effort: high
 disallowed-tools: Agent Workflow AskUserQuestion
 metadata:
@@ -59,7 +59,8 @@ It takes up to a minute. The arguments of the skill decide what you add:
 |---|---|
 | none | Both groups, as above |
 | `security`, `work` | Add the word: `scan security` |
-| `fix`, the bare word `all`, `snooze`, `accept`, `off`, `on`, `connections`, `instructions`, `database`, `versions` | Say that it comes in a later release and that `security` and `work` exist today. Run nothing |
+| the bare word `all`, `snooze`, `accept`, `off`, `on` | No scan. Do what `other-commands.md` beside this file says, and nothing else here |
+| `fix`, `connections`, `instructions`, `database`, `versions` | Say that it comes in a later release and that `security` and `work` exist today. Run nothing |
 | a folder | Add `--dir '<folder>'`, as an absolute path |
 | a question or a sentence | Add the group it is about, or none |
 
@@ -144,7 +145,8 @@ has nothing in it:
    them not re-checked. Say "show all" to see them."
 4. **Dismissed now:** one line with the number and the reason, so that the user
    can object.
-5. **`collapsed`** in one line.
+5. **`collapsed`** in one line, and `snoozed` in one more when it is over 0: how many
+   items are put away for a time.
 6. **NEEDS YOU:** each entry of `needs_you` with its `fix`. This part was not
    checked, so never call it fine.
 7. **`not_available`** in one line, with a `fix` where there is one.
@@ -331,7 +333,9 @@ file.
 - It does not read the code for vulnerabilities. That is `/security-review` for
   a branch and Claude Security for the whole repository.
 - "Pushed" and "not pushed" are as far as this clone knows, without a fetch.
-- It sees one repository. Secrets are looked for in the working files of this
+- The line at the start of a session and `all` come from a look at files and git
+  only, at most once a day, without `gitleaks`, GitHub or the package registries.
+- A scan sees one repository. Secrets are looked for in the working files of this
   worktree only, old uncommitted changes in every worktree.
 
 ## Troubleshooting
@@ -349,7 +353,8 @@ says to run it again. Do not look through the project by hand instead.
 | `bad-state-root` | The folder for the doctor's own records cannot be used; `detail` says why. `TECH_LEAD_STATE` can name another one, outside every project |
 | `corrupt-state`, `state-unreadable` | `detail` names the file. After a yes, move it aside, do not delete it: it can hold earlier verdicts. Then scan again |
 | `changed` | Only from `judge`: see step 2 |
-| `usage`, `bad-judgement`, `bad-reason`, `unknown-id` | The call was wrong. Correct it and run it once more |
+| `bad-days` | `detail` has the limit. Give it to the user, who picks another number |
+| `usage`, `bad-judgement`, `bad-reason`, `unknown-id` | The call was wrong. Correct it and run it once more. An id that the user gave and that is unknown: say so, and that a new scan shows today's ids |
 | `timeout` | Try once more, then with one group |
 | `bad-now`, `io`, `internal` | A fault on this computer or in the program. Give the `detail` |
 

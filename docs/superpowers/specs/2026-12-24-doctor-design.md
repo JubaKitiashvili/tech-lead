@@ -111,7 +111,9 @@ A line is due when:
   over 30 days old, or it never had one;
 - another project has an urgent item: one short addition, its own limit.
 
-Each at most once every 8 hours. `TECH_LEAD_DOCTOR=off` turns the hook off
+The urgent line at most once every 8 hours, the full check that is due once every
+7 days, other projects once every 24 hours (changed in stage 2: every 8 hours
+would have repeated the same advice all day). `TECH_LEAD_DOCTOR=off` turns the hook off
 for evals, loop firings and nested runs; plugin hooks do load in evals.
 
 #### Where the line appears
