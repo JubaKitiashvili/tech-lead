@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: ordinary-goes-on
+description: An ordinary goal in two subsystems is done by the lead itself, with no plan stop and no agent.
+tags: [behaviour]
+context:
+  scaffold_script: fixture.sh
+execution:
+  max_turns: 40
+  timeout_seconds: 900
+  allowed_tools: [Skill, Read, Glob, Grep, Agent, Edit, Write]

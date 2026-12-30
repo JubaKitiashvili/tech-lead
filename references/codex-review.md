@@ -6,12 +6,14 @@ bugs; the README has the numbers.
 
 ## When
 
-- Every diff that gets a review: a `high` task's, the final diff of a run, the
-  commit of `/tech-lead:quick`, and one the user asks about. A diff Codex has
-  already read needs no second reading.
-- On a `high` task, in quick too, start `/code-review high <from sha>..<head
-  sha>` at the same time, once, as the second look: it found important problems
-  that Codex missed. The later rounds are Codex's alone.
+- Every diff that gets a review: a `high` task's, in `/tech-lead:quick` too, the
+  final diff of a large goal, and one the user asks about. An ordinary goal or
+  commit gets none: the lead checks its own work. A diff Codex has already read
+  needs no second reading.
+- Codex is the only reviewer, on a `high` task too. Only when the user asks for
+  both, start `/code-review high <from sha>..<head
+  sha>` at the same time, once, as the second look. The later rounds are
+  Codex's alone.
 - Not in `/tech-lead:loop`, which is frozen.
 
 ## Without Codex
@@ -30,7 +32,7 @@ It remembers nothing either: a second round is a new run on
 closed.
 
 On a Fable session, or when `/code-review` is not offered to you as a skill, one
-Opus reviewer takes its place, as the only reviewer and as the second look:
+Opus reviewer takes its place, as the only reviewer or as the second look:
 start it with `Agent` at `high`, or `xhigh` for a `high` task, and continue it by
 its id. The brief below fits it too. Name the reviewer in the final report, and
 why it was not Codex if Codex is installed.
@@ -127,8 +129,8 @@ confident are real, and say at the end what you could not check.
   remembers nothing: a second round is a new call with the diff since the reviewed
   commit and, in the brief, every confirmed Important finding so far, the second
   look's included. Check
-  yourself that each one is closed. A pass with a second look is one round of
-  the three. Quick allows two rounds.
+  yourself that each one is closed. There are two rounds at most, in quick too;
+  a pass with a second look is one round.
 - Exit 2 is a wrong call or path: correct it and run it once more. If it comes
   again, or after any other non-zero exit, the review has failed, and the
   script has printed why: say so in the final report, and use the reviewer

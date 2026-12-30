@@ -116,23 +116,28 @@ names.
 
 ## 5 · Ship
 
-1. Review `git diff` yourself. This is ground truth: only the intended files
-   should have changed.
-2. Stage the intended paths explicitly with `git add <paths>`, including new
-   files. Then commit:
+1. Stage the intended paths explicitly with `git add <paths>`, including new
+   files. Then review `git diff --cached` and `git status` yourself. This is
+   ground truth: only the intended files should have changed. Read the request
+   again, try to break the change on each point, and fix what you find. After a
+   fix, run the checks of section 4 again, stage it, and read
+   `git diff --cached` and `git status` once more before the commit. An
+   ordinary change needs no other review.
+2. Commit:
    - message: `feat|fix|chore|refactor(<scope>): …`, with a body saying what
      changed and why;
    - end the message with the commit attribution from the system reminder,
      if there is one.
 3. **Authorization check.** If publishing is not authorized (see
    Authorization above), stop here and ask.
-4. **Have the commit reviewed** as
-   `${CLAUDE_PLUGIN_ROOT}/references/codex-review.md` says: by Codex when
-   `command -v codex` finds it and the code may go there, otherwise by
-   `/code-review`. A commit is a `high` task there when it touches auth,
-   permissions, secrets, billing, a migration, possible data loss, concurrency,
-   or an API or contract that other code depends on, when it is a second
-   attempt, or when the user wrote `deep`. If no reviewer gives a usable report,
+4. **Have the commit reviewed** when it is a `high` task or the user asked for a
+   review, as `${CLAUDE_PLUGIN_ROOT}/references/codex-review.md` says: by Codex
+   when `command -v codex` finds it and the code may go there, otherwise by
+   `/code-review`. A commit is a `high` task when it touches auth, permissions,
+   tenant scoping, secrets, billing, payments, a schema or data migration,
+   possible data loss, or concurrency (locks, queues, caches, shared state),
+   when it changes a public API or a contract that other code already depends
+   on, when it is a second attempt, or when the user wrote `deep`. If no reviewer gives a usable report,
    stop and report that without pushing. Fix an Important finding that you
    confirm in the code, run the checks again, amend the commit, and have the
    change read once more. If one is still open after
@@ -145,7 +150,7 @@ names.
    - verification: the exact commands and their results, plus the UI check
      result or "UI not checked on a device";
    - the review: who did it, what was fixed, and each finding about this diff
-     left open. A security problem that was there before goes
+     left open, or "checked by its author only". A security problem that was there before goes
      only into your report to the user, not into the PR;
    - risks and notes;
    - the PR attribution line from the system reminder, if there is one.
@@ -158,7 +163,8 @@ Report the following:
 - the feature branch, and the branch the user started on;
 - a one-line summary of the change;
 - the verification results;
-- the review: who did it, what it found, and why Codex failed if it did;
+- the review: who did it, what it found, and why Codex failed if it did, or
+  that the commit was ordinary and only you checked it;
 - anything that was not verified.
 
 Then add one line: on Claude Code v2.1.330 or later, the user can run
@@ -176,4 +182,4 @@ yourself, and leave the line out when the PR was not pushed.
 | Pushing because the skill "looked like" a PR request | Push only on `/tech-lead:quick` or an explicit request for a PR. |
 | Pushing with a failing check "to show progress" | Nothing red is committed or pushed. Stop after two fix attempts. |
 | Booting a simulator to verify UI | Only use a device that is already running. Otherwise, say so in the PR. |
-| `git add -A` | Stage only the intended paths, after reading `git diff`. |
+| `git add -A` | Stage only the intended paths, then read `git diff --cached`. |

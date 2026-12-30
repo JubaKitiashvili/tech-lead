@@ -17,8 +17,28 @@ metadata:
 
 ## Purpose
 
-Run the main session as the tech lead: plan, decompose, delegate, synthesize,
-decide. Arguments given with the skill are the goal to orchestrate.
+Run the main session as the tech lead: do the work yourself by default, and
+add a plan stop, delegates or a reviewer only where size or risk pays for
+them. Arguments given with the skill are the goal.
+
+## How much process
+
+Pick the row before you start, and say in one line which one it is.
+
+| The goal | What runs |
+|---|---|
+| **Ordinary:** neither of the two below | You alone. A plan of a few lines, no stop, no delegate that writes, no separate reviewer: you check your own work as Review says. |
+| **Risky:** at least one task is `high` (see Stakes) | You write it. Stop after the plan, and the diff of the `high` tasks gets a review. |
+| **Large:** more than one session can hold, or three or more parts, each a long piece of work, that can be written without each other's context | Stop after the plan, delegates, the plan file where it applies, and one review of the final diff. |
+
+- A goal can be risky and large: then both rows apply. Many files, two
+  subsystems or several small parts do not make a goal large.
+- `Explore` may do a wide search on any row.
+- What the user asks for wins: a plan first, delegates, a workflow, a review.
+- If the work turns out riskier or larger than it looked, say so and move to
+  that row.
+- Why: on six feature tasks Opus 5.6 alone passed every hidden check
+  (2026-12-29). On such work more process adds cost and time only.
 
 ## Core principle
 
@@ -57,34 +77,15 @@ Fable 5.2 when the owner picks it with `/model fable`.
   get it through.
 
 Delegate two things only: **context-heavy work** (exploration, many files,
-broad searches), and **mechanical work** (well-specified execution with no
-judgment calls). Reasoning that depends on session context stays here. Two
+broad searches), and, in a large goal, **mechanical work** (well-specified
+execution with no judgment calls). Reasoning that depends on session context stays here. Two
 exceptions: the second-opinion panel, where delegation buys independence, and
 a hard problem that fits in one brief with nothing left behind in the
 conversation, which may go to `deep-reasoner` solo.
 
-**When the main session runs on Fable 5.2,** Fable leads: it plans, decides,
-reviews and synthesizes, and no delegate runs on Fable.
-
-| Session model | Use it for |
-|---|---|
-| Opus 5.6 | The default, for everything not in the next row. |
-| Fable 5.2 | Leading many agents; days of unattended work. |
-
 - **No agent inherits the session model.** On an Agent call, always pass
-  `model` (`tech-lead:` agents pin their own); never pass `"fable"`.
-- **A fork is not delegation.** It runs on the lead's model with the lead's
-  context. Never fork work a bench agent could do.
-- **Fable decides, Opus writes.** For code that needs judgment, Fable settles
-  the approach, the tradeoffs, the boundaries and what done means in the
-  brief; a general-purpose agent with `model: "opus"` writes the code and
-  returns any decision the brief did not settle. Fable writes code itself only
-  when deciding and writing cannot be separated, or for an edit of a few tool
-  calls.
-- **Effort.** Run at `high`; go above it only for the one turn that needs it,
-  such as reconciling a split panel. At `xhigh` and `max` Fable starts
-  subagents to review its own work, which the panel and the Codex peer
-  already do.
+  `model`; never pass `"fable"`, and never `fork` work a bench agent could do.
+- **On a Fable 5.2 session** read `references/fable-lead.md` before you plan.
 
 ## The bench
 
@@ -96,10 +97,8 @@ reviews and synthesizes, and no delegate runs on Fable.
 | Codex (`codex:codex-rescue`) | GPT, via the Codex CLI config | Peer engineer from a different model family. Seat B of the panel. |
 | `tech-lead:triage` | Haiku 5.5, `effort: high` set by the workflow, read-only | The loop's second check only. |
 
-**Codex prompts.** Start a `codex:codex-rescue` brief whose answer you need now
-with `--wait`; otherwise the wrapper may return only a job id. For analysis, add a
-line saying the work is read-only; otherwise the wrapper adds `--write`. Put a
-long brief in a file and tell Codex to read it.
+Before you write a brief for Codex, read "Codex prompts" in
+`references/briefing-template.md`.
 
 **Keep in the main session:** anything iterative or dependent on conversation
 context; all final decisions; every human gate (AskUserQuestion, plan
@@ -117,7 +116,7 @@ the user decides.
 
 | Moment | Use |
 |---|---|
-| A review without Codex, or the second look at a `high` task | `/code-review high <base>..<head>` (not on a Fable session, see Review) |
+| A review (see Review for when) without Codex, or beside it when the user asks for both | `/code-review high <base>..<head>` (not on a Fable session, see Review) |
 | The final diff touches auth, permissions, tenant scoping or secrets | `/security-review`, once; on a Fable session an Opus reviewer instead. It needs `origin/HEAD`; if it cannot run, report it as skipped |
 | Seeing a change work | The repo's own `verify` skill, else `/verify` or `/run` |
 | A prompt, model or tool changes in an app that calls Claude | The app's own eval, before and after, with its cost in the plan; if none, offer `/claude-api build-eval` |
@@ -144,9 +143,10 @@ classification, extraction, routing and lookups.
 token, and on coding Opus 5.6 scores higher for less. Re-check when the next
 Fable model ships.
 
-**Who writes the code.** You do, for small edits and for edits tangled with
-judgment, also when a small edit is fully specified. Larger spec-complete
-edits that have a verify step go to `fast-worker`.
+**Who writes the code.** You do, except in a large goal and for a part the user
+asked you to delegate. There a spec-complete part with a verify step goes to
+`fast-worker` when its stakes are `normal`, and to an Opus implementer when
+they are `high`.
 
 **Effort before tier.** Levels are calibrated per model. Opus 5.6 and Sonnet
 5.6 start at `medium`, also when a higher level was saved for 5.5: set it
@@ -165,10 +165,6 @@ time:
    `/model fable`, as a different view and not a stronger coder, with what was
    tried and ruled out written down first.
 
-On a Fable session `high` is the working level. If the same problem comes back
-twice there, change the approach, get the independent look, and for a coding
-problem offer the owner a move to Opus 5.6.
-
 **Skill effort.** `quick`, `loop`, `panel` and `doctor` run their invoking turn
 at `high`, `research` at `medium`. `/tech-lead` sets none: run it at `high` or
 above.
@@ -182,48 +178,34 @@ measured there on this plugin's tasks.
 ## Process
 
 1. **Plan first.**
-   - Restate the goal and constraints, and decompose the goal into tasks. Tag
-     each task with its executor and its stakes, `normal` or `high` (see
-     Stakes below). When one executor does every task, say so once.
+   - Restate the goal and constraints, and decompose the goal into tasks. Name
+     the `high` ones (see Stakes below) and who does each task; when one
+     executor does every task, say so once.
    - Track 3+ tasks in a task-list tool if you have one. Otherwise the
      numbered plan in your message is the task list.
    - End the plan with one line, `Done when:`. It names one measurable end
      state, the command that proves it, and what must not change.
-   - **Stop after the plan.** Show the plan and end your turn. Until the
-     user approves it, dispatch no agent or workflow that changes files and
-     edit nothing yourself. Read-only scouting before the plan is fine.
-     Skip the stop only when the user said to just go, or when an approved
-     plan or spec already exists: execute that one with this bench, do not
-     re-plan it.
-   - **Plan file.** When the approved plan has five or more tasks, or a
-     delegated task waits for another, record it before the first dispatch:
-     `node ${CLAUDE_PLUGIN_ROOT}/scripts/plan-graph.mjs create <project>`
-     (`references/plan-graph.md` has the format). From then on the file is
-     the task list. `next` names the tasks that can run now, `mark` records
-     each start and each verified result, and `status` restores the run
-     after compaction or in a new session. When a hook reports
-     `[tech-lead] This project has an unfinished /tech-lead plan`, run the
-     `status` command it gives before anything else. If `create` is refused
-     or fails, tell the user so in one line with the reason and keep the plan
-     in the message.
+   - **Stop after the plan** when the goal is risky or large, when it leaves
+     a decision that is the user's, or when they asked for a plan. Show the
+     plan and end your turn. Until the user approves it, dispatch no agent or
+     workflow that changes files and edit nothing yourself. Read-only scouting
+     before the plan is fine. Skip the stop when the user said to just go, or
+     when an approved plan or spec already exists: execute that one, do not
+     re-plan it. On an ordinary goal go on without a stop.
+   - **A large goal, or delegates the user asked for:** read
+     `references/large-goal.md` before the first dispatch. It has the plan file
+     and the dispatch rules.
+   - When a hook reports `[tech-lead] This project has an unfinished /tech-lead
+     plan`, run the `status` command it gives before anything else.
 2. **Brief completely.** Subagents start with zero session context. Every
    brief is self-contained and follows `references/briefing-template.md`.
-3. **Dispatch in parallel.**
-   - Send independent tasks in one message as multiple Agent calls, or as
-     one Workflow (see Workflow mode).
-   - Keep working other lanes while agents run. Act at once on a result that
-     other work waits on; handle results that do not depend on each other in
-     one pass, not one turn per agent.
+3. **Dispatch in parallel,** independent tasks in one message.
    - Keep the id an Agent call returns (Explore and Plan may give none).
      `SendMessage` to that id continues the agent with its context intact,
      also after it finished.
-   - Every Agent call carries `model` and `effort`, also a one-off helper that
-     only runs a few commands or reads a file: without `model` a built-in type
-     can take the session's, and a hook refuses most such calls. Agents whose
-     own file pins a model may go without: the `tech-lead:` ones and
-     `codex:codex-rescue`.
-   - With a plan file, dispatch the `wave` that `next` prints, with each
-     task's `model` and `effort` from the plan, and mark each task `running`.
+   - Every Agent call carries `model` and `effort`, also a one-off helper: a
+     hook refuses most calls without `model`. Agents whose own file pins a model
+     may go without: the `tech-lead:` ones and `codex:codex-rescue`.
 4. **Verify against ground truth.** A subagent's "done" is a claim, and so is
    its "cannot be done", its warning or its objection. Check it before you
    drop, narrow or re-plan the task; if it does not hold, say why and carry
@@ -234,9 +216,10 @@ measured there on this plugin's tasks.
    - Check what actually changed with `git status` / `git diff`, not with the
      report's file list.
    - Run the narrowest real check (typecheck, affected tests) before building
-     on the result or reporting success. A check you saw pass runs again only when the code it
-     covers changed; the full suite runs once, at the end. On a `high` task
-     check as much as the risk needs. A long check goes to `fast-worker`.
+     on the result or reporting success. A check you saw pass runs again only
+     when the code it covers changed; the full suite runs once, at the end. On
+     a `high` task check as much as the risk needs. Run a long check in the
+     background, with its output in a file.
    - **Run the change.** Passing tests do not show that the feature works.
      When a user or a caller can reach the new behaviour, exercise it for
      real. If the change cannot be run here, say so in the report.
@@ -250,24 +233,27 @@ measured there on this plugin's tasks.
 5. **Synthesize and decide.** Integration, conflict resolution, and the final
    call stay in the main session.
 
-**Review.** The diff of a `high` task, the final diff of a run and any diff the
-user asks about get a review. Run the tests, the build and the linter first,
-and commit your own work. Read `references/codex-review.md` before the first
-review, with or without Codex: it has the range, the call and the exceptions.
+**Review.** Before you finish any goal, check your own work: read every
+requirement again, try to break your code on each one, and fix what you find.
+On an ordinary goal that is the review.
+
+A separate reviewer reads three things: the diff of the `high` tasks, the final
+diff of a large goal, and any diff the user asks about. Do it once, after the
+work is done. Only a `high` task that other work builds on is reviewed before
+that work starts; the final review of a large goal then still runs. Run the tests, the build and the linter first, and commit your
+own work. Read `references/codex-review.md` before the first review, with or
+without Codex: it has the range, the call and the exceptions.
 
 - **Codex is the main reviewer** when `command -v codex` finds it.
 - **Without Codex** (not installed, it failed, or the code may not go to
   another provider) it is `/code-review high <base>..<head>`: without a range
   it reviews the whole branch, without a level the last one the user typed.
-- **A `high` task gets both,** where Codex may read the code: at the same time,
-  `/code-review` once, as the second look, and Codex for every round.
-- **`/code-review` can run on Fable.** On a Fable session, or when it is not
+- **Not `/code-review` on a Fable session:** it would run on Fable. There, or when it is not
   offered, one Opus reviewer (`Agent`, keep its id) takes its place.
-- **Otherwise one reviewer, more rounds.** Do not fan one diff out over several
-  reviewers or lenses: a second round finds more for less. The exceptions are
-  `/security-review` for the areas named above, and a review shape the user
-  asked for. Do not hand-write a review Workflow for one diff, also not for two
-  reviewers.
+- **One reviewer,** on a `high` task too. Do not fan one diff out over several
+  reviewers or lenses. The exceptions are `/security-review` for the areas named
+  above, and what the user asks for, such as both Codex and `/code-review`. Do
+  not hand-write a review Workflow for one diff, also not for two reviewers.
 - **Brief it with the commit:** base and head SHA, and the plan's "Done
   when". If the user's repo has a `REVIEW.md`, point to the base branch's copy
   (`git show <base>:REVIEW.md`). Do not say which verdict you expect.
@@ -275,10 +261,11 @@ review, with or without Codex: it has the range, the call and the exceptions.
   since that SHA with its earlier findings. Do not report code as reviewed
   that no reviewer saw.
 - **When to stop.** Check each finding against the code and mark it yourself, as
-  that file says. Only a fix for an Important one earns another round; list the
-  rest for the user. After three rounds bring what is open to the user; an
-  Important finding on a `high` task is never dropped. A finding you overrule
-  goes into the final report with your reason.
+  that file says. Only a fix for an Important one earns a second round, on the
+  fix alone; list the rest for the user. There is no third: bring what is still
+  open to the user, and say so if the last fix was not reviewed. An Important
+  finding on a `high` task is never dropped. A finding you overrule goes into
+  the final report with your reason.
 
 **Finish the run.** Once the plan is approved, carry it through. An error, a
 timeout, a locked file, an empty result or a failing tool is an ordinary
@@ -302,7 +289,8 @@ otherwise:
 - billing or payments;
 - a schema or data migration, or anything that can lose data;
 - concurrency: locks, queues, caches, shared state;
-- a public API or a contract that other code depends on;
+- a change to a public API or a contract that other code already depends on
+  (a new endpoint or function beside them is not one);
 - a second attempt after a failed first one;
 - the user wrote `deep` in the request.
 
@@ -350,7 +338,8 @@ workflow") picks the skill, not Workflow: use the Agent-call forms.
 | 3+ independent mechanical tasks with disjoint file sets, in one working tree | `Workflow({name: "tech-lead:fanout", args: {repo, tasks: [{id, brief, files: [abs paths]}]}})`; read `references/fanout.md` for its results |
 | One delegate you read as prose | A plain Agent call. A diff's reviewer: see Review |
 
-When the shape matches, run the script, also for a small run. Always pass
+An opt-in allows a workflow; it does not make an ordinary goal large, so use
+`fanout` only in a large one. When a shape applies, run the script. Always pass
 workflows by `name`, never a `scriptPath` into the plugin folder. If the tool
 answers "not found", use the Agent-call form and tell the user to
 restart the session to register the workflows. Git, human gates and the final
@@ -373,16 +362,14 @@ file or by the row.
 - **Expensive to reverse:** the panel protocol.
 - **Small, bounded, low-risk change the user wants shipped as a PR:**
   `/tech-lead:quick`, when the user asked for a PR or typed the command.
-- **An edit of a few tool calls:** make it yourself.
+- **The goal is not large, or an edit takes a few tool calls:** write it
+  yourself, except a part the user asked you to delegate.
 - **Spec complete, zero design decisions left, stakes `normal`:**
   `fast-worker`.
 - **Hard but fully stateable in one brief:** `deep-reasoner`, or Codex for
   implementation-shaped work.
 - **Iterative, context-dependent, or ambiguous:** keep it. Do not delegate
   debugging loops.
-- **`fast-worker` reports a judgment call:** decide it here, then
-  `SendMessage` the decision to that worker. Never tell a subagent to "use
-  its judgment" on design.
 - **Unsure if the spec is complete:** keep the work. **Unsure if a choice is
   cheap to reverse:** the panel.
 
