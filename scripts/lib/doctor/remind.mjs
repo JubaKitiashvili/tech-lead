@@ -33,9 +33,10 @@ const orNull = look => { try { return look() } catch { return null } }
 const kindOf = f => (f.cls === 'urgent' && (f.was ?? f.status) !== 'confirmed' ? 'look' : f.cls)
 
 export function summariesOf(findings, { repo, now, before, isQuick, isFull }) {
-  const all = joinSameSecret(findings, { isAll: true }), main = repo.worktrees.find(w => w.main)?.path ?? repo.top, at = new Date(now).toISOString()
+  const main = repo.worktrees.find(w => w.main)?.path ?? repo.top, at = new Date(now).toISOString()
   const named = { name: path.basename(cleanPath(main, Infinity)).slice(0, 200), top: cleanPath(repo.top, Infinity), quickAt: isQuick ? at : before?.quickAt ?? null, fullAt: isFull ? at : before?.fullAt ?? null }
-  const [machine, project] = [true, false].map(isMachine => ({ v: 1, ...named, ...countedOf(all.filter(f => (f.scope === 'machine') === isMachine)) }))
+  // Parted before a key becomes one item: one that is in both must not count only for the computer.
+  const [machine, project] = [true, false].map(isMachine => ({ v: 1, ...named, ...countedOf(joinSameSecret(findings.filter(f => (f.scope === 'machine') === isMachine), { isAll: true })) }))
   return { project, machine }
 }
 

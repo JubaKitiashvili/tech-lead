@@ -47,8 +47,8 @@
 //        -> {state:'ok', reminder: 'on'|'off', where: 'project'|'all'}. off all also ends the daily look at all projects
 //        Refused as `changed` when it is not what stood in the last report: then something was found that the owner has not seen
 //   all  -> {state:'ok', this_computer, projects, not_looked}: every known repository, worst first (lib/doctor/projects.mjs). Up to 50 s
-//   refresh -> {state:'ok', looked, failed, left} or {state:'ok', busy: true}: the daily look, started by scripts/hooks/doctor-line.mjs
-// --dir is any folder of the project; without it, the working folder. The state is in
+//   refresh [--dir <path>] -> {state:'ok', looked, failed, left} or {state:'ok', busy: true}: the daily look, started by scripts/hooks/doctor-line.mjs
+// --dir is any folder of the project, for refresh the folder of the session; without it, the working folder. The state is in
 // <TECH_LEAD_STATE, else ~/.local/state>/tech-lead/doctor. The clock is TECH_LEAD_NOW when set (a
 // four-digit-year ISO-8601 UTC instant), else the real one; the time limits are always real time.
 import fs from 'node:fs'
@@ -71,7 +71,7 @@ import { isIsoInstant } from './lib/plan-graph.mjs'
 
 const USAGE = 'usage: doctor.mjs scan [security|work]... [--dir <path>] [--quick] [--offline] [--all] [--allow-npm-names]' +
   ' | judge [--dir <path>] --json <list of judgements> | snooze <id> <days> | accept <id> [<reason>] | off [all] | on [all] | all'
-const FLAGS = { scan: ['dir', 'quick', 'offline', 'all', 'allow-npm-names', 'background'], judge: ['dir', 'json'], snooze: ['dir'], accept: ['dir'], off: ['dir'], on: ['dir'], all: [], refresh: [] }
+const FLAGS = { scan: ['dir', 'quick', 'offline', 'all', 'allow-npm-names', 'background'], judge: ['dir', 'json'], snooze: ['dir'], accept: ['dir'], off: ['dir'], on: ['dir'], all: [], refresh: ['dir'] }
 // How many words each may have beside its flags; those of scan are its groups.
 const WORDS = { snooze: [2, 2], accept: [1, 2], off: [0, 1], on: [0, 1] }
 const WITH_VALUE = new Set(['dir', 'json'])
@@ -157,15 +157,15 @@ const COMMANDS = {
 
   off: async ({ opts, words }, env, now) => setReminder(words, opts, env, now, true),
   on: async ({ opts, words }, env, now) => setReminder(words, opts, env, now, false),
-  all: async (_, env, now, { look }) => ({ state: 'ok', ...await overview({ env, now, repo: nearby('.'), look }) }),
-  refresh: async (_, env, now, { look }) => refresh({ env, now, repo: nearby('.'), look }),
+  all: async (_, env, now, { look }) => ({ state: 'ok', ...await overview({ env, now, dir: path.resolve('.'), look }) }),
+  refresh: async ({ opts }, env, now, { look }) => refresh({ env, now, dir: path.resolve(opts.dir ?? '.'), look }),
 }
 
 const projectOf = (opts, env, now, checks, limitMs) => openProject(opts.dir ?? '.', { env, now, deadline: Date.now() + limitMs, order: checks.map(check => check.id) })
 
 // The saved item that the owner names by its id alone, with the findings that it stands for.
 function savedItem(store, id) {
-  const item = joinSameSecret(store.list({ dismissed: true }), { isAll: true }).find(f => f.id === id)
+  const item = joinSameSecret(store.list({ dismissed: true }), { isAll: true }).find(f => f.id === id || f.members?.some(member => member.id === id)) // the report may name another place first
   if (!item) throw Object.assign(new Error('unknown id'), { code: 'UNKNOWN_ID', detail: 'no saved item of this project has this id' })
   if (store.shownRev(id) !== item.rev) throw Object.assign(new Error('changed'), { code: 'CHANGED', detail: `${id} is not what the last report showed; scan again and look at it first` })
   return { cls: item.cls, text: item.text, members: (item.members ?? [item]).map(({ id: own, rev }) => ({ id: own, rev })) }
@@ -173,12 +173,13 @@ function savedItem(store, id) {
 
 // For the reminder, which reads nothing else. A scan of one group alone says nothing about when the project was looked at.
 function summarize({ repo, store }, now, { isQuick = false, isFull = false } = {}) {
-  const known = store.summary.read(), alive = repo.worktrees.map(w => w.id)
+  const alive = repo.worktrees.map(w => w.id)
   // Most of what is found belongs to all worktrees, so a verdict changes what the others have to say too.
   for (const { id, path: top } of repo.worktrees) {
     const isHere = top === repo.top
-    if (!isHere && !known.has(id)) continue
-    const { project, machine } = summariesOf(store.list({ dismissed: true, of: id }), { repo: { ...repo, top }, now, before: known.get(id), isQuick: isHere && isQuick, isFull: isHere && isFull })
+    if (!isHere && !store.summary.read().has(id)) continue
+    const findings = store.list({ dismissed: true, of: id }), before = store.summary.read().get(id) // read late: another scan may be at it
+    const { project, machine } = summariesOf(findings, { repo: { ...repo, top }, now, before, isQuick: isHere && isQuick, isFull: isHere && isFull })
     store.summary.save(id, project, alive)
     if (isHere) store.machineSummary.save(MACHINE, machine, [MACHINE])
   }

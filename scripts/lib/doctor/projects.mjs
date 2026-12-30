@@ -5,9 +5,10 @@
 // repo: where we are, or null; the state may not lie in it.
 // knownProjects({env, now, repo}) -> [{dir, common, tops, notes?}]: one for each repository, from the project lists of all Claude
 //   profiles and from what the doctor has seen before. dir: its main working folder, or one that is known. tops: all folders of it that are known. notes: from openMachine
-// refresh({env, now, repo, budgetMs, look}) -> Promise<{state: 'ok', looked, failed, left} | {state: 'ok', busy: true}>: a quick look at each, the
+// dir: the folder of the session, from which this was started.
+// refresh({env, now, dir, budgetMs, look}) -> Promise<{state: 'ok', looked, failed, left} | {state: 'ok', busy: true}>: a quick look at each, the
 //   oldest first, one after another. busy: another process is at it
-// overview({env, now, repo, limitMs, look}) -> Promise<{this_computer, projects: [Row], not_looked}>: first a quick look at those whose last one is over a day old.
+// overview({env, now, dir, limitMs, look}) -> Promise<{this_computer, projects: [Row], not_looked}>: first a quick look at those whose last one is over a day old.
 //   this_computer: the four counts of what belongs to no project, such as the settings of the user.
 //   Row = {name, path?, urgent, to_look, important, convenient, last_look, last_full, old?: true, reminder?: 'off'}, worst first; the times are days.
 //   old: the look now came to no end, so the numbers are those of last_look.
@@ -16,9 +17,9 @@
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { cleanPath as cleanSearchPath, runOwn } from './exec.mjs'
+import { cleanPath as cleanSearchPath, isInside, runOwn } from './exec.mjs'
 import { nearby } from './git-read.mjs'
-import { listInside, readOwners } from './read.mjs'
+import { listInside, readOwners, statInside } from './read.mjs'
 import { machineCounts, overallOf, REFRESH_MS } from './remind.mjs'
 import { cleanPath } from './secrets.mjs'
 import { hash16, openMachine } from './state.mjs'
@@ -62,20 +63,25 @@ export function knownProjects({ env, now, repo }) {
 // Nobody reads the answer of this scan, so it does not count as told (--background).
 const lookAt = (dir, env) => runOwn(DOCTOR, ['scan', '--quick', '--offline', '--background', '--dir', dir], { env, timeoutMs: LOOK_MS })
 
-// A project can put a folder of its own into the owner's PATH. A scan leaves out those of the project it looks at; here the
-// folders of all others go too, because the session that started this may stand in one of them.
-const cleanEnv = ({ NODE_OPTIONS: _, ...env }, projects, repo) => ({ ...env, PATH: cleanSearchPath(env.PATH, [...new Set([...projects.flatMap(({ tops }) => tops), ...(repo ? [repo.top] : [])])]) })
+// A folder in the owner's PATH can belong to a project. A scan leaves out those of the project it looks at; here all folders go
+// that the owner works in, repositories or not, and the one of the session that started this (dir). Not the home folder or one
+// above it, which hold the owner's own programs, and none that cannot be looked at: isInside would take every program for its own.
+function cleanEnv({ NODE_OPTIONS: _, ...env }, projects, dir) {
+  const home = env.HOME || os.homedir()
+  const roots = new Set([...projects.flatMap(({ tops }) => tops), ...listed(env), ...[dir, nearby(dir)?.top].filter(Boolean)])
+  return { ...env, PATH: cleanSearchPath(env.PATH, [...roots].filter(root => !isInside(home, [root]) && statInside(root, '')?.kind === 'dir')) }
+}
 
 const lastLook = (project, now) => { const at = project.notes && orNull(() => overallOf(project.notes, now))?.quickAt; return at ? Date.parse(at) : 0 }
 const oldestFirst = (projects, now) => projects.map(project => ({ project, at: lastLook(project, now) })).sort((a, b) => a.at - b.at)
 
-export async function refresh({ env, now, repo, budgetMs = BUDGET_MS, look = lookAt }) {
-  const machine = openMachine({ env, now, repo }), release = machine.claim(budgetMs + 2 * LOOK_MS)
+export async function refresh({ env, now, dir, budgetMs = BUDGET_MS, look = lookAt }) {
+  const repo = nearby(dir), machine = openMachine({ env, now, repo }), release = machine.claim(budgetMs + 2 * LOOK_MS)
   if (!release) return { state: 'ok', busy: true }
   try {
     // Before the work, so that a refresh that always fails is not begun with every session.
     machine.note('refresh', true)
-    const end = Date.now() + budgetMs, projects = knownProjects({ env, now, repo }), todo = oldestFirst(projects, now), clean = cleanEnv(env, projects, repo)
+    const end = Date.now() + budgetMs, projects = knownProjects({ env, now, repo }), todo = oldestFirst(projects, now), clean = cleanEnv(env, projects, dir)
     let looked = 0, failed = 0
     for (const { project } of todo) {
       if (Date.now() >= end) break
@@ -86,8 +92,8 @@ export async function refresh({ env, now, repo, budgetMs = BUDGET_MS, look = loo
   } finally { release() }
 }
 
-export async function overview({ env, now, repo, limitMs = 50000, look = lookAt }) {
-  const end = Date.now() + limitMs - LOOK_MS, known = knownProjects({ env, now, repo }), clean = cleanEnv(env, known, repo), todo = oldestFirst(known, now).filter(({ at }) => now - at > REFRESH_MS)
+export async function overview({ env, now, dir: from, limitMs = 50000, look = lookAt }) {
+  const repo = nearby(from), end = Date.now() + limitMs - LOOK_MS, known = knownProjects({ env, now, repo }), clean = cleanEnv(env, known, from), todo = oldestFirst(known, now).filter(({ at }) => now - at > REFRESH_MS)
   const worker = async () => { while (todo.length && Date.now() < end) await look(todo.shift().project.dir, clean) }
   await Promise.all(Array.from({ length: AT_ONCE }, worker))
 

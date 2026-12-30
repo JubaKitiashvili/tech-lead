@@ -11,7 +11,7 @@ import { doctor, fakeCheck } from './scan-fixture.mjs'
 import { cli } from '../../scripts/doctor.mjs'
 import { finding } from '../../scripts/lib/doctor/finding.mjs'
 import { knownProjects } from '../../scripts/lib/doctor/projects.mjs'
-import { reminder } from '../../scripts/lib/doctor/remind.mjs'
+import { reminder, summariesOf } from '../../scripts/lib/doctor/remind.mjs'
 import { nearby, openRepo } from '../../scripts/lib/doctor/git-read.mjs'
 import { openMachine } from '../../scripts/lib/doctor/state.mjs'
 import { sha256Hex } from '../../scripts/lib/canonical.mjs'
@@ -133,7 +133,7 @@ test('snooze and accept refuse what does not fit, and then save nothing', async 
   assert.equal((await it.run('snooze', 'sec-00000000', '2', ...at)).reason, 'unknown-id')
   assert.equal((await it.run('accept', id, 'verified', ...at)).reason, 'bad-reason')
   assert.equal((await it.run('accept', id, 'because', ...at)).reason, 'bad-reason')
-  for (const args of [['snooze', id], ['accept'], ['off', 'here'], ['all', 'x'], ['refresh', '--dir', '/']]) assert.equal((await it.run(...args)).error, 'usage', args.join(' '))
+  for (const args of [['snooze', id], ['accept'], ['off', 'here'], ['all', 'x'], ['refresh', 'x']]) assert.equal((await it.run(...args)).error, 'usage', args.join(' '))
   assert.equal((await rowOf(it)).status, 'open')
   assert.deepEqual((await it.run('accept', id, ...at)).changed, [{ id, status: 'dismissed', cls: 'urgent', text: 'A thing in a.txt' }])
   assert.equal(it.line(), null)
@@ -256,6 +256,35 @@ test('accept and snooze refuse an item that has grown since the owner saw it', a
   assert.equal((await it.run('accept', id, '--dir', it.cwd)).state, 'ok')
 })
 
+// The same key in two places, found by two real checks: the report and the state put the places in another order.
+const KEY = `ghp_${'aB3dE5fG7h'.repeat(4).slice(0, 36)}`
+test('a key in two files: accept and snooze take the id that the report shows', async t => {
+  const { env } = fakeHome(t), r = makeRepo(t, { files: { '.mcp.json': JSON.stringify({ mcpServers: { x: { command: 'x', env: { GITHUB_TOKEN: KEY } } } }), '.env': `GITHUB_TOKEN=${KEY}\n` } })
+  const { json } = doctor(env, ['scan', '--quick', '--all', '--dir', r.dir]), item = json.items.find(i => i.seen?.places?.length)
+  assert.ok(item, JSON.stringify(json.items.map(i => [i.id, i.path])))
+  assert.equal(doctor(env, ['snooze', item.id, '3', '--dir', r.dir]).json.state, 'ok')
+  assert.equal(doctor(env, ['accept', item.id, '--dir', r.dir]).json.state, 'ok')
+})
+
+test('a key in the project and in the settings of the user counts in both places', () => {
+  const base = { check: 'c', group: 'security', rule: 'r', target: { wt: null, name: 'n' }, evidence: [h('k')], values: [{ hash: h('k') }], count: 1, text: 'x', rev: '00000000', seen: {} }
+  const { project, machine } = summariesOf([
+    { ...base, id: 'sec-00000001', path: '~/.claude.json', pathId: h('m'), scope: 'machine', cls: 'convenient', status: 'open' },
+    { ...base, id: 'sec-00000002', path: 'a.txt', pathId: h('p'), scope: 'repo', cls: 'urgent', status: 'open' },
+  ], { repo: { top: '/x', worktrees: [{ path: '/x', main: true }] }, now: START })
+  assert.deepEqual([project.look, project.convenient, machine.look, machine.convenient], [1, 0, 0, 1])
+})
+
+test('a report in one worktree does not forget what another one showed', async t => {
+  const it = setUp(t), linked = beside(it.r, 'linked')
+  it.r.git('worktree', 'add', '-q', '-b', 'side', linked)
+  it.found = [{ path: 'a.txt', cls: 'urgent' }]
+  const { id } = await rowOf(it)
+  it.found = [{ path: 'b.txt', cls: 'urgent' }]
+  await it.run('scan', '--dir', linked)
+  assert.equal((await it.run('accept', id, '--dir', it.cwd)).state, 'ok')
+})
+
 test('an accepted item that is snoozed too does not come back when the snooze ends', async t => {
   const it = setUp(t)
   it.found = [{ path: 'a.txt', cls: 'urgent' }]
@@ -306,17 +335,17 @@ test('a scan in which nothing came to an end is no look; `all` says when its num
 })
 
 test('the look at other projects uses no program of a known project, wherever PATH leads', async t => {
-  const it = setUp(t), other = makeRepo(t), bin = path.join(it.cwd, 'tools')
-  fs.mkdirSync(bin)
-  fs.writeFileSync(path.join(it.home, '.claude.json'), JSON.stringify({ projects: { [it.cwd]: {}, [other.dir]: {} } }))
-  it.env.PATH = `${bin}:${it.env.PATH}`
+  const it = setUp(t), other = makeRepo(t), dirs = [it.cwd, tempDir(t), tempDir(t)], bins = dirs.map(dir => path.join(dir, 'tools')), own = path.join(it.home, 'bin')
+  for (const bin of [...bins, own]) fs.mkdirSync(bin)
+  fs.writeFileSync(path.join(it.home, '.claude.json'), JSON.stringify({ projects: { [it.cwd]: {}, [other.dir]: {}, [dirs[1]]: {}, [it.home]: {}, '/': {} } }))
+  it.env.PATH = [...bins, own, it.env.PATH].join(':')
   it.env.NODE_OPTIONS = '--require ./x.js'
   const envs = []
   it.look = async (_, env) => { envs.push(env); return true }
-  await it.run('refresh')
-  await it.run('all')
-  assert.equal(envs.length, 4)
-  for (const env of envs) assert.deepEqual([env.PATH.split(':').includes(bin), env.PATH.length > 0, env.NODE_OPTIONS], [false, true, undefined])
+  // A repository, a listed folder without git, and the folder of the session, which no list names.
+  await it.run('refresh', '--dir', dirs[2])
+  assert.equal(envs.length, 2)
+  for (const env of envs) assert.deepEqual([bins.filter(bin => env.PATH.split(':').includes(bin)), env.PATH.split(':')[0], env.NODE_OPTIONS], [[], own, undefined])
 })
 
 // ---------------------------------------------------------------- the hook

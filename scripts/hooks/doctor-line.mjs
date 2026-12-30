@@ -18,9 +18,9 @@ import { fileURLToPath } from 'node:url'
 
 const DOCTOR = fileURLToPath(new URL('../doctor.mjs', import.meta.url))
 
-function lookAtAll(env) {
+function lookAtAll(dir, env) {
   // Output left open would hold the session until the look is over.
-  spawn(process.execPath, [DOCTOR, 'refresh'], { cwd: '/', env, detached: true, stdio: 'ignore' }).on('error', () => {}).unref()
+  spawn(process.execPath, [DOCTOR, 'refresh', '--dir', dir], { cwd: '/', env, detached: true, stdio: 'ignore' }).on('error', () => {}).unref()
 }
 
 async function main([flag, folder], env) {
@@ -35,12 +35,12 @@ async function main([flag, folder], env) {
   if (!isChat && isOrcaChat) {
     const [{ nearby }, { openMachine }] = await Promise.all([import('../lib/doctor/git-read.mjs'), import('../lib/doctor/state.mjs')])
     const machine = openMachine({ env, now, repo: nearby(dir) }), at = machine.note('refresh')
-    if (!machine.isOff() && (!at || now - Date.parse(at) >= REFRESH_MS)) lookAtAll(env)
+    if (!machine.isOff() && (!at || now - Date.parse(at) >= REFRESH_MS)) lookAtAll(dir, env)
     return
   }
   const { line, isStale } = reminder(dir, { env, now })
   if (line) process.stdout.write(isChat ? `${line}\n` : `${JSON.stringify({ systemMessage: line })}\n`)
-  if (isStale) lookAtAll(env)
+  if (isStale) lookAtAll(dir, env)
 }
 
 process.stdout.on('error', () => {})

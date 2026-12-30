@@ -83,6 +83,7 @@ import { checkedTarget, classify, CLASSES, covers, expose, finalText, joinRepeat
 import { parseRemote } from './remote.mjs'
 import { maskText } from './secrets.mjs'
 
+const MAX_REPORTED = 1000 // the newest; those of other worktrees among them
 const AS = ['confirmed', 'dismissed', 'important', 'convenient']
 const REASONS = ['verified', 'test-data', 'placeholder', 'public-by-design', 'revoked', 'not-used', 'accepted-risk', 'wrong-match']
 const WORD = /^[a-z][a-z0-9-]*$/
@@ -604,8 +605,8 @@ export function openState(repo, { env = process.env, now = Date.now(), wt, order
   const readReported = () => readRecord(reported, isReported) ?? {}
   function show(items) {
     if (!items.length) return
-    const ids = new Set(saved().map(f => f.id)), before = Object.entries(readReported()).filter(([id]) => ids.has(id))
-    replace(reported, Object.fromEntries([...before, ...items.map(({ id, rev }) => [id, rev])]))
+    const now = new Map(items.map(({ id, rev }) => [id, rev])), before = Object.entries(readReported()).filter(([id]) => !now.has(id))
+    replace(reported, Object.fromEntries([...before, ...now].slice(-MAX_REPORTED)))
   }
 
   const word = what => { if (!WORD.test(what)) throw new TypeError('state: allow takes a fixed word'); return what }
