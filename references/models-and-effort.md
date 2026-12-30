@@ -55,9 +55,9 @@ cost post (Sep 25, written before Sonnet 5.5) says to keep code edits, even
 mechanical multi-file ones, on Opus 5.5 at `low`, and to move only lookups
 down to Sonnet or Haiku. The Sonnet 5.5 material (Sep 28) places well-scoped
 coding that has a check on Sonnet 5.5. This plugin's choice since 2026-12-29: the lead writes everything
-unless the goal is large, because a brief and a report cost more than the edit;
-in a large goal spec-complete parts that have a verify step go to
-`fast-worker` on Sonnet. On a Fable session, see `fable-lead.md`.
+unless the goal is large or the user asks for a delegate, because a brief and a
+report cost more than the edit; there, spec-complete `normal` parts that have a
+verify step go to `fast-worker` on Sonnet. On a Fable session, see `fable-lead.md`.
 A `high` task does not go to Sonnet because of risk, not because of its coding
 score: in 103 replays that Anthropic chose for past misbehaviour, Sonnet 5.6
 took a destructive action in 32% and Opus 5.6 in 16%. These are not base rates.

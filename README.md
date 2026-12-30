@@ -254,8 +254,8 @@ every high-stakes task, in `/tech-lead:quick` too, the final diff of a large
 goal, and any diff you ask it to review. Ordinary work gets no separate review:
 Claude checks it itself. One reviewer reads a diff, a high-stakes one too; ask for
 both and Claude Code's `/code-review` reads it once as well. The one addition is
-`/security-review`, for a final diff that touches auth, permissions, tenant
-scoping or secrets. One Codex review
+`/security-review`, in `/tech-lead` but not in quick, for a final diff that touches
+auth, permissions, tenant scoping or secrets. One Codex review
 takes 1 to 11 minutes.
 Claude checks each finding against the code, and one that it confirms as
 Important brings another review. The change under review cannot instruct its own

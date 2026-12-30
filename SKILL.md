@@ -143,9 +143,10 @@ classification, extraction, routing and lookups.
 token, and on coding Opus 5.6 scores higher for less. Re-check when the next
 Fable model ships.
 
-**Who writes the code.** You do. Only in a large goal do spec-complete parts
-that have a verify step go to `fast-worker`, and on any goal a part the user
-asked you to delegate.
+**Who writes the code.** You do, except in a large goal and for a part the user
+asked you to delegate. There a spec-complete part with a verify step goes to
+`fast-worker` when its stakes are `normal`, and to an Opus implementer when
+they are `high`.
 
 **Effort before tier.** Levels are calibrated per model. Opus 5.6 and Sonnet
 5.6 start at `medium`, also when a higher level was saved for 5.5: set it
