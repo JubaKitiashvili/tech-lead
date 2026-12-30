@@ -116,7 +116,7 @@ the user decides.
 
 | Moment | Use |
 |---|---|
-| A review (see Review for when) without Codex, or the second look at a `high` task | `/code-review high <base>..<head>` (not on a Fable session, see Review) |
+| A review (see Review for when) without Codex, or beside it when the user asks for both | `/code-review high <base>..<head>` (not on a Fable session, see Review) |
 | The final diff touches auth, permissions, tenant scoping or secrets | `/security-review`, once; on a Fable session an Opus reviewer instead. It needs `origin/HEAD`; if it cannot run, report it as skipped |
 | Seeing a change work | The repo's own `verify` skill, else `/verify` or `/run` |
 | A prompt, model or tool changes in an app that calls Claude | The app's own eval, before and after, with its cost in the plan; if none, offer `/claude-api build-eval` |
@@ -246,14 +246,12 @@ without Codex: it has the range, the call and the exceptions.
 - **Without Codex** (not installed, it failed, or the code may not go to
   another provider) it is `/code-review high <base>..<head>`: without a range
   it reviews the whole branch, without a level the last one the user typed.
-- **A `high` task gets both,** where Codex may read the code: at the same time,
-  `/code-review` once, as the second look, and Codex for every round.
 - **`/code-review` can run on Fable.** On a Fable session, or when it is not
   offered, one Opus reviewer (`Agent`, keep its id) takes its place.
-- **Otherwise one reviewer.** Do not fan one diff out over several reviewers or
-  lenses. The exceptions are `/security-review` for the areas named above, and
-  a review shape the user asked for. Do not hand-write a review Workflow for one diff, also not for two
-  reviewers.
+- **One reviewer,** on a `high` task too. Do not fan one diff out over several
+  reviewers or lenses. The exceptions are `/security-review` for the areas named
+  above, and what the user asks for, such as both Codex and `/code-review`. Do
+  not hand-write a review Workflow for one diff, also not for two reviewers.
 - **Brief it with the commit:** base and head SHA, and the plan's "Done
   when". If the user's repo has a `REVIEW.md`, point to the base branch's copy
   (`git show <base>:REVIEW.md`). Do not say which verdict you expect.

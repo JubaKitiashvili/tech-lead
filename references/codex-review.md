@@ -10,9 +10,10 @@ bugs; the README has the numbers.
   final diff of a large goal, and one the user asks about. An ordinary goal or
   commit gets none: the lead checks its own work. A diff Codex has already read
   needs no second reading.
-- On a `high` task, in quick too, start `/code-review high <from sha>..<head
-  sha>` at the same time, once, as the second look: it found important problems
-  that Codex missed. The later rounds are Codex's alone.
+- Codex is the only reviewer, on a `high` task too. Only when the user asks for
+  both, or for a second reviewer, start `/code-review high <from sha>..<head
+  sha>` at the same time, once, as the second look. The later rounds are
+  Codex's alone.
 - Not in `/tech-lead:loop`, which is frozen.
 
 ## Without Codex
@@ -31,7 +32,7 @@ It remembers nothing either: a second round is a new run on
 closed.
 
 On a Fable session, or when `/code-review` is not offered to you as a skill, one
-Opus reviewer takes its place, as the only reviewer and as the second look:
+Opus reviewer takes its place, as the only reviewer or as the second look:
 start it with `Agent` at `high`, or `xhigh` for a `high` task, and continue it by
 its id. The brief below fits it too. Name the reviewer in the final report, and
 why it was not Codex if Codex is installed.

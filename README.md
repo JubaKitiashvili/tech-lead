@@ -56,7 +56,7 @@ and version, all on Opus 5.6. Hidden tests, 25 per task, checked the result.
 | Version | Hidden tests passed | Mean cost | Mean time |
 |---|---|---|---|
 | Claude Code without this plugin, told to check its own work before it ends | 150 of 150 | $2.30 | 10 min |
-| `/tech-lead`, with process only at risk or size | 150 of 150 | $4.20 | 21 min |
+| `/tech-lead`, with process only at risk or size, two reviewers | 150 of 150 | $4.20 | 21 min |
 | `/tech-lead` before that change | 150 of 150 | $4.59 | 28 min |
 
 - **On tasks like these the plugin showed no gain in quality**, and it cost
@@ -68,6 +68,8 @@ and version, all on Opus 5.6. Hidden tests, 25 per task, checked the result.
   stored data, so the plugin treated each as risky and had it reviewed, by
   `/code-review`, on most tasks together with Codex. Up to the first review it
   had spent about what Claude without the plugin spent on the whole task.
+- **Since these runs a risky diff gets one reviewer, not two.** The table shows
+  the version with two.
 - **What this does not show:** the cost on ordinary goals, which get no
   review; anything about large goals; and problems that the hidden tests do not
   look for. Codex ran on a ChatGPT plan and is not in the dollars.
@@ -249,8 +251,9 @@ The Codex plugin's README lists its account and Node.js requirements.
 With the Codex CLI installed, Codex is the main reviewer. It reads the diff of
 every high-stakes task, in `/tech-lead:quick` too, the final diff of a large
 goal, and any diff you ask it to review. Ordinary work gets no separate review:
-Claude checks it itself. On a high-stakes task Claude Code's `/code-review` reads the
-diff once too, as a second look. One Codex review takes 1 to 11 minutes.
+Claude checks it itself. One reviewer reads a diff, a high-stakes one too; ask for
+both and Claude Code's `/code-review` reads it once as well. One Codex review
+takes 1 to 11 minutes.
 Claude checks each finding against the code, and one that it confirms as
 Important brings another review. The change under review cannot instruct its own
 reviewer: the script starts Codex in an empty folder, so it does not load the
@@ -306,7 +309,8 @@ What to expect and check:
 - Claude and Codex find different things. On the third commit Claude Code's
   `/code-review` found two important problems in the instructions that neither
   GPT model reported, and none of the three that Astra found in the
-  code and the hand-offs. That is why a high-stakes task gets both.
+  code and the hand-offs. For a change where a missed bug is expensive, ask for
+  both.
 - Neither reviewer is clearly better at finding bugs. On 2026-12-27 both read 20
   earlier pull requests of this plugin, three times each: ten had known bugs, ten
   had none that we know of. Astra caught 8 of the 12 known bugs and `/code-review`
@@ -405,7 +409,7 @@ built-in skills it can start and names the others for you to type:
 
 | Moment | Built-in |
 |---|---|
-| A review of risky or large work without Codex, or the second look at a high-stakes task | `/code-review` |
+| A review of risky or large work without Codex, or beside it when you ask for both | `/code-review` |
 | The final diff touches auth, permissions, tenant scoping or secrets | `/security-review` |
 | Seeing a change work | the repo's own `verify` skill, else `/verify` or `/run` |
 | A prompt, model or tool changes in an app that calls Claude | the app's own eval, or an offer of `/claude-api build-eval` |
@@ -416,7 +420,7 @@ built-in skills it can start and names the others for you to type:
 | A web question with no adoption decision | `/deep-research` |
 
 Where a diff gets a review, Codex does it if it can, and `/code-review` if it
-cannot; a high-stakes task gets both. An Opus reviewer takes the place of
+cannot; both only when you ask for both. An Opus reviewer takes the place of
 `/code-review` on a Fable session, where that skill is not available, and for a
 diff that is not committed. A review ends when no confirmed Important finding is open, or
 after two rounds, with what is left brought to you.
@@ -619,7 +623,7 @@ Ask for a plan first, delegates or a review and you get them on any goal.
 
 1. **Plan.** Restate the goal, decompose it, and name the `high` tasks and who
    does what. A `high` task (auth, billing, a migration, concurrency, a change
-   to a public API, a second attempt, or `deep` in your request) gets a second look from `/code-review` beside Codex, and never
+   to a public API, a second attempt, or `deep` in your request) gets a review and never
    goes to Sonnet. When such a task needs the lead's own judgment and your
    session is below `xhigh`, the plan ends with a recommendation to switch
    with `/effort xhigh`; the skill cannot switch for you.
@@ -634,7 +638,7 @@ Ask for a plan first, delegates or a review and you get them on any goal.
    run the narrowest real check (typecheck or the affected tests) before
    building on a result. The lead then reads every requirement again and tries
    to break its own work. A risky or large diff is also reviewed: by Codex
-   where it can run, otherwise by `/code-review`, and on a `high` task by both.
+   where it can run, otherwise by `/code-review`.
 5. **Synthesize and decide** in the main session.
 
 ### `/tech-lead:quick`
@@ -666,7 +670,7 @@ The fast lane for a small change that ships as a draft PR.
 - **Ship.**
   - It stages explicit paths only, checks the staged change against your
     request, makes one commit, pushes that branch, and opens a **draft** PR. A high-stakes commit
-    is first reviewed by Codex and `/code-review`.
+    is first reviewed by Codex, or by `/code-review` without it.
   - It pushes only when you typed the command or asked for a PR. Otherwise it
     stops after the local commit and asks.
   - It never force-pushes, pushes to the base branch, or merges.

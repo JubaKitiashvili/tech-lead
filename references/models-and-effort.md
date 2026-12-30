@@ -77,6 +77,10 @@ and 28, 21 and 10 minutes. New against old is not a shown difference: cheaper on
 5 of 6 tasks (sign test p = 0.22), faster on 4 of 6. Both cost more and took
 longer than no plugin on 6 of 6 (p = 0.03). Every run of the new process judged
 its task risky and reviewed it, so the ordinary row was not measured here.
+`/code-review` read the diff in all six and Codex in four. Since then a `high`
+task gets one reviewer, and both only when the user asks for both. That trades
+a possible extra find for the cost: in the comparison of 2026-12-27 `/code-review`
+caught 9 of 12 known bugs and Codex 8, none of which `/code-review` had missed.
 
 **Effort before tier.** Anthropic: "Tuning effort is often a better lever
 than switching models." Levels are calibrated per model, so do not carry a
